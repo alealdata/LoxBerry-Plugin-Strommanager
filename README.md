@@ -56,6 +56,7 @@ Optional lernt das Plugin den Hausverbrauch aus der **Anwesenheit** und sagt ihn
 - Das Plugin zeichnet alle 5 Minuten eine Stichprobe auf (rollierende Historie in `data/plugins/strommanager/consumption.jsonl`, ca. 70 Tage) und lernt ein **Stundenprofil je Tagestyp** (Werktag/Wochenende), getrennt für „jemand da" / „niemand da" plus die Anwesenheitswahrscheinlichkeit je Stunde.
 - Ausgegebene Werte: Hauslast jetzt, Verbrauch heute bisher, Prognose Rest heute / heute gesamt / morgen, gelernte Tage, Lernphase. Die Prognose braucht ein paar Tage Daten (bis dahin „Lernphase").
 - **Prognose-Abgleich:** Das Plugin merkt sich je Tag die Modell-Prognose fürs Tagesganze und vergleicht sie mit dem tatsächlichen Verbrauch (`data/plugins/strommanager/consumption_days.json`). Daraus ergeben sich *Prognose-Treffer* (% = 100 − mittlerer prozentualer Fehler über abgeschlossene Tage), *mittlere Abweichung* (kWh) sowie *gestern* (tatsächlich vs. Prognose).
+- **Auto-Ladestand (SOC):** Zusätzlich lassen sich bis zu zwei Fahrzeug-SOC an das Plugin senden (`…&ingest=soc1&value=<v>` bzw. `soc2`), z. B. vom E-Auto-Addon. Sie werden als *Ladestand Auto 1/2* (%) ausgegeben (App-Seite + Loxone-Wert) – Basis für eine spätere Ladeempfehlung.
 
 ## Ausgabe an Loxone
 

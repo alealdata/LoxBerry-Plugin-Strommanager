@@ -36,6 +36,8 @@ CONSUMPTION_VALUES = [
     ("verbrauch_gestern_prognose_kwh", "Prognose gestern", "kWh", True),
     ("verbrauch_prognose_treffer", "Prognose-Treffer (letzte Tage)", "%", True),
     ("verbrauch_prognose_abw_kwh", "Prognose-Abweichung Ø", "kWh", True),
+    ("soc_auto1_proz", "Ladestand Auto 1", "%", True),
+    ("soc_auto2_proz", "Ladestand Auto 2", "%", True),
     ("verbrauch_tage", "Gelernte Tage", "", True),
     ("verbrauch_lernphase", "Lernphase (1/0)", "", True),
 ]
@@ -303,6 +305,10 @@ def update(live_path, hist_path, now, days_path=None):
         values["verbrauch_jetzt_kw"] = round(load_now, 3)
     if present_now is not None:
         values["anwesend"] = present_now
+    for slot in ("soc1", "soc2"):                              # car state of charge (passthrough, not learned)
+        sv = _fresh(live.get(slot), now)
+        if sv is not None:
+            values["soc_auto%s_proz" % slot[-1]] = round(sv, 1)
     status = {"days": model["days"], "samples": len(rows),
               "have_live": load_now is not None, "lernphase": model["days"] < MIN_DAYS,
               "treffer": values.get("verbrauch_prognose_treffer")}

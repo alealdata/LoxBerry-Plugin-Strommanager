@@ -24,7 +24,7 @@ if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET
 //   api.php?key=<key>&ingest=persons&value=2     (optional)
 if (isset($_GET['ingest'])) {
     $metric = (string)$_GET['ingest'];
-    if (!in_array($metric, array('presence', 'load', 'persons'), true)) sw_deny(400, 'Unbekannte Groesse');
+    if (!in_array($metric, array('presence', 'load', 'persons', 'soc1', 'soc2'), true)) sw_deny(400, 'Unbekannte Groesse');
     $raw = isset($_GET['value']) ? str_replace(',', '.', (string)$_GET['value']) : '';
     if (!is_numeric($raw)) sw_deny(400, 'Zahl erwartet');
     $file = LBPLOGDIR . '/consumption_in.json';

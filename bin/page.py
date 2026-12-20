@@ -188,6 +188,10 @@ def consumption_card(v):
     if g("verbrauch_gestern_kwh") is not None:
         gp = (" (Prog. %s)" % num(g("verbrauch_gestern_prognose_kwh"), 1, "kWh")) if g("verbrauch_gestern_prognose_kwh") is not None else ""
         facts.append(("gestern", num(g("verbrauch_gestern_kwh"), 1, "kWh") + gp))
+    if g("soc_auto1_proz") is not None:
+        facts.append(("Auto 1 Ladestand", num(g("soc_auto1_proz"), 0, "%")))
+    if g("soc_auto2_proz") is not None:
+        facts.append(("Auto 2 Ladestand", num(g("soc_auto2_proz"), 0, "%")))
     if g("verbrauch_tage") is not None:
         facts.append(("gelernte Tage", num(g("verbrauch_tage"), 0)))
     tag = ""

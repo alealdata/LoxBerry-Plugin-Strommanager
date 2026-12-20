@@ -585,6 +585,9 @@ def test_consumption_module():
     check(vals.get("verbrauch_prognose_heute_kwh") and vals["verbrauch_prognose_heute_kwh"] > 0, "forecast heute present")
     check("verbrauch_prognose_morgen_kwh" in vals and "verbrauch_prognose_rest_kwh" in vals, "forecast morgen+rest present")
     check(vals.get("anwesend") == 1 and vals.get("verbrauch_jetzt_kw") == 2.0, "live presence+load exposed")
+    json.dump({"load": {"v": 2.0, "ts": now}, "soc1": {"v": 77, "ts": now}}, open(live, "w"))
+    vals3, _ = consumption.update(live, hist, now)
+    check(vals3.get("soc_auto1_proz") == 77.0 and "soc_auto2_proz" not in vals3, "car SOC passthrough exposed")
     m = consumption.build_model(_cons_rows(now, 14))
     check(consumption._expected(m, "wd", 18, present=1) > consumption._expected(m, "wd", 3, present=0), "evening-present load > night-absent load")
     # cold start: too few days -> Lernphase, no forecast
