@@ -522,7 +522,7 @@ def test_grid_integration():
     check("gesamt_ct" in vals and vals["gesamt_ct"] > 0, "update computes gesamt with grid")
     st = solarweb.state()
     check(any(m["key"] == "gesamt_ct" for m in st["meta"]), "state meta includes grid values")
-    check(st["grid"] and st["grid"]["name"] == "Wien", "state exposes resolved grid")
+    check(st["grid"] and st["grid"]["name"].startswith("Wien"), "state exposes resolved grid")
     check(any(gb["id"] == "wien" for gb in st["tarife"]["gebiete"]), "state lists tarife areas")
     tpl = solarweb.template("http", "http://x/api.php")
     check("gesamt_ct=\\v" in tpl["xml"], "template includes gesamt when grid on")

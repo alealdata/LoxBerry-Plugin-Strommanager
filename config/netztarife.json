@@ -1,7 +1,7 @@
 {
   "stand": "2026",
   "quelle": "E-Control SNE-V 2018 idF Novelle 2026 (BGBl. II 305/2025); Zusammenstellung stromliste.at, abgerufen 2026-12-20",
-  "hinweis": "Netznutzung = Arbeitspreis Netzebene 7 (Haushalt), netto in ct/kWh. Netzverlust je Gebiet nicht einzeln veroeffentlicht (Spanne 0-0,70 ct netto), Vorgabewert unten. Pruefe die Werte mit deiner Netzabrechnung und passe sie bei Bedarf an.",
+  "hinweis": "In Österreich werden die Netzentgelte pro Netzbereich (nicht pro Firma) festgelegt; mehrere Netzbetreiber können denselben Bereich teilen. Netznutzung = Arbeitspreis Netzebene 7 (Haushalt), netto in ct/kWh. Netzverlust je Bereich nicht einzeln veroeffentlicht (Spanne 0-0,70 ct netto), Vorgabewert unten. Fehlt dein Netzbetreiber, waehle das passende Gebiet und ueberschreibe die Werte aus deiner Netzabrechnung.",
   "mwst_pct": 20,
   "netzverlust_default_ct": 0.5,
   "abgaben": {
@@ -15,19 +15,19 @@
     "oekostrompauschale_jahr_eur": 19.02
   },
   "gebiete": {
-    "vorarlberg": { "name": "Vorarlberg", "netznutzung_ct": 4.96 },
-    "graz": { "name": "Graz (Stadtnetz)", "netznutzung_ct": 5.17 },
-    "linz": { "name": "Linz (Stadtnetz)", "netznutzung_ct": 5.57 },
-    "oberoesterreich": { "name": "Oberösterreich", "netznutzung_ct": 6.29 },
-    "salzburg": { "name": "Salzburg", "netznutzung_ct": 6.59 },
-    "tirol": { "name": "Tirol", "netznutzung_ct": 6.81 },
-    "klagenfurt": { "name": "Klagenfurt (Stadtnetz)", "netznutzung_ct": 6.90 },
-    "wien": { "name": "Wien", "netznutzung_ct": 6.98 },
-    "innsbruck": { "name": "Innsbruck (Stadtnetz)", "netznutzung_ct": 8.03 },
-    "burgenland": { "name": "Burgenland", "netznutzung_ct": 8.46 },
-    "niederoesterreich": { "name": "Niederösterreich", "netznutzung_ct": 8.79 },
-    "steiermark": { "name": "Steiermark", "netznutzung_ct": 8.82 },
-    "kaernten": { "name": "Kärnten", "netznutzung_ct": 9.67 },
-    "kleinwalsertal": { "name": "Kleinwalsertal", "netznutzung_ct": 17.73 }
+    "vorarlberg": { "name": "Vorarlberg – Vorarlberger Energienetze", "netznutzung_ct": 4.96 },
+    "graz": { "name": "Graz – Energie Graz / Energienetze Steiermark", "netznutzung_ct": 5.17 },
+    "linz": { "name": "Linz – LINZ NETZ", "netznutzung_ct": 5.57 },
+    "oberoesterreich": { "name": "Oberösterreich – Netz Oberösterreich", "netznutzung_ct": 6.29 },
+    "salzburg": { "name": "Salzburg – Salzburg Netz", "netznutzung_ct": 6.59 },
+    "tirol": { "name": "Tirol – TINETZ (Tiroler Netze)", "netznutzung_ct": 6.81 },
+    "klagenfurt": { "name": "Klagenfurt – Stadtwerke Klagenfurt / Kärnten Netz", "netznutzung_ct": 6.90 },
+    "wien": { "name": "Wien – Wiener Netze", "netznutzung_ct": 6.98 },
+    "innsbruck": { "name": "Innsbruck – IKB (Innsbrucker Kommunalbetriebe)", "netznutzung_ct": 8.03 },
+    "burgenland": { "name": "Burgenland – Netz Burgenland", "netznutzung_ct": 8.46 },
+    "niederoesterreich": { "name": "Niederösterreich – Netz Niederösterreich", "netznutzung_ct": 8.79 },
+    "steiermark": { "name": "Steiermark – Energienetze Steiermark", "netznutzung_ct": 8.82 },
+    "kaernten": { "name": "Kärnten – Kärnten Netz (KNG)", "netznutzung_ct": 9.67 },
+    "kleinwalsertal": { "name": "Kleinwalsertal – Vorarlberger Energienetze", "netznutzung_ct": 17.73 }
   }
 }
