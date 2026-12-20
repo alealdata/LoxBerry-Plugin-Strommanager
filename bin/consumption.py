@@ -19,6 +19,7 @@ import time
 
 SAMPLE_MIN = 5                     # cron.05min -> eine Stichprobe alle 5 Minuten
 RETAIN_DAYS = 70                   # so viel Historie behalten
+DAYS_KEEP = 90                     # so viele Tages-Abgleiche behalten
 FRESH_S = 20 * 60                  # Live-Wert gilt als aktuell, wenn jünger als 20 min
 MIN_DAYS = 7                       # darunter: Lernphase (Werte trotzdem als Schätzung)
 LEARN_ENOUGH = 3                   # unter so vielen Tagen keine Prognose ausgeben
@@ -31,6 +32,10 @@ CONSUMPTION_VALUES = [
     ("verbrauch_prognose_rest_kwh", "Verbrauchsprognose Rest heute", "kWh", True),
     ("verbrauch_prognose_heute_kwh", "Verbrauchsprognose heute gesamt", "kWh", True),
     ("verbrauch_prognose_morgen_kwh", "Verbrauchsprognose morgen", "kWh", True),
+    ("verbrauch_gestern_kwh", "Verbrauch gestern", "kWh", True),
+    ("verbrauch_gestern_prognose_kwh", "Prognose gestern", "kWh", True),
+    ("verbrauch_prognose_treffer", "Prognose-Treffer (letzte Tage)", "%", True),
+    ("verbrauch_prognose_abw_kwh", "Prognose-Abweichung Ø", "kWh", True),
     ("verbrauch_tage", "Gelernte Tage", "", True),
     ("verbrauch_lernphase", "Lernphase (1/0)", "", True),
 ]
@@ -78,6 +83,20 @@ def load_history(path):
 
 def _daytype(ts):
     return "we" if time.localtime(ts).tm_wday >= 5 else "wd"
+
+
+def _date_str(ts):
+    lt = time.localtime(ts)
+    return "%04d-%02d-%02d" % (lt.tm_year, lt.tm_mon, lt.tm_mday)
+
+
+def load_days(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def sample(live_path, hist_path, now, retain_days=RETAIN_DAYS):
@@ -167,6 +186,63 @@ def _expected(model, dt, h, present=None):
     return cell["ekw"]
 
 
+def day_total(model, dt):
+    """Pure model prediction of the full-day consumption (kWh) for a daytype."""
+    return sum(_expected(model, dt, h) for h in range(24))
+
+
+def _actual_for_date(rows, date_str):
+    tot, seen = 0.0, False
+    for r in rows:
+        try:
+            if _date_str(int(r["ts"])) == date_str:
+                tot += float(r["load"]) * (SAMPLE_MIN / 60.0)
+                seen = True
+        except (KeyError, TypeError, ValueError):
+            continue
+    return tot, seen
+
+
+def accuracy(days_path, model, rows, now):
+    """Capture today's model forecast once, record actuals, and score the forecast against past days."""
+    store = load_days(days_path)
+    today = _date_str(now)
+    if model["days"] >= LEARN_ENOUGH:
+        rec = store.setdefault(today, {})
+        if "f" not in rec:                                     # morning forecast of today's total, captured once
+            rec["f"] = round(day_total(model, _daytype(now)), 2)
+    for ds in (today, _date_str(now - 86400)):                 # keep actuals of today and yesterday fresh
+        a, seen = _actual_for_date(rows, ds)
+        if seen:
+            store.setdefault(ds, {})["a"] = round(a, 2)
+    for k in sorted(store)[:-DAYS_KEEP]:                       # trim oldest
+        store.pop(k, None)
+    os.makedirs(os.path.dirname(days_path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (days_path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(store, f, ensure_ascii=False)
+    os.replace(tmp, days_path)
+    errs, absd = [], []
+    for ds, rec in store.items():
+        if ds >= today:                                        # only completed days
+            continue
+        f, a = rec.get("f"), rec.get("a")
+        if f is not None and a and a > 0:
+            errs.append(abs(f - a) / a)
+            absd.append(abs(f - a))
+    out = {}
+    if errs:
+        mape = sum(errs) / len(errs) * 100
+        out["verbrauch_prognose_treffer"] = round(max(0.0, 100.0 - mape), 1)
+        out["verbrauch_prognose_abw_kwh"] = round(sum(absd) / len(absd), 2)
+    yr = store.get(_date_str(now - 86400)) or {}
+    if yr.get("a") is not None:
+        out["verbrauch_gestern_kwh"] = yr["a"]
+    if yr.get("f") is not None:
+        out["verbrauch_gestern_prognose_kwh"] = yr["f"]
+    return out
+
+
 def forecast(model, rows, now, present_now=None):
     """Return the forecast value dict. `present_now` (0/1 or None) steers the current hour."""
     out = {"verbrauch_tage": model["days"], "verbrauch_lernphase": 1 if model["days"] < MIN_DAYS else 0}
@@ -211,8 +287,8 @@ def _past_hours(model, dt, hour, lt):
     return done
 
 
-def update(live_path, hist_path, now):
-    """One cron step: sample, learn, forecast. Returns (values, status)."""
+def update(live_path, hist_path, now, days_path=None):
+    """One cron step: sample, learn, forecast, score. Returns (values, status)."""
     sample(live_path, hist_path, now)
     rows = load_history(hist_path)
     model = build_model(rows)
@@ -220,11 +296,14 @@ def update(live_path, hist_path, now):
     present_now = _fresh(live.get("presence"), now)
     present_now = None if present_now is None else (1 if present_now else 0)
     values = forecast(model, rows, now, present_now)
+    if days_path:
+        values.update(accuracy(days_path, model, rows, now))
     load_now = _fresh(live.get("load"), now)
     if load_now is not None:
         values["verbrauch_jetzt_kw"] = round(load_now, 3)
     if present_now is not None:
         values["anwesend"] = present_now
     status = {"days": model["days"], "samples": len(rows),
-              "have_live": load_now is not None, "lernphase": model["days"] < MIN_DAYS}
+              "have_live": load_now is not None, "lernphase": model["days"] < MIN_DAYS,
+              "treffer": values.get("verbrauch_prognose_treffer")}
     return values, status

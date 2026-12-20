@@ -46,6 +46,7 @@ LAST = os.path.join(DATADIR, "last.json")                   # last answer of Sol
 VALUES = os.path.join(LOGDIR, "values.json")
 CONS_LIVE = os.path.join(LOGDIR, "consumption_in.json")     # latest presence/load from Loxone (api.php writes it)
 CONS_HIST = os.path.join(DATADIR, "consumption.jsonl")      # rolling samples for the forecast
+CONS_DAYS = os.path.join(DATADIR, "consumption_days.json")  # per-day forecast vs. actual (accuracy)
 PAGE = os.path.join(LOGDIR, "wetter.html")
 PUBLISHED = os.path.join(LOGDIR, "published.json")
 GENERAL_JSON = os.path.join(LBHOME, "config", "system", "general.json")
@@ -396,7 +397,7 @@ def update(force=False, make=sw.Client, send=mqtt_send, now=None):
             values.update(prices.compute(((last.get("prices") or {}).get("rows")) or [], cfg, now, grid))
         cstatus = None
         if cfg.get("consumption_enabled"):
-            cvalues, cstatus = consumption.update(CONS_LIVE, CONS_HIST, now)
+            cvalues, cstatus = consumption.update(CONS_LIVE, CONS_HIST, now, CONS_DAYS)
             values.update(cvalues)
         err = publish(cfg, values, now, send)
         write_json(VALUES, {"ts": now, "fetched": last.get("fetched") or 0, "values": values, "mqtt_error": err, "consumption": cstatus})

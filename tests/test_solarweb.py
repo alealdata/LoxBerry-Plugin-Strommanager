@@ -594,6 +594,21 @@ def test_consumption_module():
     check(vals2.get("verbrauch_lernphase") == 1, "lernphase value set")
 
 
+def test_consumption_accuracy():
+    d = tempfile.mkdtemp()
+    days = os.path.join(d, "days.json")
+    now = int(time.time())
+    y, b = consumption._date_str(now - 86400), consumption._date_str(now - 2 * 86400)
+    json.dump({y: {"f": 20.0, "a": 22.0}, b: {"f": 18.0, "a": 18.0}}, open(days, "w"))
+    model = consumption.build_model(_cons_rows(now, 14))
+    out = consumption.accuracy(days, model, [], now)                 # rows empty -> keep stored actuals
+    check(out.get("verbrauch_prognose_treffer") == 95.5, "accuracy score over completed days (MAPE 4.5%%)")
+    check(out.get("verbrauch_gestern_kwh") == 22.0 and out.get("verbrauch_gestern_prognose_kwh") == 20.0, "yesterday actual+forecast exposed")
+    store = consumption.load_days(days)
+    check(consumption._date_str(now) in store and "f" in store[consumption._date_str(now)], "today's forecast captured once")
+    check(consumption.day_total(model, "wd") > 0, "day_total positive")
+
+
 def test_consumption_integration():
     now = int(time.time())
     solarweb.save(json.dumps({"pv_id": "pvSystemId=7c6c8541-e86a-4288-aca8-a338016021f0", "user": "me@x",

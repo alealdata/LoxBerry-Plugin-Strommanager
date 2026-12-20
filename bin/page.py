@@ -183,6 +183,11 @@ def consumption_card(v):
         facts.append(("heute bisher", num(g("verbrauch_heute_kwh"), 1, "kWh")))
     if g("verbrauch_prognose_morgen_kwh") is not None:
         facts.append(("morgen (Prognose)", num(g("verbrauch_prognose_morgen_kwh"), 1, "kWh")))
+    if g("verbrauch_prognose_treffer") is not None:
+        facts.append(("Prognose-Treffer", num(g("verbrauch_prognose_treffer"), 0, "%")))
+    if g("verbrauch_gestern_kwh") is not None:
+        gp = (" (Prog. %s)" % num(g("verbrauch_gestern_prognose_kwh"), 1, "kWh")) if g("verbrauch_gestern_prognose_kwh") is not None else ""
+        facts.append(("gestern", num(g("verbrauch_gestern_kwh"), 1, "kWh") + gp))
     if g("verbrauch_tage") is not None:
         facts.append(("gelernte Tage", num(g("verbrauch_tage"), 0)))
     tag = ""

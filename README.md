@@ -55,6 +55,7 @@ Optional lernt das Plugin den Hausverbrauch aus der **Anwesenheit** und sagt ihn
   - Hauslast kW: `…/api.php?key=<key>&ingest=load&value=<v>` (Energieflussmonitor, Ausgang *Cpwr*)
 - Das Plugin zeichnet alle 5 Minuten eine Stichprobe auf (rollierende Historie in `data/plugins/strommanager/consumption.jsonl`, ca. 70 Tage) und lernt ein **Stundenprofil je Tagestyp** (Werktag/Wochenende), getrennt für „jemand da" / „niemand da" plus die Anwesenheitswahrscheinlichkeit je Stunde.
 - Ausgegebene Werte: Hauslast jetzt, Verbrauch heute bisher, Prognose Rest heute / heute gesamt / morgen, gelernte Tage, Lernphase. Die Prognose braucht ein paar Tage Daten (bis dahin „Lernphase").
+- **Prognose-Abgleich:** Das Plugin merkt sich je Tag die Modell-Prognose fürs Tagesganze und vergleicht sie mit dem tatsächlichen Verbrauch (`data/plugins/strommanager/consumption_days.json`). Daraus ergeben sich *Prognose-Treffer* (% = 100 − mittlerer prozentualer Fehler über abgeschlossene Tage), *mittlere Abweichung* (kWh) sowie *gestern* (tatsächlich vs. Prognose).
 
 ## Ausgabe an Loxone
 
