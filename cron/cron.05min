@@ -1,0 +1,11 @@
+#!/bin/bash
+# Every 5 minutes: fetch Solarweb when due, recompute the values, publish MQTT changes, rebuild the app page
+if [ -z "$LBHOMEDIR" ]; then
+    [ -r /etc/environment ] && . /etc/environment
+fi
+if [ -z "$LBHOMEDIR" ]; then
+    LBHOMEDIR="$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)"
+fi
+export LBHOMEDIR
+PYTHONUTF8=1 python3 "$LBHOMEDIR/bin/plugins/solarweb/solarweb.py" cron >/dev/null 2>&1
+exit 0

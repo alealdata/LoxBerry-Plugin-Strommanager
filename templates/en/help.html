@@ -1,0 +1,8 @@
+<p><b>Solarweb Weather</b> fetches the weather forecast, the PV yield forecast and the live power flow of your Fronius system from Fronius Solar.web and provides them to Loxone.</p>
+<ul>
+<li><b>Settings:</b> the system (address of the Solar.web overview with <code>pvSystemId</code>), your Fronius e-mail and password. The password is only sent to Fronius over https and stored locally, never shown.</li>
+<li><b>Values:</b> expected yield today/tomorrow, 9-day weather, temperature, wind, precipitation, irradiation, sunrise/sunset, plus PV power, consumption, grid, battery and the individual consumers (e.g. hot water, heating).</li>
+<li><b>Loxone &amp; App:</b> download the virtual-input template (HTTP or via the MQTT gateway). Embed the ready-made weather page in the Loxone app as a web link.</li>
+<li><b>About the weather service:</b> On Miniserver Generation 2 with Config 16 or newer, Loxone's built-in weather service can no longer be replaced by your own server (the Miniserver verifies the TLS certificate of <code>weather.loxone.com</code>). Hence the virtual-input values and a web-page tile instead.</li>
+<li><b>Note:</b> the Solar.web interface used here is not officially documented; Fronius may change it. Please check yourself whether this use fits your Fronius agreement.</li>
+</ul>

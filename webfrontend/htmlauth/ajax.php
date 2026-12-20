@@ -1,0 +1,49 @@
+<?php
+// JSON endpoint for the Solarweb web frontend
+require_once "common.php";
+ini_set('display_errors', '0');
+
+function out($d) {
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+function fail($msg) { out(array('ok' => false, 'error' => $msg)); }
+
+$isPost = $_SERVER['REQUEST_METHOD'] === 'POST';
+if ($isPost) {
+    if (strpos((string)(isset($_SERVER['CONTENT_TYPE']) ? $_SERVER['CONTENT_TYPE'] : ''), 'application/json') !== 0) fail('JSON erwartet');
+    $in = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($in)) fail('Keine Daten');
+    $action = isset($in['action']) ? (string)$in['action'] : '';
+} else {
+    $action = isset($_GET['action']) && $_GET['action'] === 'template' ? 'template' : '';
+}
+
+switch ($action) {
+case 'state':
+    out(sw_run('state'));
+
+case 'save':
+    if (!isset($in['config']) || !is_array($in['config'])) fail('Keine Daten');
+    out(sw_run('save', array(), json_encode($in['config'], JSON_UNESCAPED_UNICODE)));
+
+case 'refresh':
+    out(sw_run('refresh', array(), null, 90));
+
+case 'log':
+    $txt = (string)@file_get_contents(SW_LOG, false, null, max(0, (int)@filesize(SW_LOG) - 40000));
+    out(array('ok' => true, 'log' => implode("\n", array_slice(explode("\n", rtrim($txt)), -200))));
+
+case 'template':
+    $kind = isset($_GET['kind']) ? (string)$_GET['kind'] : '';
+    if (!in_array($kind, array('http', 'mqtt'), true)) fail('Unbekannte Vorlage');
+    $base = 'http://' . LBSystem::get_localip() . (lbwebserverport() != 80 ? ':' . lbwebserverport() : '') . '/plugins/' . basename(LBPHTMLDIR) . '/api.php';
+    $r = sw_run('template', array('kind' => $kind, 'base' => $base));
+    if (empty($r['ok'])) { header('Content-Type: text/plain; charset=utf-8'); echo $r['error']; exit; }
+    header('Content-Type: application/xml; charset=utf-8');
+    header('Content-Disposition: attachment; filename="' . $r['name'] . '"');
+    echo $r['xml'];
+    exit;
+}
+fail('Unbekannte Aktion');
