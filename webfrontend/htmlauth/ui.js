@@ -77,6 +77,17 @@
       wrap.appendChild(el('<div class="sw-card"><h3>Strompreis (Börse Österreich)</h3><div class="sw-figs">' + pf.join("") + '</div><p class="sw-muted">Netto-Börsenpreis (EPEX Spot); Gesamtpreis inkl. Netzentgelt, Abgaben und USt.</p></div>'));
     }
 
+    if (has("produktion_heute") || has("produktion_monat") || has("produktion_jahr") || has("autark") || has("erloes_heute")) {
+      var st = [];
+      if (has("produktion_heute")) st.push('<div class="sw-fig sw-pv"><span class="sw-muted">Produktion heute</span><b>' + fnum(val("produktion_heute"), 1) + " kWh</b></div>");
+      if (has("verbrauch_heute_kwh")) st.push('<div class="sw-fig"><span class="sw-muted">Verbrauch heute</span><b>' + fnum(val("verbrauch_heute_kwh"), 1) + " kWh</b></div>");
+      if (has("autark")) st.push('<div class="sw-fig sw-exp"><span class="sw-muted">Autarkie</span><b>' + fnum(val("autark")) + " %</b></div>");
+      if (has("erloes_heute")) st.push('<div class="sw-fig sw-exp"><span class="sw-muted">Erlös heute</span><b>' + fnum(val("erloes_heute"), 2) + " €</b></div>");
+      if (has("produktion_monat")) st.push('<div class="sw-fig"><span class="sw-muted">Produktion Monat</span><b>' + fnum(val("produktion_monat")) + " kWh</b></div>");
+      if (has("produktion_jahr")) st.push('<div class="sw-fig"><span class="sw-muted">Produktion Jahr</span><b>' + fnum(val("produktion_jahr")) + " kWh</b></div>");
+      wrap.appendChild(el('<div class="sw-card"><h3>Gesamtstatistik</h3><div class="sw-figs">' + st.join("") + "</div></div>"));
+    }
+
     var rows = STATE.meta.filter(function (m) { return has(m.key); })
       .map(function (m) { return "<tr><td>" + esc(m.label) + '</td><td class="n">' + (m.num ? fnum(val(m.key), /kWh|m\/s|mm/.test(m.unit) ? 1 : (/W|%|°|min/.test(m.unit) ? 0 : 2)) : esc(val(m.key))) + " " + esc(m.unit) + "</td></tr>"; });
     var card = el('<div class="sw-card"><h3>Alle Werte</h3><div class="sw-btns"><button class="sw-btn sw-big" id="sw-refresh">Jetzt abrufen</button></div><div class="sw-tablewrap"><table><tbody>' + (rows.join("") || '<tr><td class="sw-muted">Noch keine Werte</td></tr>') + "</tbody></table></div></div>");
