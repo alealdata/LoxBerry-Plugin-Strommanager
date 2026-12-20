@@ -167,6 +167,34 @@ def price_card(v):
             % ("".join(main), ('<div class="dev">%s</div>' % tag) if tag else "", factsHtml))
 
 
+def consumption_card(v):
+    g = v.get
+    if g("verbrauch_jetzt_kw") is None and g("verbrauch_prognose_heute_kwh") is None:
+        return ""
+    main = []
+    if g("verbrauch_prognose_heute_kwh") is not None:
+        main.append('<div><div class="lab">Verbrauch heute (Prognose)</div><div class="xl">%s</div></div>' % num(g("verbrauch_prognose_heute_kwh"), 1, "kWh"))
+        if g("verbrauch_prognose_rest_kwh") is not None:
+            main.append('<div><div class="lab">davon noch</div><div class="fig">%s</div></div>' % num(g("verbrauch_prognose_rest_kwh"), 1, "kWh"))
+    if g("verbrauch_jetzt_kw") is not None:
+        main.append('<div><div class="lab">Hauslast jetzt</div><div class="fig">%s</div></div>' % num(g("verbrauch_jetzt_kw"), 2, "kW"))
+    facts = []
+    if g("verbrauch_heute_kwh") is not None:
+        facts.append(("heute bisher", num(g("verbrauch_heute_kwh"), 1, "kWh")))
+    if g("verbrauch_prognose_morgen_kwh") is not None:
+        facts.append(("morgen (Prognose)", num(g("verbrauch_prognose_morgen_kwh"), 1, "kWh")))
+    if g("verbrauch_tage") is not None:
+        facts.append(("gelernte Tage", num(g("verbrauch_tage"), 0)))
+    tag = ""
+    if g("anwesend") is not None:
+        tag = ('<span class="chip"><i class="cdot con"></i>jemand zuhause</span>' if g("anwesend")
+               else '<span class="chip"><i class="cdot coff"></i>niemand zuhause</span>')
+    note = '<p class="lab">Lernphase – die Prognose wird mit jedem Tag genauer.</p>' if g("verbrauch_lernphase") else ""
+    factsHtml = "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, escape(b)) for a, b in facts)
+    return ('<section class="card flow"><h2>Verbrauch &amp; Prognose</h2><div class="two">%s</div>%s<div class="facts">%s</div>%s</section>'
+            % ("".join(main), ('<div class="dev">%s</div>' % tag) if tag else "", factsHtml, note))
+
+
 def render(v, fetched, now, error="", labels=None):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -176,6 +204,7 @@ def render(v, fetched, now, error="", labels=None):
         out.append('<p class="warn">Die Daten sind nicht aktuell%s</p>' % (": " + escape(error) if error else "."))
     out.append(energy_card(v, labels))
     out.append(price_card(v))
+    out.append(consumption_card(v))
     if g("wetter_text") is not None:
         facts = [("Wind", num(g("wind"), 1, "m/s")), ("Niederschlag", num(g("niederschlag"), 1, "mm")), ("Einstrahlung", num(g("einstrahlung"), 0, "W/m²")),
                  ("Sonnenaufgang", g("sonnenaufgang") or "–"), ("Sonnenuntergang", g("sonnenuntergang") or "–")]

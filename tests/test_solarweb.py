@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
@@ -533,6 +534,91 @@ def test_grid_integration():
         check(True, "save rejects unknown area")
     solarweb.save(json.dumps({"price_enabled": False, "grid_enabled": False}))
     check(True, "restored for later tests")
+
+
+import consumption  # noqa: E402
+
+
+def _cons_rows(now, days, per_hour=1):
+    """Synthetic samples: present 07-09 and 17-23 (higher load), absent otherwise."""
+    rows = []
+    for day in range(days):
+        base = now - day * 86400
+        bl = time.localtime(base)
+        for h in range(24):
+            for i in range(per_hour):
+                ts = int(base - (bl.tm_hour - h) * 3600 - bl.tm_min * 60 - i * (3600 // per_hour))
+                present = 1 if (7 <= h < 9 or 17 <= h < 23) else 0
+                load = 0.3 if not present else (1.5 if h < 12 else 2.2)
+                rows.append({"ts": ts, "h": h, "wd": time.localtime(ts).tm_wday, "load": load, "pres": present})
+    return rows
+
+
+def _write_hist(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+
+
+def test_consumption_module():
+    import time as _t
+    d = tempfile.mkdtemp()
+    hist, live = os.path.join(d, "h.jsonl"), os.path.join(d, "live.json")
+    now = int(_t.time())
+    # stale load -> no sample taken
+    json.dump({"load": {"v": 2.0, "ts": now - 3600}}, open(live, "w"))
+    check(consumption.sample(live, hist, now) is None, "stale live load is not sampled")
+    # fresh load -> one sample appended
+    json.dump({"presence": {"v": 1, "ts": now}, "load": {"v": 2.0, "ts": now}}, open(live, "w"))
+    check(consumption.sample(live, hist, now) is not None, "fresh live load is sampled")
+    check(len(consumption.load_history(hist)) == 1, "sample appended to history")
+    # retention trims old rows
+    _write_hist(hist, [{"ts": now - 200 * 86400, "load": 1}, {"ts": now, "load": 1}])
+    consumption.sample(live, hist, now)
+    check(all(r["ts"] >= now - consumption.RETAIN_DAYS * 86400 for r in consumption.load_history(hist)), "old samples trimmed")
+    # learning + forecast with enough days
+    _write_hist(hist, _cons_rows(now, 14))
+    json.dump({"presence": {"v": 1, "ts": now}, "load": {"v": 2.0, "ts": now}}, open(live, "w"))
+    vals, st = consumption.update(live, hist, now)
+    check(st["days"] >= 10 and st["lernphase"] is False, "14 days -> learned, no Lernphase")
+    check(vals.get("verbrauch_prognose_heute_kwh") and vals["verbrauch_prognose_heute_kwh"] > 0, "forecast heute present")
+    check("verbrauch_prognose_morgen_kwh" in vals and "verbrauch_prognose_rest_kwh" in vals, "forecast morgen+rest present")
+    check(vals.get("anwesend") == 1 and vals.get("verbrauch_jetzt_kw") == 2.0, "live presence+load exposed")
+    m = consumption.build_model(_cons_rows(now, 14))
+    check(consumption._expected(m, "wd", 18, present=1) > consumption._expected(m, "wd", 3, present=0), "evening-present load > night-absent load")
+    # cold start: too few days -> Lernphase, no forecast
+    _write_hist(hist, _cons_rows(now, 2))
+    vals2, st2 = consumption.update(live, hist, now)
+    check(st2["lernphase"] is True and "verbrauch_prognose_heute_kwh" not in vals2, "cold start: Lernphase, no forecast")
+    check(vals2.get("verbrauch_lernphase") == 1, "lernphase value set")
+
+
+def test_consumption_integration():
+    now = int(time.time())
+    solarweb.save(json.dumps({"pv_id": "pvSystemId=7c6c8541-e86a-4288-aca8-a338016021f0", "user": "me@x",
+                              "password": "secret", "consumption_enabled": True}))
+    _write_hist(solarweb.CONS_HIST, _cons_rows(now, 14))
+    os.makedirs(os.path.dirname(solarweb.CONS_LIVE), exist_ok=True)
+    json.dump({"presence": {"v": 1, "ts": now}, "load": {"v": 2.0, "ts": now}}, open(solarweb.CONS_LIVE, "w"))
+    json.dump({"data": DATA}, open(solarweb.LAST, "w", encoding="utf-8"))
+
+    class FakeClient:
+        def __init__(self, cookie_file=None):
+            self.logged_in_now = False
+
+        def fetch(self, pv_id, user, password):
+            return DATA
+    solarweb.update(force=True, make=FakeClient, send=lambda m: "", now=now)
+    vals = json.load(open(solarweb.VALUES, encoding="utf-8"))["values"]
+    check("verbrauch_prognose_heute_kwh" in vals, "update computes consumption forecast")
+    st = solarweb.state()
+    check(any(m["key"] == "verbrauch_prognose_heute_kwh" for m in st["meta"]), "state meta includes forecast")
+    check(st.get("consumption") and st["consumption"]["days"] >= 10, "state exposes consumption status")
+    tpl = solarweb.template("http", "http://x/api.php")
+    check("verbrauch_prognose_heute_kwh=\\v" in tpl["xml"], "template includes forecast value")
+    solarweb.save(json.dumps({"consumption_enabled": False}))
+    check(not solarweb.load_config()["consumption_enabled"], "consumption disabled for later tests")
 
 
 def main():

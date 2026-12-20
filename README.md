@@ -45,6 +45,17 @@ Bei **Miniserver Generation 2 ab Loxone Config 16** prüft der Miniserver beim A
    - Vorlage für Virtuelle Eingänge herunterladen und in Loxone Config importieren (HTTP- oder UDP/MQTT-Variante), oder
    - die **Wetterseite** als Weblink in der App einbinden (Link aus dem Reiter kopieren und in Loxone Config als Weblink-Baustein / „Web Page" auf eine Visualisierungsseite legen).
 
+## Verbrauchsprognose (Anwesenheit)
+
+Optional lernt das Plugin den Hausverbrauch aus der **Anwesenheit** und sagt ihn voraus – als Basis fürs Lastmanagement zusammen mit PV-Prognose und Preisen.
+
+- Im Reiter **Einstellungen** „Hausverbrauch aus Anwesenheit lernen" aktivieren.
+- Loxone sendet zwei Werte per **Virtuellem Ausgang** (Senden bei Änderung) an das Plugin:
+  - Anwesenheit 0/1: `…/api.php?key=<key>&ingest=presence&value=<v>` (vom CentralPresence)
+  - Hauslast kW: `…/api.php?key=<key>&ingest=load&value=<v>` (Energieflussmonitor, Ausgang *Cpwr*)
+- Das Plugin zeichnet alle 5 Minuten eine Stichprobe auf (rollierende Historie in `data/plugins/strommanager/consumption.jsonl`, ca. 70 Tage) und lernt ein **Stundenprofil je Tagestyp** (Werktag/Wochenende), getrennt für „jemand da" / „niemand da" plus die Anwesenheitswahrscheinlichkeit je Stunde.
+- Ausgegebene Werte: Hauslast jetzt, Verbrauch heute bisher, Prognose Rest heute / heute gesamt / morgen, gelernte Tage, Lernphase. Die Prognose braucht ein paar Tage Daten (bis dahin „Lernphase").
+
 ## Ausgabe an Loxone
 
 - **HTTP (Virtual Input):** Der Miniserver ruft `webfrontend/html/api.php` ab (schlüsselgeschützt). Der Reiter liefert eine fertige Vorlage mit allen aktiven Werten.

@@ -18,6 +18,33 @@ $key = is_array($cfg) && isset($cfg['key']) ? (string)$cfg['key'] : '';
 if ($key === '') sw_deny(403, 'Noch nicht eingerichtet – bitte das Plugin „Strommanager“ öffnen und speichern.');
 if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET['key'])) sw_deny(403, 'Schlüssel falsch');
 
+// Loxone pushes live presence/load here for the consumption forecast:
+//   api.php?key=<key>&ingest=presence&value=1
+//   api.php?key=<key>&ingest=load&value=2.34     (gesamte Hauslast in kW)
+//   api.php?key=<key>&ingest=persons&value=2     (optional)
+if (isset($_GET['ingest'])) {
+    $metric = (string)$_GET['ingest'];
+    if (!in_array($metric, array('presence', 'load', 'persons'), true)) sw_deny(400, 'Unbekannte Groesse');
+    $raw = isset($_GET['value']) ? str_replace(',', '.', (string)$_GET['value']) : '';
+    if (!is_numeric($raw)) sw_deny(400, 'Zahl erwartet');
+    $file = LBPLOGDIR . '/consumption_in.json';
+    $fp = @fopen($file, 'c+');
+    if ($fp === false) sw_deny(500, 'Speichern nicht moeglich');
+    flock($fp, LOCK_EX);
+    $cur = json_decode((string)stream_get_contents($fp), true);
+    if (!is_array($cur)) $cur = array();
+    $cur[$metric] = array('v' => (float)$raw, 'ts' => time());
+    rewind($fp);
+    ftruncate($fp, 0);
+    fwrite($fp, json_encode($cur));
+    fflush($fp);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "ok\n";
+    exit;
+}
+
 if (isset($_GET['page'])) {
     $html = @file_get_contents(LBPLOGDIR . '/wetter.html');
     header('Content-Type: text/html; charset=utf-8');

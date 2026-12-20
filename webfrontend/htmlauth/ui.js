@@ -176,13 +176,33 @@
         .catch(function (e) { toast(e.message, true); ev.target.disabled = false; });
     });
 
+    var cs = STATE.consumption || null;
+    var consStatus = !c.consumption_enabled ? ""
+      : (!cs ? "Aktiviert – beim nächsten 5-Minuten-Lauf beginnt die Aufzeichnung."
+             : (cs.have_live ? "" : "Noch keine Live-Werte von Loxone empfangen. ")
+               + (cs.lernphase ? ("Lernphase: " + (cs.days || 0) + " von 7 Tagen gelernt (" + (cs.samples || 0) + " Messpunkte).")
+                               : ((cs.days || 0) + " Tage gelernt, " + (cs.samples || 0) + " Messpunkte – Prognose aktiv.")));
+    var ingP = API_BASE + "?key=" + encodeURIComponent(c.key || "") + "&ingest=presence&value=<v>";
+    var ingL = API_BASE + "?key=" + encodeURIComponent(c.key || "") + "&ingest=load&value=<v>";
+    var consCard = el('<div class="sw-card"><h3>Verbrauchsprognose (Anwesenheit)</h3>'
+      + field("", '<label class="sw-check"><input type="checkbox" id="c-en"' + (c.consumption_enabled ? " checked" : "") + "> Hausverbrauch aus Anwesenheit lernen und vorhersagen</label>")
+      + (consStatus ? '<p class="sw-muted">' + esc(consStatus) + "</p>" : "")
+      + "<p>Loxone sendet zwei Werte an das Plugin – lege dafür zwei <b>Virtuelle Ausgänge</b> an (Senden bei Änderung):</p>"
+      + '<div class="sw-link"><code>' + esc(ingP) + '</code><button type="button" class="sw-btn" data-copy="' + esc(ingP) + '">Kopieren</button></div>'
+      + '<p class="sw-muted">Anwesenheit 0/1 – vom CentralPresence „Präsenz Zentral".</p>'
+      + '<div class="sw-link"><code>' + esc(ingL) + '</code><button type="button" class="sw-btn" data-copy="' + esc(ingL) + '">Kopieren</button></div>'
+      + '<p class="sw-muted">Gesamte Hauslast in kW – vom Energieflussmonitor, Ausgang „Cpwr". &lt;v&gt; sendet den Zahlenwert. Die Prognose braucht ein paar Tage Daten (bis dahin „Lernphase").</p></div>');
+    consCard.querySelectorAll("[data-copy]").forEach(function (b) {
+      b.addEventListener("click", function () { var t = b.getAttribute("data-copy"); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast("Kopiert"); }, function () { window.prompt("Adresse kopieren:", t); }); });
+    });
+
     var frag = document.createDocumentFragment();
-    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr); frag.appendChild(pwCard); frag.appendChild(gridCard);
+    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr); frag.appendChild(pwCard); frag.appendChild(gridCard); frag.appendChild(consCard);
     var bar = el('<div class="sw-savebar" hidden><span>Änderungen noch nicht gespeichert.</span><button class="sw-btn sw-big" id="f-save">Speichern</button></div>');
     frag.appendChild(bar);
 
     function mark() { bar.hidden = false; }
-    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark); pwCard.addEventListener("input", mark); gridCard.addEventListener("input", mark);
+    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark); pwCard.addEventListener("input", mark); gridCard.addEventListener("input", mark); consCard.addEventListener("input", mark);
     function pf(id, d) { var x = parseFloat(String(pr.querySelector(id).value).replace(",", ".")); return isNaN(x) ? d : x; }
     bar.querySelector("#f-save").addEventListener("click", function (e) {
       var cfg = {
@@ -218,6 +238,7 @@
       gov("#g-of", "oekostrom_foerderbeitrag_ct"); gov("#g-ga", "gebrauchsabgabe_ct"); gov("#g-me", "messentgelt_monat_eur");
       gov("#g-gp", "grundpauschale_jahr_eur"); gov("#g-op", "oekostrompauschale_jahr_eur");
       cfg.grid_override = ov;
+      cfg.consumption_enabled = consCard.querySelector("#c-en").checked;
       var pw = form.querySelector("#f-pass").value;
       if (pw) cfg.password = pw;
       e.target.disabled = true;

@@ -22,6 +22,7 @@ sys.dont_write_bytecode = True
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BINDIR)
 import client as sw  # noqa: E402
+import consumption  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
 import weather  # noqa: E402
@@ -43,6 +44,8 @@ LOGDIR = os.path.join(LBHOME, "log", "plugins", FOLDER)     # RAM disk
 COOKIES = os.path.join(DATADIR, "session.txt")
 LAST = os.path.join(DATADIR, "last.json")                   # last answer of Solarweb + status of the login
 VALUES = os.path.join(LOGDIR, "values.json")
+CONS_LIVE = os.path.join(LOGDIR, "consumption_in.json")     # latest presence/load from Loxone (api.php writes it)
+CONS_HIST = os.path.join(DATADIR, "consumption.jsonl")      # rolling samples for the forecast
 PAGE = os.path.join(LOGDIR, "wetter.html")
 PUBLISHED = os.path.join(LOGDIR, "published.json")
 GENERAL_JSON = os.path.join(LBHOME, "config", "system", "general.json")
@@ -54,6 +57,7 @@ DEFAULTS["price_windows"] = []
 DEFAULTS["grid_enabled"] = False
 DEFAULTS["grid_area"] = ""
 DEFAULTS["grid_override"] = {}
+DEFAULTS["consumption_enabled"] = False
 PRICE_FLOATS = ("bezug_aufschlag_ct", "bezug_mwst_pct", "lieferung_faktor", "lieferung_aufschlag_ct")
 GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 MAX_LOGIN_ERRORS = 3                 # unclear errors while logging in, then wait for the user
@@ -106,6 +110,15 @@ def price_defs(cfg):
     if prices.resolve_grid(load_tarife(), cfg):
         defs += list(prices.GRID_VALUES)
     return defs
+
+
+def consumption_defs(cfg):
+    return list(consumption.CONSUMPTION_VALUES) if cfg.get("consumption_enabled") else []
+
+
+def extra_defs(cfg):
+    """Everything appended to the weather/energy defs: prices, grid, consumption forecast."""
+    return price_defs(cfg) + consumption_defs(cfg)
 
 
 def update_tarife():
@@ -231,6 +244,8 @@ def save(text):
         cfg["grid_area"] = area
     if "grid_override" in new:
         cfg["grid_override"] = clean_grid_override(new["grid_override"])
+    if "consumption_enabled" in new:
+        cfg["consumption_enabled"] = bool(new["consumption_enabled"])
     if not cfg["key"] or new.get("new_key"):
         cfg["key"] = secrets.token_urlsafe(18)
     write_json(CONFIG, cfg, 0o600)
@@ -379,9 +394,13 @@ def update(force=False, make=sw.Client, send=mqtt_send, now=None):
         if cfg.get("price_enabled"):
             grid = prices.resolve_grid(load_tarife(), cfg)
             values.update(prices.compute(((last.get("prices") or {}).get("rows")) or [], cfg, now, grid))
+        cstatus = None
+        if cfg.get("consumption_enabled"):
+            cvalues, cstatus = consumption.update(CONS_LIVE, CONS_HIST, now)
+            values.update(cvalues)
         err = publish(cfg, values, now, send)
-        write_json(VALUES, {"ts": now, "fetched": last.get("fetched") or 0, "values": values, "mqtt_error": err})
-        labels = {k: la for k, la, u, n in weather.value_defs(last.get("data"), price_defs(cfg))}
+        write_json(VALUES, {"ts": now, "fetched": last.get("fetched") or 0, "values": values, "mqtt_error": err, "consumption": cstatus})
+        labels = {k: la for k, la, u, n in weather.value_defs(last.get("data"), extra_defs(cfg))}
         write_file(PAGE, page.render(values, last.get("fetched") or 0, now, last.get("error") or "", labels))
     return {"ok": ok, "error": "" if ok else last.get("error")}
 
@@ -401,9 +420,10 @@ def state():
     cfg["has_password"] = bool(cfg.pop("password"))
     return {"ok": True, "config": cfg, "values": st.get("values") or {}, "mqtt_error": st.get("mqtt_error") or "",
             "meta": [{"key": k, "label": la, "unit": u, "num": n} for k, la, u, n
-                     in weather.value_defs(last.get("data"), price_defs(cfg))],
+                     in weather.value_defs(last.get("data"), extra_defs(cfg))],
             "prices_error": (last.get("prices_error") or "") if cfg.get("price_enabled") else "",
             "tarife": tarife_info(), "grid": prices.resolve_grid(load_tarife(), cfg),
+            "consumption": st.get("consumption") if cfg.get("consumption_enabled") else None,
             "status": {k: last.get(k) for k in ("tried", "fetched", "login", "error", "blocked")}, "now": int(time.time())}
 
 
@@ -415,7 +435,7 @@ def xa(s):
 
 def template(kind, base=""):
     cfg = load_config()
-    defs = weather.value_defs((read_json(LAST, {}) or {}).get("data"), price_defs(cfg))
+    defs = weather.value_defs((read_json(LAST, {}) or {}).get("data"), extra_defs(cfg))
     attrs = 'Signed="true" Analog="true" SourceValLow="0" DestValLow="0" SourceValHigh="100" DestValHigh="100" DefVal="0" MinVal="-2147483648" MaxVal="2147483647"'
     note = "LoxBerry Plugin Strommanager"
     if kind == "http":
