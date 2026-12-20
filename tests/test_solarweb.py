@@ -444,6 +444,95 @@ def test_clean_windows():
             check(True, "clean_windows rejects " + why)
 
 
+def _tarife():
+    return {"stand": "2026", "netzverlust_default_ct": 0.5,
+            "abgaben": {"elektrizitaetsabgabe_ct": 0.1, "oekostrom_foerderbeitrag_ct": 0.62, "gebrauchsabgabe_ct": 0.0},
+            "fixkosten": {"messentgelt_monat_eur": 2.40, "grundpauschale_jahr_eur": 54.0, "oekostrompauschale_jahr_eur": 19.02},
+            "gebiete": {"wien": {"name": "Wien", "netznutzung_ct": 6.98}}}
+
+
+def test_bundled_tarife_valid():
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "netztarife.json")
+    t = json.load(open(p, encoding="utf-8"))
+    check(isinstance(t.get("gebiete"), dict) and "wien" in t["gebiete"], "bundled netztarife.json valid")
+    g = prices.resolve_grid(t, {"grid_enabled": True, "grid_area": "wien"})
+    check(g and g["netznutzung_ct"] == 6.98, "bundled resolves Wien")
+
+
+def test_resolve_grid():
+    t = _tarife()
+    check(prices.resolve_grid(t, {"grid_enabled": False, "grid_area": "wien"}) is None, "disabled -> None")
+    check(prices.resolve_grid(t, {"grid_enabled": True, "grid_area": "xx"}) is None, "unknown area -> None")
+    g = prices.resolve_grid(t, {"grid_enabled": True, "grid_area": "wien"})
+    check(g["netznutzung_ct"] == 6.98 and g["netzverlust_ct"] == 0.5 and g["elektrizitaetsabgabe_ct"] == 0.1, "grid from tarife + defaults")
+    g2 = prices.resolve_grid(t, {"grid_enabled": True, "grid_area": "wien", "grid_override": {"netznutzung_ct": 7.5, "gebrauchsabgabe_ct": 1.0}})
+    check(g2["netznutzung_ct"] == 7.5 and g2["gebrauchsabgabe_ct"] == 1.0 and g2["oekostrom_foerderbeitrag_ct"] == 0.62, "override replaces only given fields")
+
+
+def test_grid_total_compute():
+    rows = _rows()
+    now = rows[0]["start"] + 1800
+    spot = rows[0]["ct"]
+    cfg = {"bezug_aufschlag_ct": 3.0, "bezug_mwst_pct": 20, "lieferung_faktor": 1.0, "lieferung_aufschlag_ct": 0}
+    g = prices.resolve_grid(_tarife(), {"grid_enabled": True, "grid_area": "wien"})
+    v = prices.compute(rows, cfg, now, g)
+    net = spot + 3.0 + 6.98 + 0.5 + 0.1 + 0.62 + 0.0
+    check(abs(v["gesamt_ct"] - round(net * 1.2, 2)) < 0.01, "gesamt = (energie + netz + abgaben) * (1 + MwSt)")
+    check(abs(v["netzkosten_ct"] - 7.48) < 0.001 and abs(v["abgaben_ct"] - 0.72) < 0.001, "netzkosten and abgaben sums")
+    check(abs(v["fixkosten_monat_eur"] - round((2.40 + (54.0 + 19.02) / 12.0) * 1.2, 2)) < 0.01, "fixkosten per month incl USt")
+    check("gesamt_ct" not in prices.compute(rows, cfg, now, None), "no grid -> no gesamt")
+
+
+def test_clean_grid_override():
+    o = solarweb.clean_grid_override({"netznutzung_ct": "7,5", "gebrauchsabgabe_ct": "", "foo": 1})
+    check(o == {"netznutzung_ct": 7.5}, "clean_grid_override parses comma, drops empty and unknown")
+    check(solarweb.clean_grid_override(None) == {}, "empty -> {}")
+    try:
+        solarweb.clean_grid_override({"netznutzung_ct": "abc"})
+        check(False, "should reject bad number")
+    except ValueError:
+        check(True, "rejects bad number")
+
+
+def test_grid_integration():
+    import shutil
+    os.makedirs(solarweb.CONFIGDIR, exist_ok=True)
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "netztarife.json")
+    shutil.copy(src, solarweb.TARIFE_BUNDLED)
+    now = _rows()[0]["start"] + 1800
+    solarweb.save(json.dumps({"pv_id": "pvSystemId=7c6c8541-e86a-4288-aca8-a338016021f0", "user": "me@x", "password": "secret",
+                              "price_enabled": True, "bezug_aufschlag_ct": 3, "bezug_mwst_pct": 20,
+                              "grid_enabled": True, "grid_area": "wien"}))
+    json.dump({"data": DATA}, open(solarweb.LAST, "w", encoding="utf-8"))
+    orig = prices.fetch
+    prices.fetch = lambda timeout=30: _rows()
+    try:
+        class FakeClient:
+            def __init__(self, cookie_file=None):
+                self.logged_in_now = False
+
+            def fetch(self, pv_id, user, password):
+                return DATA
+        solarweb.update(force=True, make=FakeClient, send=lambda m: "", now=now)
+    finally:
+        prices.fetch = orig
+    vals = json.load(open(solarweb.VALUES, encoding="utf-8"))["values"]
+    check("gesamt_ct" in vals and vals["gesamt_ct"] > 0, "update computes gesamt with grid")
+    st = solarweb.state()
+    check(any(m["key"] == "gesamt_ct" for m in st["meta"]), "state meta includes grid values")
+    check(st["grid"] and st["grid"]["name"] == "Wien", "state exposes resolved grid")
+    check(any(gb["id"] == "wien" for gb in st["tarife"]["gebiete"]), "state lists tarife areas")
+    tpl = solarweb.template("http", "http://x/api.php")
+    check("gesamt_ct=\\v" in tpl["xml"], "template includes gesamt when grid on")
+    try:
+        solarweb.save(json.dumps({"grid_area": "gibtsnicht"}))
+        check(False, "save should reject unknown area")
+    except ValueError:
+        check(True, "save rejects unknown area")
+    solarweb.save(json.dumps({"price_enabled": False, "grid_enabled": False}))
+    check(True, "restored for later tests")
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

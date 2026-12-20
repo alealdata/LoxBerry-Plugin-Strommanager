@@ -132,7 +132,11 @@ def price_card(v):
     if g("boerse_ct") is None:
         return ""
     main = []
-    if g("bezug_ct") is not None:
+    if g("gesamt_ct") is not None:
+        main.append('<div><div class="lab">Gesamtpreis jetzt</div><div class="xl" style="color:var(--import)">%s</div></div>' % num(g("gesamt_ct"), 1, "ct"))
+        if g("bezug_ct") is not None:
+            main.append('<div><div class="lab">davon Energie</div><div class="fig">%s</div></div>' % num(g("bezug_ct"), 1, "ct"))
+    elif g("bezug_ct") is not None:
         main.append('<div><div class="lab">Bezug jetzt</div><div class="xl" style="color:var(--import)">%s</div></div>' % num(g("bezug_ct"), 1, "ct"))
     if g("lieferung_ct") is not None:
         main.append('<div><div class="lab">Lieferung jetzt</div><div class="fig" style="color:var(--export)">%s</div></div>' % num(g("lieferung_ct"), 1, "ct"))
@@ -146,6 +150,12 @@ def price_card(v):
         facts.append(("Nächste Stunde", num(g("boerse_naechste_ct"), 2, "ct")))
     if g("tarif_fenster") and g("tarif_fenster") != "Standard":
         facts.append(("Tarif-Fenster", str(g("tarif_fenster"))))
+    if g("netzkosten_ct") is not None:
+        facts.append(("Netzkosten", num(g("netzkosten_ct"), 2, "ct")))
+    if g("abgaben_ct") is not None:
+        facts.append(("Abgaben", num(g("abgaben_ct"), 2, "ct")))
+    if g("fixkosten_monat_eur") is not None:
+        facts.append(("Fixkosten/Monat", num(g("fixkosten_monat_eur"), 2, "€")))
     tag = ""
     if g("boerse_guenstig") is not None:
         tag = ('<span class="chip"><i class="cdot con"></i>Strom jetzt günstig</span>' if g("boerse_guenstig")

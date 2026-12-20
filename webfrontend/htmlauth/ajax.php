@@ -31,6 +31,9 @@ case 'save':
 case 'refresh':
     out(sw_run('refresh', array(), null, 90));
 
+case 'update_tarife':
+    out(sw_run('update-tarife', array(), null, 60));
+
 case 'log':
     $txt = (string)@file_get_contents(SW_LOG, false, null, max(0, (int)@filesize(SW_LOG) - 40000));
     out(array('ok' => true, 'log' => implode("\n", array_slice(explode("\n", rtrim($txt)), -200))));

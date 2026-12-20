@@ -66,11 +66,15 @@
 
     if (has("boerse_ct")) {
       var pf = [];
-      if (has("bezug_ct")) pf.push('<div class="sw-fig sw-imp"><span class="sw-muted">Bezug</span><b>' + fnum(val("bezug_ct"), 1) + " ct</b></div>");
+      if (has("gesamt_ct")) pf.push('<div class="sw-fig sw-imp"><span class="sw-muted">Gesamt (inkl. Netz &amp; Abgaben)</span><b>' + fnum(val("gesamt_ct"), 1) + " ct</b></div>");
+      if (has("bezug_ct")) pf.push('<div class="sw-fig"><span class="sw-muted">Energie (Bezug)</span><b>' + fnum(val("bezug_ct"), 1) + " ct</b></div>");
       if (has("lieferung_ct")) pf.push('<div class="sw-fig sw-exp"><span class="sw-muted">Lieferung</span><b>' + fnum(val("lieferung_ct"), 1) + " ct</b></div>");
       pf.push('<div class="sw-fig"><span class="sw-muted">Börse</span><b>' + fnum(val("boerse_ct"), 2) + " ct</b></div>");
       if (has("boerse_guenstig")) pf.push('<div class="sw-fig"><span class="sw-muted">Lage</span><b>' + (val("boerse_guenstig") ? "günstig" : "teuer") + "</b></div>");
-      wrap.appendChild(el('<div class="sw-card"><h3>Strompreis (Börse Österreich)</h3><div class="sw-figs">' + pf.join("") + '</div><p class="sw-muted">Netto-Börsenpreis (EPEX Spot); Bezug/Lieferung mit deinen Auf-/Abschlägen.</p></div>'));
+      if (has("netzkosten_ct")) pf.push('<div class="sw-fig"><span class="sw-muted">Netzkosten</span><b>' + fnum(val("netzkosten_ct"), 2) + " ct</b></div>");
+      if (has("abgaben_ct")) pf.push('<div class="sw-fig"><span class="sw-muted">Abgaben</span><b>' + fnum(val("abgaben_ct"), 2) + " ct</b></div>");
+      if (has("fixkosten_monat_eur")) pf.push('<div class="sw-fig"><span class="sw-muted">Fixkosten</span><b>' + fnum(val("fixkosten_monat_eur"), 2) + " €/Mon</b></div>");
+      wrap.appendChild(el('<div class="sw-card"><h3>Strompreis (Börse Österreich)</h3><div class="sw-figs">' + pf.join("") + '</div><p class="sw-muted">Netto-Börsenpreis (EPEX Spot); Gesamtpreis inkl. Netzentgelt, Abgaben und USt.</p></div>'));
     }
 
     var rows = STATE.meta.filter(function (m) { return has(m.key); })
@@ -141,13 +145,44 @@
     (c.price_windows || []).forEach(pwRow);
     pwCard.querySelector("#pw-add").addEventListener("click", function () { pwRow({}); mark(); });
 
+    var T = STATE.tarife || { gebiete: [] }, tab = T.abgaben || {}, tfx = T.fixkosten || {}, go = c.grid_override || {};
+    function gof(k) { return (go[k] === undefined || go[k] === null) ? "" : go[k]; }
+    var opts = '<option value="">– Netzgebiet wählen –</option>';
+    (T.gebiete || []).forEach(function (x) {
+      opts += '<option value="' + esc(x.id) + '"' + (c.grid_area === x.id ? " selected" : "") + ">" + esc(x.name) + " (" + esc(x.netznutzung_ct) + " ct)</option>";
+    });
+    var gridCard = el('<div class="sw-card"><h3>Netzkosten & Gesamtpreis</h3>'
+      + field("", '<label class="sw-check"><input type="checkbox" id="g-en"' + (c.grid_enabled ? " checked" : "") + "> Netzentgelte und Abgaben einrechnen (Gesamtpreis berechnen)</label>")
+      + field("Netzgebiet / Netzbetreiber", '<select class="sw-input" id="g-area">' + opts + "</select>", "Werte aus E-Control SNE-V, Stand " + esc(T.stand || "?") + '. Mit „Tarife aktualisieren" neu laden.')
+      + '<div class="sw-form" style="margin-top:4px;">'
+      + field("Netznutzung (ct/kWh, netto)", '<input class="sw-input" id="g-nn" type="number" step="0.01" value="' + esc(gof("netznutzung_ct")) + '" placeholder="Gebiet">')
+      + field("Netzverlust (ct/kWh)", '<input class="sw-input" id="g-nv" type="number" step="0.01" value="' + esc(gof("netzverlust_ct")) + '" placeholder="' + esc(nn(T.netzverlust_default_ct, 0.5)) + '">')
+      + field("Elektrizitätsabgabe (ct/kWh)", '<input class="sw-input" id="g-ea" type="number" step="0.01" value="' + esc(gof("elektrizitaetsabgabe_ct")) + '" placeholder="' + esc(nn(tab.elektrizitaetsabgabe_ct, 0)) + '">')
+      + field("Ökostrom-Förderbeitrag (ct/kWh)", '<input class="sw-input" id="g-of" type="number" step="0.001" value="' + esc(gof("oekostrom_foerderbeitrag_ct")) + '" placeholder="' + esc(nn(tab.oekostrom_foerderbeitrag_ct, 0)) + '">')
+      + field("Gebrauchsabgabe (ct/kWh)", '<input class="sw-input" id="g-ga" type="number" step="0.01" value="' + esc(gof("gebrauchsabgabe_ct")) + '" placeholder="' + esc(nn(tab.gebrauchsabgabe_ct, 0)) + '">')
+      + field("Messentgelt (€/Monat)", '<input class="sw-input" id="g-me" type="number" step="0.01" value="' + esc(gof("messentgelt_monat_eur")) + '" placeholder="' + esc(nn(tfx.messentgelt_monat_eur, 0)) + '">')
+      + field("Grundpauschale (€/Jahr)", '<input class="sw-input" id="g-gp" type="number" step="0.01" value="' + esc(gof("grundpauschale_jahr_eur")) + '" placeholder="' + esc(nn(tfx.grundpauschale_jahr_eur, 0)) + '">')
+      + field("Ökostrompauschale (€/Jahr)", '<input class="sw-input" id="g-op" type="number" step="0.01" value="' + esc(gof("oekostrompauschale_jahr_eur")) + '" placeholder="' + esc(nn(tfx.oekostrompauschale_jahr_eur, 0)) + '">')
+      + "</div>"
+      + '<div class="sw-btns"><button type="button" class="sw-btn" id="g-upd">Tarife aktualisieren</button></div>'
+      + '<p class="sw-muted">Leere Felder übernehmen die Werte des Netzgebiets bzw. die Vorgaben. Gesamtpreis = (Börse + Energie-Aufschlag + Netznutzung + Netzverlust + Abgaben) × (1 + MwSt). Fixkosten (Messentgelt, Pauschalen) kommen als Monatsbetrag dazu. Bitte mit deiner Netzabrechnung abgleichen.</p></div>');
+    var areaSel = gridCard.querySelector("#g-area"), nnIn = gridCard.querySelector("#g-nn");
+    function setNnPh() { var o = areaSel.options[areaSel.selectedIndex]; var m = o && o.text.match(/\(([\d.,]+) ct\)/); nnIn.placeholder = m ? m[1] : "Gebiet"; }
+    setNnPh();
+    areaSel.addEventListener("change", setNnPh);
+    gridCard.querySelector("#g-upd").addEventListener("click", function (ev) {
+      ev.target.disabled = true;
+      api("update_tarife").then(function (r) { toast("Tarife aktualisiert (Stand " + (r.stand || "?") + ", " + (r.gebiete || 0) + " Gebiete)"); return load(); })
+        .catch(function (e) { toast(e.message, true); ev.target.disabled = false; });
+    });
+
     var frag = document.createDocumentFragment();
-    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr); frag.appendChild(pwCard);
+    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr); frag.appendChild(pwCard); frag.appendChild(gridCard);
     var bar = el('<div class="sw-savebar" hidden><span>Änderungen noch nicht gespeichert.</span><button class="sw-btn sw-big" id="f-save">Speichern</button></div>');
     frag.appendChild(bar);
 
     function mark() { bar.hidden = false; }
-    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark); pwCard.addEventListener("input", mark);
+    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark); pwCard.addEventListener("input", mark); gridCard.addEventListener("input", mark);
     function pf(id, d) { var x = parseFloat(String(pr.querySelector(id).value).replace(",", ".")); return isNaN(x) ? d : x; }
     bar.querySelector("#f-save").addEventListener("click", function (e) {
       var cfg = {
@@ -175,6 +210,14 @@
         if (w.from || w.to) windows.push(w);
       });
       cfg.price_windows = windows;
+      cfg.grid_enabled = gridCard.querySelector("#g-en").checked;
+      cfg.grid_area = gridCard.querySelector("#g-area").value;
+      var ov = {};
+      function gov(id, k) { var x = String(gridCard.querySelector(id).value).replace(",", ".").trim(); if (x !== "") { var n = parseFloat(x); if (!isNaN(n)) ov[k] = n; } }
+      gov("#g-nn", "netznutzung_ct"); gov("#g-nv", "netzverlust_ct"); gov("#g-ea", "elektrizitaetsabgabe_ct");
+      gov("#g-of", "oekostrom_foerderbeitrag_ct"); gov("#g-ga", "gebrauchsabgabe_ct"); gov("#g-me", "messentgelt_monat_eur");
+      gov("#g-gp", "grundpauschale_jahr_eur"); gov("#g-op", "oekostrompauschale_jahr_eur");
+      cfg.grid_override = ov;
       var pw = form.querySelector("#f-pass").value;
       if (pw) cfg.password = pw;
       e.target.disabled = true;

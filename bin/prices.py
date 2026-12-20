@@ -40,6 +40,16 @@ PRICE_VALUES = [
     ("boerse_max_zeit", "Teuerste Stunde", "", False),
 ]
 
+# Only added to the Loxone values when a grid area is configured.
+GRID_VALUES = [
+    ("gesamt_ct", "Gesamtpreis Bezug (inkl. USt)", "ct/kWh", True),
+    ("netzkosten_ct", "Netzkosten (Nutzung + Verlust)", "ct/kWh", True),
+    ("abgaben_ct", "Steuern & Abgaben (ohne USt)", "ct/kWh", True),
+    ("fixkosten_monat_eur", "Fixkosten pro Monat (inkl. USt)", "€", True),
+]
+GRID_CT_FIELDS = ("netznutzung_ct", "netzverlust_ct", "elektrizitaetsabgabe_ct", "oekostrom_foerderbeitrag_ct", "gebrauchsabgabe_ct")
+GRID_FIX_FIELDS = ("messentgelt_monat_eur", "grundpauschale_jahr_eur", "oekostrompauschale_jahr_eur")
+
 
 class PriceError(Exception):
     pass
@@ -83,6 +93,27 @@ def _markups(cfg):
         except (TypeError, ValueError):
             out[k] = DEFAULTS[k]
     return out
+
+
+def fetch_tarife(url, timeout=TIMEOUT):
+    """Download an updated grid-tariff table (JSON). https only; must contain a non-empty 'gebiete' map."""
+    if not str(url).lower().startswith("https://"):
+        raise PriceError("Tarif-Update: nur https erlaubt")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read(512 * 1024)
+    except urllib.error.HTTPError as e:
+        raise PriceError("Tarif-Update: HTTP %d" % e.code) from None
+    except (urllib.error.URLError, OSError) as e:
+        raise PriceError("Tarif-Update nicht erreichbar (%s)" % type(getattr(e, "reason", e)).__name__) from None
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        raise PriceError("Tarif-Update: kein gültiges JSON") from None
+    if not isinstance(data, dict) or not isinstance(data.get("gebiete"), dict) or not data["gebiete"]:
+        raise PriceError("Tarif-Update: unerwarteter Inhalt") from None
+    return data
 
 
 def parse_hm(s):
@@ -135,6 +166,41 @@ def markups_for(cfg, dt):
     return m, (str(w.get("name")).strip() or "Fenster")
 
 
+def _f(x, d):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return d
+
+
+def resolve_grid(tarife, cfg):
+    """Effective grid/levy components for the configured area, with user overrides. None if off/unknown."""
+    if not cfg.get("grid_enabled"):
+        return None
+    tarife = tarife or {}
+    area = (tarife.get("gebiete") or {}).get(cfg.get("grid_area"))
+    if not area:
+        return None
+    ab = tarife.get("abgaben") or {}
+    fx = tarife.get("fixkosten") or {}
+    g = {
+        "name": area.get("name", cfg.get("grid_area")),
+        "netznutzung_ct": _f(area.get("netznutzung_ct"), 0.0),
+        "netzverlust_ct": _f(area.get("netzverlust_ct", tarife.get("netzverlust_default_ct")), 0.0),
+        "elektrizitaetsabgabe_ct": _f(ab.get("elektrizitaetsabgabe_ct"), 0.0),
+        "oekostrom_foerderbeitrag_ct": _f(ab.get("oekostrom_foerderbeitrag_ct"), 0.0),
+        "gebrauchsabgabe_ct": _f(ab.get("gebrauchsabgabe_ct"), 0.0),
+        "messentgelt_monat_eur": _f(fx.get("messentgelt_monat_eur"), 0.0),
+        "grundpauschale_jahr_eur": _f(fx.get("grundpauschale_jahr_eur"), 0.0),
+        "oekostrompauschale_jahr_eur": _f(fx.get("oekostrompauschale_jahr_eur"), 0.0),
+    }
+    ov = cfg.get("grid_override") or {}
+    for k in GRID_CT_FIELDS + GRID_FIX_FIELDS:
+        if k in ov and ov[k] not in (None, ""):
+            g[k] = _f(ov[k], g[k])
+    return g
+
+
 def bezug_price(spot_ct, m):
     return round((spot_ct + m["bezug_aufschlag_ct"]) * (1 + m["bezug_mwst_pct"] / 100.0), 2)
 
@@ -143,8 +209,11 @@ def lieferung_price(spot_ct, m):
     return round(spot_ct * m["lieferung_faktor"] + m["lieferung_aufschlag_ct"], 2)
 
 
-def compute(rows, cfg, now):
-    """-> {key: value}. Empty when no current hour is covered (data missing or stale)."""
+def compute(rows, cfg, now, grid=None):
+    """-> {key: value}. Empty when no current hour is covered (data missing or stale).
+
+    grid (from resolve_grid) adds the total consumption price including grid fees and levies.
+    """
     if not rows:
         return {}
     cur = next((r for r in rows if r["start"] <= now < r["end"]), None)
@@ -153,6 +222,15 @@ def compute(rows, cfg, now):
     m, fenster = markups_for(cfg, datetime.datetime.fromtimestamp(cur["start"]))
     v = {"boerse_ct": cur["ct"], "bezug_ct": bezug_price(cur["ct"], m),
          "lieferung_ct": lieferung_price(cur["ct"], m), "tarif_fenster": fenster}
+    if grid:
+        fac = 1 + m["bezug_mwst_pct"] / 100.0
+        net_sum = (cur["ct"] + m["bezug_aufschlag_ct"] + grid["netznutzung_ct"] + grid["netzverlust_ct"]
+                   + grid["elektrizitaetsabgabe_ct"] + grid["oekostrom_foerderbeitrag_ct"] + grid["gebrauchsabgabe_ct"])
+        v["gesamt_ct"] = round(net_sum * fac, 2)
+        v["netzkosten_ct"] = round(grid["netznutzung_ct"] + grid["netzverlust_ct"], 3)
+        v["abgaben_ct"] = round(grid["elektrizitaetsabgabe_ct"] + grid["oekostrom_foerderbeitrag_ct"] + grid["gebrauchsabgabe_ct"], 3)
+        v["fixkosten_monat_eur"] = round((grid["messentgelt_monat_eur"]
+                                          + (grid["grundpauschale_jahr_eur"] + grid["oekostrompauschale_jahr_eur"]) / 12.0) * fac, 2)
     nxt = next((r for r in rows if r["start"] >= cur["end"]), None)
     if nxt:
         v["boerse_naechste_ct"] = nxt["ct"]

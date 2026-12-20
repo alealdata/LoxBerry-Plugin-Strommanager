@@ -32,6 +32,11 @@ Bei **Miniserver Generation 2 ab Loxone Config 16** prüft der Miniserver beim A
 - Die Auf-/Abschläge stellst du selbst ein, weil Netzkosten, Abgaben und Einspeiseverträge je Anbieter verschieden sind. Netto-Börsenpreis = reiner EPEX-Spot.
 - **Zeitfenster** (optional): Für Hoch-/Niedertarif oder tageszeitabhängige Netzentgelte legst du Fenster an (z. B. 22:00–06:00), in denen eigene Auf-/Abschläge für Bezug und Lieferung gelten. Leere Felder übernehmen die Grundwerte, ein Fenster darf über Mitternacht reichen, das erste passende gewinnt. Das aktuell gültige Fenster steht als Wert `tarif_fenster` auch in Loxone bereit.
 
+**Netzkosten & Gesamtpreis** (optional)
+- Wählst du dein **Netzgebiet/Netzbetreiber**, rechnet das Plugin Netzentgelt, Netzverlust und Abgaben (Elektrizitätsabgabe, Ökostrom-Förderbeitrag, Gebrauchsabgabe) auf den Energiepreis und gibt den **Gesamtpreis** `gesamt_ct` (inkl. 20 % USt) aus, dazu `netzkosten_ct`, `abgaben_ct` und die monatlichen `fixkosten_monat_eur` (Messentgelt, Grund- und Ökostrompauschale).
+- Formel: `gesamt = (Börse + Energie-Aufschlag + Netznutzung + Netzverlust + Abgaben) × (1 + MwSt)`.
+- Die Netztarife kommen aus einer mitgelieferten Tabelle (Werte der E-Control-Systemnutzungsentgelte, Stand 2026) und lassen sich pro Feld überschreiben. Mit **„Tarife aktualisieren"** holt das Plugin eine neue Tabelle online nach (ohne Plugin-Update); CLI: `solarweb.py update-tarife`. Bitte die Werte mit deiner Netzabrechnung abgleichen.
+
 ## Einrichtung
 
 1. Plugin installieren, im Reiter **Einstellungen** die Adresse der Solar.web-Übersicht (mit `pvSystemId`), Fronius-E-Mail und Passwort eintragen. Optional die Börsenpreise aktivieren und deine Auf-/Abschläge setzen.

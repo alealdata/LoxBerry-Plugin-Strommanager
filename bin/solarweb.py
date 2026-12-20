@@ -34,7 +34,11 @@ except ImportError:                  # Windows (tests)
 FOLDER = os.path.basename(BINDIR)
 LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..", "..", ".."))
 CONFIG = os.path.join(LBHOME, "config", "plugins", FOLDER, "solarweb.json")
+CONFIGDIR = os.path.dirname(CONFIG)
 DATADIR = os.path.join(LBHOME, "data", "plugins", FOLDER)
+TARIFE_BUNDLED = os.path.join(CONFIGDIR, "netztarife.json")        # shipped with the plugin
+TARIFE_DATA = os.path.join(DATADIR, "netztarife.json")            # updated online / overrides the bundled one
+TARIFE_URL = "https://raw.githubusercontent.com/alealdata/LoxBerry-Plugin-Solarweb/main/config/netztarife.json"
 LOGDIR = os.path.join(LBHOME, "log", "plugins", FOLDER)     # RAM disk
 COOKIES = os.path.join(DATADIR, "session.txt")
 LAST = os.path.join(DATADIR, "last.json")                   # last answer of Solarweb + status of the login
@@ -47,6 +51,9 @@ GATEWAY_JSON = os.path.join(LBHOME, "config", "system", "mqttgateway.json")
 DEFAULTS = {"user": "", "password": "", "pv_id": "", "interval": 30, "mqtt_enabled": True, "topic": "solarweb", "key": ""}
 DEFAULTS.update(prices.DEFAULTS)
 DEFAULTS["price_windows"] = []
+DEFAULTS["grid_enabled"] = False
+DEFAULTS["grid_area"] = ""
+DEFAULTS["grid_override"] = {}
 PRICE_FLOATS = ("bezug_aufschlag_ct", "bezug_mwst_pct", "lieferung_faktor", "lieferung_aufschlag_ct")
 GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 MAX_LOGIN_ERRORS = 3                 # unclear errors while logging in, then wait for the user
@@ -81,6 +88,32 @@ def load_config():
     if isinstance(raw, dict):
         cfg.update({k: raw[k] for k in DEFAULTS if k in raw})
     return cfg
+
+
+def load_tarife():
+    for p in (TARIFE_DATA, TARIFE_BUNDLED):
+        t = read_json(p, None)
+        if isinstance(t, dict) and isinstance(t.get("gebiete"), dict):
+            return t
+    return {}
+
+
+def price_defs(cfg):
+    """Value definitions published for prices: base set, plus the grid/total set when an area is configured."""
+    if not cfg.get("price_enabled"):
+        return []
+    defs = list(prices.PRICE_VALUES)
+    if prices.resolve_grid(load_tarife(), cfg):
+        defs += list(prices.GRID_VALUES)
+    return defs
+
+
+def update_tarife():
+    data = prices.fetch_tarife(TARIFE_URL)
+    os.makedirs(DATADIR, exist_ok=True)
+    write_json(TARIFE_DATA, data)
+    LOG.info("Netztarife aktualisiert (Stand %s, %d Gebiete)", data.get("stand", "?"), len(data.get("gebiete") or {}))
+    return {"ok": True, "stand": data.get("stand", ""), "gebiete": len(data.get("gebiete") or {})}
 
 
 def setup_log():
@@ -135,6 +168,21 @@ def clean_windows(raw):
     return out
 
 
+def clean_grid_override(raw):
+    if raw in (None, ""):
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("Netztarif-Werte: ungültig")
+    out = {}
+    for k in prices.GRID_CT_FIELDS + prices.GRID_FIX_FIELDS:
+        if k in raw and raw[k] not in (None, ""):
+            try:
+                out[k] = round(float(str(raw[k]).replace(",", ".")), 4)
+            except (TypeError, ValueError):
+                raise ValueError("Netztarif-Feld „%s“: Zahl erwartet" % k) from None
+    return out
+
+
 def save(text):
     new = json.loads(text)
     if not isinstance(new, dict):
@@ -174,6 +222,15 @@ def save(text):
         raise ValueError("MwSt.: 0 bis 100 %")
     if "price_windows" in new:
         cfg["price_windows"] = clean_windows(new["price_windows"])
+    if "grid_enabled" in new:
+        cfg["grid_enabled"] = bool(new["grid_enabled"])
+    if "grid_area" in new:
+        area = str(new["grid_area"] or "").strip()
+        if area and area not in (load_tarife().get("gebiete") or {}):
+            raise ValueError("Unbekanntes Netzgebiet")
+        cfg["grid_area"] = area
+    if "grid_override" in new:
+        cfg["grid_override"] = clean_grid_override(new["grid_override"])
     if not cfg["key"] or new.get("new_key"):
         cfg["key"] = secrets.token_urlsafe(18)
     write_json(CONFIG, cfg, 0o600)
@@ -320,13 +377,23 @@ def update(force=False, make=sw.Client, send=mqtt_send, now=None):
             write_json(LAST, last, 0o600)
         values = weather.compute(last.get("data"), last.get("fetched") or 0, now)
         if cfg.get("price_enabled"):
-            values.update(prices.compute(((last.get("prices") or {}).get("rows")) or [], cfg, now))
+            grid = prices.resolve_grid(load_tarife(), cfg)
+            values.update(prices.compute(((last.get("prices") or {}).get("rows")) or [], cfg, now, grid))
         err = publish(cfg, values, now, send)
         write_json(VALUES, {"ts": now, "fetched": last.get("fetched") or 0, "values": values, "mqtt_error": err})
-        extra = prices.PRICE_VALUES if cfg.get("price_enabled") else ()
-        labels = {k: la for k, la, u, n in weather.value_defs(last.get("data"), extra)}
+        labels = {k: la for k, la, u, n in weather.value_defs(last.get("data"), price_defs(cfg))}
         write_file(PAGE, page.render(values, last.get("fetched") or 0, now, last.get("error") or "", labels))
     return {"ok": ok, "error": "" if ok else last.get("error")}
+
+
+def tarife_info():
+    t = load_tarife()
+    g = t.get("gebiete") or {}
+    return {"stand": t.get("stand", ""), "quelle": t.get("quelle", ""),
+            "gebiete": [{"id": k, "name": (v or {}).get("name", k), "netznutzung_ct": (v or {}).get("netznutzung_ct")}
+                        for k, v in sorted(g.items(), key=lambda kv: (kv[1] or {}).get("netznutzung_ct", 0))],
+            "netzverlust_default_ct": t.get("netzverlust_default_ct"),
+            "abgaben": t.get("abgaben") or {}, "fixkosten": t.get("fixkosten") or {}}
 
 
 def state():
@@ -334,8 +401,9 @@ def state():
     cfg["has_password"] = bool(cfg.pop("password"))
     return {"ok": True, "config": cfg, "values": st.get("values") or {}, "mqtt_error": st.get("mqtt_error") or "",
             "meta": [{"key": k, "label": la, "unit": u, "num": n} for k, la, u, n
-                     in weather.value_defs(last.get("data"), prices.PRICE_VALUES if cfg.get("price_enabled") else ())],
+                     in weather.value_defs(last.get("data"), price_defs(cfg))],
             "prices_error": (last.get("prices_error") or "") if cfg.get("price_enabled") else "",
+            "tarife": tarife_info(), "grid": prices.resolve_grid(load_tarife(), cfg),
             "status": {k: last.get(k) for k in ("tried", "fetched", "login", "error", "blocked")}, "now": int(time.time())}
 
 
@@ -347,7 +415,7 @@ def xa(s):
 
 def template(kind, base=""):
     cfg = load_config()
-    defs = weather.value_defs((read_json(LAST, {}) or {}).get("data"), prices.PRICE_VALUES if cfg.get("price_enabled") else ())
+    defs = weather.value_defs((read_json(LAST, {}) or {}).get("data"), price_defs(cfg))
     attrs = 'Signed="true" Analog="true" SourceValLow="0" DestValLow="0" SourceValHigh="100" DestValHigh="100" DefVal="0" MinVal="-2147483648" MaxVal="2147483647"'
     note = "LoxBerry Plugin Solarweb Wetter"
     if kind == "http":
@@ -411,9 +479,13 @@ def main():
             r = state()
         elif action == "template":
             r = template(args.get("kind", ""), args.get("base", ""))
+        elif action == "update-tarife":
+            r = update_tarife()
         else:
             r = {"ok": False, "error": "Unbekannter Befehl"}
     except ValueError as e:
+        r = {"ok": False, "error": str(e)}
+    except prices.PriceError as e:
         r = {"ok": False, "error": str(e)}
     except Exception as e:  # noqa: BLE001
         LOG.exception("Unerwarteter Fehler")
