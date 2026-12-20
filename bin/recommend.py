@@ -1,0 +1,60 @@
+"""Ladeempfehlung für Strommanager.
+
+Aus den bereits berechneten Werten (Gesamtpreis/Börse, PV-Überschuss, Auto-SOC)
+ein einfaches Signal fürs Lastmanagement ableiten:
+
+  laden_empfehlung  0 = warten, 1 = günstiger Netzstrom, 2 = PV-Überschuss
+  laden_jetzt       1/0 (empfehlung > 0)
+  laden_quelle      "PV" / "Netz"
+  laden_grund       kurzer Text
+
+Die Schwellen sind einstellbar. Reine Logik, kein I/O.
+"""
+
+# key, label, unit, is a number?
+RECOMMEND_VALUES = [
+    ("laden_empfehlung", "Ladeempfehlung (0 warten/1 günstig/2 PV)", "", True),
+    ("laden_jetzt", "Jetzt laden (1/0)", "", True),
+    ("laden_quelle", "Ladeempfehlung Quelle", "", False),
+    ("laden_grund", "Ladeempfehlung Grund", "", False),
+]
+
+DEFAULTS = {
+    "recommend_enabled": False,
+    "recommend_price_ct": 20.0,        # Netzstrom bis hier gilt als günstig (ct/kWh, Gesamtpreis)
+    "recommend_pv_surplus_w": 1400.0,  # ab so viel Einspeisung gilt es als PV-Überschuss
+    "recommend_soc_target": 80.0,      # unter diesem SOC braucht ein Auto Ladung
+}
+FLOATS = ("recommend_price_ct", "recommend_pv_surplus_w", "recommend_soc_target")
+
+
+def compute(values, cfg):
+    if not cfg.get("recommend_enabled"):
+        return {}
+    g = values.get
+    price = g("gesamt_ct")
+    if price is None:
+        price = g("bezug_ct")
+    if price is None:
+        price = g("boerse_ct")
+    export_w = g("einspeisung_w")
+    socs = [g(k) for k in ("soc_auto1_proz", "soc_auto2_proz") if g(k) is not None]
+    target = cfg.get("recommend_soc_target", 80.0)
+    need = (not socs) or any(s < target for s in socs)        # kein SOC bekannt -> Bedarf annehmen
+    pv_ok = export_w is not None and export_w >= cfg.get("recommend_pv_surplus_w", 1400.0)
+    cheap = price is not None and price <= cfg.get("recommend_price_ct", 20.0)
+
+    if not need:
+        level, quelle, grund = 0, "", "Autos auf Zielladung"
+    elif pv_ok:
+        level, quelle, grund = 2, "PV", "PV-Überschuss"
+    elif cheap:
+        level, quelle = 1, "Netz"
+        grund = "günstiger Strom (%.1f ct)" % price if price is not None else "günstiger Strom"
+    else:
+        level, quelle, grund = 0, "", "warten – kein PV-Überschuss, Strom teuer"
+
+    out = {"laden_empfehlung": level, "laden_jetzt": 1 if level > 0 else 0, "laden_grund": grund}
+    if quelle:
+        out["laden_quelle"] = quelle
+    return out

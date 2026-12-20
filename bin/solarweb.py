@@ -25,6 +25,7 @@ import client as sw  # noqa: E402
 import consumption  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
+import recommend  # noqa: E402
 import weather  # noqa: E402
 
 try:
@@ -59,6 +60,7 @@ DEFAULTS["grid_enabled"] = False
 DEFAULTS["grid_area"] = ""
 DEFAULTS["grid_override"] = {}
 DEFAULTS["consumption_enabled"] = False
+DEFAULTS.update(recommend.DEFAULTS)
 PRICE_FLOATS = ("bezug_aufschlag_ct", "bezug_mwst_pct", "lieferung_faktor", "lieferung_aufschlag_ct")
 GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 MAX_LOGIN_ERRORS = 3                 # unclear errors while logging in, then wait for the user
@@ -117,9 +119,13 @@ def consumption_defs(cfg):
     return list(consumption.CONSUMPTION_VALUES) if cfg.get("consumption_enabled") else []
 
 
+def recommend_defs(cfg):
+    return list(recommend.RECOMMEND_VALUES) if cfg.get("recommend_enabled") else []
+
+
 def extra_defs(cfg):
-    """Everything appended to the weather/energy defs: prices, grid, consumption forecast."""
-    return price_defs(cfg) + consumption_defs(cfg)
+    """Everything appended to the weather/energy defs: prices, grid, consumption forecast, charge hint."""
+    return price_defs(cfg) + consumption_defs(cfg) + recommend_defs(cfg)
 
 
 def update_tarife():
@@ -247,6 +253,14 @@ def save(text):
         cfg["grid_override"] = clean_grid_override(new["grid_override"])
     if "consumption_enabled" in new:
         cfg["consumption_enabled"] = bool(new["consumption_enabled"])
+    if "recommend_enabled" in new:
+        cfg["recommend_enabled"] = bool(new["recommend_enabled"])
+    for k in recommend.FLOATS:
+        if k in new:
+            try:
+                cfg[k] = round(float(str(new[k]).replace(",", ".")), 2)
+            except (TypeError, ValueError):
+                raise ValueError("Ladeempfehlung-Feld „%s“: Zahl erwartet" % k) from None
     if not cfg["key"] or new.get("new_key"):
         cfg["key"] = secrets.token_urlsafe(18)
     write_json(CONFIG, cfg, 0o600)
@@ -399,6 +413,8 @@ def update(force=False, make=sw.Client, send=mqtt_send, now=None):
         if cfg.get("consumption_enabled"):
             cvalues, cstatus = consumption.update(CONS_LIVE, CONS_HIST, now, CONS_DAYS)
             values.update(cvalues)
+        if cfg.get("recommend_enabled"):
+            values.update(recommend.compute(values, cfg))
         err = publish(cfg, values, now, send)
         write_json(VALUES, {"ts": now, "fetched": last.get("fetched") or 0, "values": values, "mqtt_error": err, "consumption": cstatus})
         labels = {k: la for k, la, u, n in weather.value_defs(last.get("data"), extra_defs(cfg))}

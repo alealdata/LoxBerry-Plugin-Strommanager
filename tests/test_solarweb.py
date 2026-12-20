@@ -537,6 +537,22 @@ def test_grid_integration():
 
 
 import consumption  # noqa: E402
+import recommend  # noqa: E402
+
+
+def test_recommend():
+    on = {"recommend_enabled": True, "recommend_price_ct": 20.0, "recommend_pv_surplus_w": 1400.0, "recommend_soc_target": 80.0}
+    check(recommend.compute({"gesamt_ct": 10, "einspeisung_w": 3000}, {"recommend_enabled": False}) == {}, "recommend off -> no values")
+    r = recommend.compute({"gesamt_ct": 30, "einspeisung_w": 3000, "soc_auto1_proz": 40}, on)
+    check(r["laden_empfehlung"] == 2 and r["laden_jetzt"] == 1 and r["laden_quelle"] == "PV", "PV surplus -> level 2")
+    r = recommend.compute({"gesamt_ct": 12, "einspeisung_w": 200, "soc_auto1_proz": 40}, on)
+    check(r["laden_empfehlung"] == 1 and r["laden_quelle"] == "Netz", "cheap grid, no PV -> level 1")
+    r = recommend.compute({"gesamt_ct": 30, "einspeisung_w": 200, "soc_auto1_proz": 40}, on)
+    check(r["laden_empfehlung"] == 0 and r["laden_jetzt"] == 0, "expensive, no PV -> wait")
+    r = recommend.compute({"gesamt_ct": 12, "einspeisung_w": 3000, "soc_auto1_proz": 90, "soc_auto2_proz": 85}, on)
+    check(r["laden_empfehlung"] == 0 and "Zielladung" in r["laden_grund"], "all cars at target -> no charge")
+    r = recommend.compute({"gesamt_ct": 12, "einspeisung_w": 200}, on)
+    check(r["laden_empfehlung"] == 1, "no SOC known -> assume need")
 
 
 def _cons_rows(now, days, per_hour=1):

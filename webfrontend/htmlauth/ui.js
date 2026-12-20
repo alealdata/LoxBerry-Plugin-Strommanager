@@ -196,13 +196,22 @@
       b.addEventListener("click", function () { var t = b.getAttribute("data-copy"); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast("Kopiert"); }, function () { window.prompt("Adresse kopieren:", t); }); });
     });
 
+    var rc = el('<div class="sw-card"><h3>Ladeempfehlung</h3>'
+      + field("", '<label class="sw-check"><input type="checkbox" id="r-en"' + (c.recommend_enabled ? " checked" : "") + "> Ladeempfehlung berechnen (PV-Überschuss / günstiger Strom)</label>")
+      + '<div class="sw-form" style="margin-top:4px;">'
+      + field("Günstig-Schwelle (ct/kWh, Gesamtpreis)", '<input class="sw-input" id="r-pc" type="number" step="0.5" value="' + esc(nn(c.recommend_price_ct, 20)) + '">')
+      + field("PV-Überschuss ab (W Einspeisung)", '<input class="sw-input" id="r-pv" type="number" step="100" value="' + esc(nn(c.recommend_pv_surplus_w, 1400)) + '">')
+      + field("SOC-Ziel (%)", '<input class="sw-input" id="r-st" type="number" step="5" value="' + esc(nn(c.recommend_soc_target, 80)) + '">')
+      + "</div>"
+      + '<p class="sw-muted">Empfehlung = 2 (PV-Überschuss), wenn die Einspeisung ≥ Schwelle ist; sonst 1 (günstig), wenn der Gesamtpreis ≤ Schwelle ist; sonst 0. Nur solange ein Auto-SOC unter dem Ziel liegt (oder kein SOC bekannt). Kommt als Loxone-Wert <code>laden_jetzt</code> / <code>laden_empfehlung</code> für Wallbox bzw. EnergyManager.</p></div>');
+
     var frag = document.createDocumentFragment();
-    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr); frag.appendChild(pwCard); frag.appendChild(gridCard); frag.appendChild(consCard);
+    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr); frag.appendChild(pwCard); frag.appendChild(gridCard); frag.appendChild(consCard); frag.appendChild(rc);
     var bar = el('<div class="sw-savebar" hidden><span>Änderungen noch nicht gespeichert.</span><button class="sw-btn sw-big" id="f-save">Speichern</button></div>');
     frag.appendChild(bar);
 
     function mark() { bar.hidden = false; }
-    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark); pwCard.addEventListener("input", mark); gridCard.addEventListener("input", mark); consCard.addEventListener("input", mark);
+    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark); pwCard.addEventListener("input", mark); gridCard.addEventListener("input", mark); consCard.addEventListener("input", mark); rc.addEventListener("input", mark);
     function pf(id, d) { var x = parseFloat(String(pr.querySelector(id).value).replace(",", ".")); return isNaN(x) ? d : x; }
     bar.querySelector("#f-save").addEventListener("click", function (e) {
       var cfg = {
@@ -239,6 +248,11 @@
       gov("#g-gp", "grundpauschale_jahr_eur"); gov("#g-op", "oekostrompauschale_jahr_eur");
       cfg.grid_override = ov;
       cfg.consumption_enabled = consCard.querySelector("#c-en").checked;
+      function rf(sel, d) { var x = parseFloat(String(rc.querySelector(sel).value).replace(",", ".")); return isNaN(x) ? d : x; }
+      cfg.recommend_enabled = rc.querySelector("#r-en").checked;
+      cfg.recommend_price_ct = rf("#r-pc", 20);
+      cfg.recommend_pv_surplus_w = rf("#r-pv", 1400);
+      cfg.recommend_soc_target = rf("#r-st", 80);
       var pw = form.querySelector("#f-pass").value;
       if (pw) cfg.password = pw;
       e.target.disabled = true;

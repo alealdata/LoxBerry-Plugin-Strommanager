@@ -11,7 +11,7 @@ Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-# --- PNG icons (sun behind a cloud with rain, mirrors icon.svg)
+# --- PNG icons (lightning bolt in a control ring, mirrors icon.svg)
 foreach ($size in 64, 128, 256, 512) {
     $bmp = New-Object System.Drawing.Bitmap $size, $size
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -23,24 +23,18 @@ foreach ($size in 64, 128, 256, 512) {
     $bg.AddArc(512 - 2 * $r, 512 - 2 * $r, 2 * $r, 2 * $r, 0, 90); $bg.AddArc(0, 512 - 2 * $r, 2 * $r, 2 * $r, 90, 90)
     $bg.CloseFigure()
     $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#0b1433'))), $bg)
-    # sun
-    $sun = New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#f7e463'))
-    $pen = New-Object System.Drawing.Pen ([System.Drawing.ColorTranslator]::FromHtml('#f7e463')), 20
-    $pen.StartCap = 'Round'; $pen.EndCap = 'Round'
-    for ($a = 0; $a -lt 360; $a += 45) {
-        $rad = $a * [Math]::PI / 180
-        $g.DrawLine($pen, 200 + 78 * [Math]::Cos($rad), 188 + 78 * [Math]::Sin($rad), 200 + 104 * [Math]::Cos($rad), 188 + 104 * [Math]::Sin($rad))
-    }
-    $g.FillEllipse($sun, 142, 130, 116, 116)
-    # cloud
-    $cloud = New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#eef1ff'))
-    $g.FillEllipse($cloud, 210, 210, 120, 120); $g.FillEllipse($cloud, 280, 230, 110, 110)
-    $g.FillEllipse($cloud, 230, 250, 150, 110); $g.FillRectangle($cloud, 250, 300, 120, 60)
-    # rain
-    $rain = New-Object System.Drawing.Pen ([System.Drawing.ColorTranslator]::FromHtml('#4fc1c6')), 22
-    $rain.StartCap = 'Round'; $rain.EndCap = 'Round'
-    foreach ($x in 236, 296, 356) { $g.DrawLine($rain, $x, 360, $x - 16, 410) }
-    $pen.Dispose(); $rain.Dispose()
+    # control ring (teal), gap at the bottom
+    $ring = New-Object System.Drawing.Pen ([System.Drawing.ColorTranslator]::FromHtml('#4fc1c6')), 26
+    $ring.StartCap = 'Round'; $ring.EndCap = 'Round'
+    $g.DrawArc($ring, 84, 84, 344, 344, 125, 290)
+    # lightning bolt (yellow)
+    $bolt = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $pts = @([System.Drawing.PointF]::new(292, 160), [System.Drawing.PointF]::new(182, 300),
+             [System.Drawing.PointF]::new(250, 300), [System.Drawing.PointF]::new(220, 378),
+             [System.Drawing.PointF]::new(330, 248), [System.Drawing.PointF]::new(262, 248))
+    $bolt.AddPolygon($pts)
+    $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#f7e463'))), $bolt)
+    $ring.Dispose()
     $g.Dispose()
     $bmp.Save((Join-Path $root "icons\icon_$size.png"), [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()

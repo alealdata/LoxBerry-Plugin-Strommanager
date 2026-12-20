@@ -204,6 +204,28 @@ def consumption_card(v):
             % ("".join(main), ('<div class="dev">%s</div>' % tag) if tag else "", factsHtml, note))
 
 
+def recommend_card(v):
+    g = v.get
+    if g("laden_empfehlung") is None:
+        return ""
+    lvl = g("laden_empfehlung")
+    quelle = g("laden_quelle")
+    if lvl and lvl >= 2:
+        big, cls = "Jetzt laden – PV", "con"
+    elif lvl and lvl >= 1:
+        big, cls = "Jetzt laden – günstig", "con"
+    else:
+        big, cls = "Warten", "coff"
+    main = ['<div><div class="lab">Ladeempfehlung</div><div class="xl" style="color:var(--%s)">%s</div></div>'
+            % ("export" if cls == "con" else "import", big)]
+    if quelle:
+        main.append('<div><div class="lab">Quelle</div><div class="fig">%s</div></div>' % escape(str(quelle)))
+    grund = ('<p class="lab">%s</p>' % escape(str(g("laden_grund")))) if g("laden_grund") else ""
+    return ('<section class="card flow"><h2>Ladeempfehlung Auto</h2><div class="two">%s</div>%s'
+            '<p class="lab">Signal <code>laden_jetzt</code> / <code>laden_empfehlung</code> für Wallbox bzw. EnergyManager.</p></section>'
+            % ("".join(main), grund))
+
+
 def render(v, fetched, now, error="", labels=None):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -214,6 +236,7 @@ def render(v, fetched, now, error="", labels=None):
     out.append(energy_card(v, labels))
     out.append(price_card(v))
     out.append(consumption_card(v))
+    out.append(recommend_card(v))
     if g("wetter_text") is not None:
         facts = [("Wind", num(g("wind"), 1, "m/s")), ("Niederschlag", num(g("niederschlag"), 1, "mm")), ("Einstrahlung", num(g("einstrahlung"), 0, "W/m²")),
                  ("Sonnenaufgang", g("sonnenaufgang") or "–"), ("Sonnenuntergang", g("sonnenuntergang") or "–")]
