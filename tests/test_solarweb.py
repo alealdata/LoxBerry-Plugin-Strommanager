@@ -392,6 +392,58 @@ def test_prices_integration():
     check(True, "price disabled restored")
 
 
+def test_window_helpers():
+    check(prices.parse_hm("22:00") == 1320, "parse_hm 22:00")
+    check(prices.parse_hm("6:5") == 365, "parse_hm single digit")
+    check(prices.parse_hm("24:00") is None, "parse_hm rejects 24")
+    check(prices.parse_hm("ab:cd") is None, "parse_hm rejects text")
+    check(prices.in_window(1380, 1320, 360) and prices.in_window(120, 1320, 360), "wrap window covers 23:00 and 02:00")
+    check(not prices.in_window(720, 1320, 360), "wrap window excludes noon")
+    check(prices.in_window(600, 540, 1020), "normal window 09:00-17:00 covers 10:00")
+    check(prices.in_window(100, 300, 300), "from==to means whole day")
+
+
+def test_markups_for():
+    import datetime as _dt
+    cfg = {"bezug_aufschlag_ct": 10, "bezug_mwst_pct": 20, "lieferung_faktor": 1.0, "lieferung_aufschlag_ct": 0,
+           "price_windows": [{"name": "Nacht", "from": "22:00", "to": "06:00", "bezug_aufschlag_ct": 4}]}
+    m, name = prices.markups_for(cfg, _dt.datetime(2026, 12, 20, 2, 0))
+    check(name == "Nacht" and m["bezug_aufschlag_ct"] == 4 and m["bezug_mwst_pct"] == 20, "window overrides only its given field")
+    m2, name2 = prices.markups_for(cfg, _dt.datetime(2026, 12, 20, 12, 0))
+    check(name2 == "Standard" and m2["bezug_aufschlag_ct"] == 10, "outside window uses base")
+
+
+def test_prices_window_compute():
+    rows = _rows()
+    now = rows[0]["start"] + 1800     # 15:30 local (fixture starts 15:00)
+    spot = rows[0]["ct"]
+    cfg = {"bezug_aufschlag_ct": 10, "bezug_mwst_pct": 20, "lieferung_faktor": 1.0, "lieferung_aufschlag_ct": 0,
+           "price_windows": [{"name": "Abend", "from": "15:00", "to": "16:00", "bezug_aufschlag_ct": 2}]}
+    v = prices.compute(rows, cfg, now)
+    check(v["tarif_fenster"] == "Abend", "compute reports active window name")
+    check(abs(v["bezug_ct"] - (spot + 2) * 1.2) < 0.01, "window markup applied in compute")
+    cfg["price_windows"] = [{"name": "Nacht", "from": "00:00", "to": "05:00", "bezug_aufschlag_ct": 2}]
+    v2 = prices.compute(rows, cfg, now)
+    check(v2["tarif_fenster"] == "Standard" and abs(v2["bezug_ct"] - (spot + 10) * 1.2) < 0.01, "outside window uses base in compute")
+
+
+def test_clean_windows():
+    w = solarweb.clean_windows([{"name": "Tag", "from": "06:00", "to": "22:00", "bezug_aufschlag_ct": "7,5", "lieferung_faktor": ""}])
+    check(w[0]["from"] == "06:00" and w[0]["bezug_aufschlag_ct"] == 7.5 and "lieferung_faktor" not in w[0], "clean parses comma, drops empty field")
+    check(w[0]["name"] == "Tag", "clean keeps name")
+    check(solarweb.clean_windows(None) == [] and solarweb.clean_windows("") == [], "empty -> []")
+    for bad, why in [([{"from": "6", "to": "22:00"}], "bad time"),
+                     ([{"from": "06:00", "to": "22:00", "bezug_mwst_pct": 150}], "mwst out of range"),
+                     ([{"from": "06:00", "to": "22:00", "bezug_aufschlag_ct": "x"}], "bad number"),
+                     ([{"from": "06:00", "to": "22:00"}] * (prices.MAX_WINDOWS + 1), "too many"),
+                     ("notalist", "not a list")]:
+        try:
+            solarweb.clean_windows(bad)
+            check(False, "clean_windows should reject " + why)
+        except ValueError:
+            check(True, "clean_windows rejects " + why)
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

@@ -113,13 +113,41 @@
       + field("Lieferung: Auf-/Abschlag (ct/kWh)", '<input class="sw-input" id="f-la" type="number" step="0.01" value="' + esc(nn(c.lieferung_aufschlag_ct, 0)) + '">', "Darf negativ sein (Vermarktungsentgelt).")
       + '</div><p class="sw-muted">Bezug = (Börse + Aufschlag) × (1 + MwSt). Lieferung = Börse × Faktor + Aufschlag. Netto-Börsenpreis = EPEX-Spot.</p></div>');
 
+    var base = { ba: nn(c.bezug_aufschlag_ct, 0), bm: nn(c.bezug_mwst_pct, 20), lf: nn(c.lieferung_faktor, 1), la: nn(c.lieferung_aufschlag_ct, 0) };
+    var pwCard = el('<div class="sw-card"><h3>Tarif-Zeitfenster (optional)</h3>'
+      + '<p class="sw-muted">In einem Zeitfenster gelten eigene Auf-/Abschläge (z. B. Hoch-/Niedertarif). Leere Felder übernehmen die Grundwerte oben. Von/Bis als <code>HH:MM</code>; ein Fenster darf über Mitternacht reichen (z. B. 22:00–06:00). Das erste passende Fenster gewinnt.</p>'
+      + '<div id="pw-list"></div>'
+      + '<button type="button" class="sw-btn" id="pw-add">+ Zeitfenster hinzufügen</button></div>');
+    var pwList = pwCard.querySelector("#pw-list");
+    function numv(x) { return (x === undefined || x === null || x === "") ? "" : x; }
+    function pwRow(w) {
+      w = w || {};
+      var row = el('<div class="sw-pwrow" style="border:0.5px solid var(--border,#d0d0d0);border-radius:8px;padding:10px;margin-bottom:10px;">'
+        + '<div style="display:grid;grid-template-columns:1fr 92px 92px 36px;gap:8px;align-items:end;">'
+        + '<div class="sw-field"><label>Name</label><input class="sw-input pw-name" value="' + esc(w.name || "") + '" placeholder="z. B. Nacht"></div>'
+        + '<div class="sw-field"><label>Von</label><input class="sw-input pw-from" value="' + esc(w.from || "") + '" placeholder="22:00"></div>'
+        + '<div class="sw-field"><label>Bis</label><input class="sw-input pw-to" value="' + esc(w.to || "") + '" placeholder="06:00"></div>'
+        + '<button type="button" class="sw-btn pw-del" title="Entfernen" style="height:36px;">×</button>'
+        + '</div>'
+        + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px;margin-top:8px;">'
+        + '<div class="sw-field"><label>Bezug +ct</label><input class="sw-input pw-ba" type="number" step="0.01" value="' + esc(numv(w.bezug_aufschlag_ct)) + '" placeholder="' + esc(base.ba) + '"></div>'
+        + '<div class="sw-field"><label>MwSt %</label><input class="sw-input pw-bm" type="number" step="0.1" value="' + esc(numv(w.bezug_mwst_pct)) + '" placeholder="' + esc(base.bm) + '"></div>'
+        + '<div class="sw-field"><label>Lief. Faktor</label><input class="sw-input pw-lf" type="number" step="0.01" value="' + esc(numv(w.lieferung_faktor)) + '" placeholder="' + esc(base.lf) + '"></div>'
+        + '<div class="sw-field"><label>Lief. +ct</label><input class="sw-input pw-la" type="number" step="0.01" value="' + esc(numv(w.lieferung_aufschlag_ct)) + '" placeholder="' + esc(base.la) + '"></div>'
+        + '</div></div>');
+      row.querySelector(".pw-del").addEventListener("click", function () { row.remove(); mark(); });
+      pwList.appendChild(row);
+    }
+    (c.price_windows || []).forEach(pwRow);
+    pwCard.querySelector("#pw-add").addEventListener("click", function () { pwRow({}); mark(); });
+
     var frag = document.createDocumentFragment();
-    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr);
+    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr); frag.appendChild(pwCard);
     var bar = el('<div class="sw-savebar" hidden><span>Änderungen noch nicht gespeichert.</span><button class="sw-btn sw-big" id="f-save">Speichern</button></div>');
     frag.appendChild(bar);
 
     function mark() { bar.hidden = false; }
-    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark);
+    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark); pwCard.addEventListener("input", mark);
     function pf(id, d) { var x = parseFloat(String(pr.querySelector(id).value).replace(",", ".")); return isNaN(x) ? d : x; }
     bar.querySelector("#f-save").addEventListener("click", function (e) {
       var cfg = {
@@ -134,6 +162,19 @@
         lieferung_faktor: pf("#f-lf", 1),
         lieferung_aufschlag_ct: pf("#f-la", 0)
       };
+      var windows = [];
+      pwList.querySelectorAll(".sw-pwrow").forEach(function (row) {
+        function g(sel) { return row.querySelector(sel).value.trim(); }
+        function gn(sel) { var x = g(sel).replace(",", "."); if (x === "") return undefined; var n = parseFloat(x); return isNaN(n) ? undefined : n; }
+        var w = { from: g(".pw-from"), to: g(".pw-to") };
+        var nm = g(".pw-name"); if (nm) w.name = nm;
+        var ba = gn(".pw-ba"); if (ba !== undefined) w.bezug_aufschlag_ct = ba;
+        var bm = gn(".pw-bm"); if (bm !== undefined) w.bezug_mwst_pct = bm;
+        var lf = gn(".pw-lf"); if (lf !== undefined) w.lieferung_faktor = lf;
+        var la = gn(".pw-la"); if (la !== undefined) w.lieferung_aufschlag_ct = la;
+        if (w.from || w.to) windows.push(w);
+      });
+      cfg.price_windows = windows;
       var pw = form.querySelector("#f-pass").value;
       if (pw) cfg.password = pw;
       e.target.disabled = true;

@@ -144,6 +144,8 @@ def price_card(v):
         facts.append(("Tagesmittel", num(g("boerse_avg_ct"), 2, "ct")))
     if g("boerse_naechste_ct") is not None:
         facts.append(("Nächste Stunde", num(g("boerse_naechste_ct"), 2, "ct")))
+    if g("tarif_fenster") and g("tarif_fenster") != "Standard":
+        facts.append(("Tarif-Fenster", str(g("tarif_fenster"))))
     tag = ""
     if g("boerse_guenstig") is not None:
         tag = ('<span class="chip"><i class="cdot con"></i>Strom jetzt günstig</span>' if g("boerse_guenstig")

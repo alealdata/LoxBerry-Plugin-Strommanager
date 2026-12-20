@@ -14,6 +14,7 @@ URL = "https://api.awattar.at/v1/marketdata"
 USER_AGENT = "LoxBerry-Plugin-Solarweb/0.1"
 TIMEOUT = 30
 STALE_AFTER = 6 * 3600          # a current hour must exist; the day-ahead list is published once a day
+MAX_WINDOWS = 8
 
 DEFAULTS = {
     "price_enabled": False,
@@ -22,12 +23,14 @@ DEFAULTS = {
     "lieferung_faktor": 1.0,     # feed-in = exchange price x factor ...
     "lieferung_aufschlag_ct": 0.0,  # ... + this (may be negative, e.g. a marketing fee)
 }
+FLOAT_KEYS = [k for k in DEFAULTS if k != "price_enabled"]
 
 # key, label, unit, is a number?
 PRICE_VALUES = [
     ("boerse_ct", "Börsenpreis jetzt", "ct/kWh", True),
     ("bezug_ct", "Bezugspreis jetzt", "ct/kWh", True),
     ("lieferung_ct", "Lieferpreis jetzt", "ct/kWh", True),
+    ("tarif_fenster", "Aktives Tarif-Zeitfenster", "", False),
     ("boerse_naechste_ct", "Börsenpreis nächste Stunde", "ct/kWh", True),
     ("boerse_min_ct", "Börsenpreis Tagestief", "ct/kWh", True),
     ("boerse_max_ct", "Börsenpreis Tageshoch", "ct/kWh", True),
@@ -74,14 +77,62 @@ def fetch(timeout=TIMEOUT):
 
 def _markups(cfg):
     out = {}
-    for k, d in DEFAULTS.items():
-        if k == "price_enabled":
-            continue
+    for k in FLOAT_KEYS:
         try:
-            out[k] = float(cfg.get(k, d))
+            out[k] = float(cfg.get(k, DEFAULTS[k]))
         except (TypeError, ValueError):
-            out[k] = d
+            out[k] = DEFAULTS[k]
     return out
+
+
+def parse_hm(s):
+    """'HH:MM' -> minutes of day (0..1439), or None"""
+    try:
+        h, m = str(s).split(":")
+        h, m = int(h), int(m)
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return h * 60 + m
+    except (ValueError, AttributeError):
+        pass
+    return None
+
+
+def in_window(minute_of_day, frm, to):
+    """frm/to in minutes of day. frm == to means the whole day; to < frm wraps past midnight."""
+    if frm == to:
+        return True
+    if frm < to:
+        return frm <= minute_of_day < to
+    return minute_of_day >= frm or minute_of_day < to
+
+
+def active_window(windows, dt):
+    """First window (in order) that covers dt, else None."""
+    mod = dt.hour * 60 + dt.minute
+    for w in windows or []:
+        if not isinstance(w, dict):
+            continue
+        frm, to = parse_hm(w.get("from")), parse_hm(w.get("to"))
+        if frm is None or to is None:
+            continue
+        if in_window(mod, frm, to):
+            return w
+    return None
+
+
+def markups_for(cfg, dt):
+    """Base markups, overlaid by the first matching time window. -> (markups, window name)"""
+    m = _markups(cfg)
+    w = active_window(cfg.get("price_windows"), dt)
+    if not w:
+        return m, "Standard"
+    for k in FLOAT_KEYS:
+        if k in w and w[k] not in (None, ""):
+            try:
+                m[k] = float(w[k])
+            except (TypeError, ValueError):
+                pass
+    return m, (str(w.get("name")).strip() or "Fenster")
 
 
 def bezug_price(spot_ct, m):
@@ -99,8 +150,9 @@ def compute(rows, cfg, now):
     cur = next((r for r in rows if r["start"] <= now < r["end"]), None)
     if cur is None or now - rows[0]["start"] > STALE_AFTER + 24 * 3600:
         return {}
-    m = _markups(cfg)
-    v = {"boerse_ct": cur["ct"], "bezug_ct": bezug_price(cur["ct"], m), "lieferung_ct": lieferung_price(cur["ct"], m)}
+    m, fenster = markups_for(cfg, datetime.datetime.fromtimestamp(cur["start"]))
+    v = {"boerse_ct": cur["ct"], "bezug_ct": bezug_price(cur["ct"], m),
+         "lieferung_ct": lieferung_price(cur["ct"], m), "tarif_fenster": fenster}
     nxt = next((r for r in rows if r["start"] >= cur["end"]), None)
     if nxt:
         v["boerse_naechste_ct"] = nxt["ct"]

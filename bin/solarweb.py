@@ -46,6 +46,7 @@ GATEWAY_JSON = os.path.join(LBHOME, "config", "system", "mqttgateway.json")
 
 DEFAULTS = {"user": "", "password": "", "pv_id": "", "interval": 30, "mqtt_enabled": True, "topic": "solarweb", "key": ""}
 DEFAULTS.update(prices.DEFAULTS)
+DEFAULTS["price_windows"] = []
 PRICE_FLOATS = ("bezug_aufschlag_ct", "bezug_mwst_pct", "lieferung_faktor", "lieferung_aufschlag_ct")
 GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 MAX_LOGIN_ERRORS = 3                 # unclear errors while logging in, then wait for the user
@@ -104,6 +105,36 @@ class Lock:
 
 # ------------------------------------------------------------------ settings
 
+def clean_windows(raw):
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("Zeitfenster: Liste erwartet")
+    if len(raw) > prices.MAX_WINDOWS:
+        raise ValueError("Höchstens %d Zeitfenster" % prices.MAX_WINDOWS)
+    out = []
+    for i, w in enumerate(raw, 1):
+        if not isinstance(w, dict):
+            raise ValueError("Zeitfenster %d ungültig" % i)
+        if prices.parse_hm(w.get("from")) is None or prices.parse_hm(w.get("to")) is None:
+            raise ValueError("Zeitfenster %d: Von und Bis als HH:MM angeben" % i)
+        entry = {"from": str(w["from"]), "to": str(w["to"])}
+        name = str(w.get("name") or "").strip()[:30]
+        if name:
+            entry["name"] = name
+        for k in PRICE_FLOATS:
+            if k in w and w[k] not in (None, ""):
+                try:
+                    val = round(float(str(w[k]).replace(",", ".")), 4)
+                except (TypeError, ValueError):
+                    raise ValueError("Zeitfenster %d, Feld „%s“: Zahl erwartet" % (i, k)) from None
+                if k == "bezug_mwst_pct" and (val < 0 or val > 100):
+                    raise ValueError("Zeitfenster %d: MwSt. 0 bis 100 %%" % i)
+                entry[k] = val
+        out.append(entry)
+    return out
+
+
 def save(text):
     new = json.loads(text)
     if not isinstance(new, dict):
@@ -141,6 +172,8 @@ def save(text):
                 raise ValueError("Preisfeld „%s“: Zahl erwartet" % k) from None
     if cfg.get("bezug_mwst_pct", 0) < 0 or cfg.get("bezug_mwst_pct", 0) > 100:
         raise ValueError("MwSt.: 0 bis 100 %")
+    if "price_windows" in new:
+        cfg["price_windows"] = clean_windows(new["price_windows"])
     if not cfg["key"] or new.get("new_key"):
         cfg["key"] = secrets.token_urlsafe(18)
     write_json(CONFIG, cfg, 0o600)

@@ -30,6 +30,7 @@ Bei **Miniserver Generation 2 ab Loxone Config 16** prüft der Miniserver beim A
 - **Bezugspreis** = (Börse + Aufschlag) × (1 + MwSt / 100)
 - **Lieferpreis** = Börse × Faktor + Auf-/Abschlag
 - Die Auf-/Abschläge stellst du selbst ein, weil Netzkosten, Abgaben und Einspeiseverträge je Anbieter verschieden sind. Netto-Börsenpreis = reiner EPEX-Spot.
+- **Zeitfenster** (optional): Für Hoch-/Niedertarif oder tageszeitabhängige Netzentgelte legst du Fenster an (z. B. 22:00–06:00), in denen eigene Auf-/Abschläge für Bezug und Lieferung gelten. Leere Felder übernehmen die Grundwerte, ein Fenster darf über Mitternacht reichen, das erste passende gewinnt. Das aktuell gültige Fenster steht als Wert `tarif_fenster` auch in Loxone bereit.
 
 ## Einrichtung
 
