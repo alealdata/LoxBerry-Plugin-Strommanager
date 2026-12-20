@@ -1,5 +1,5 @@
 #!/bin/bash
 # Runs as root on uninstall - nothing running in the background, the cron job is removed by LoxBerry.
 # The saved session cookie and credentials live under config/ and data/, which LoxBerry removes with the plugin.
-echo "<OK> Solarweb Wetter entfernt"
+echo "<OK> Strommanager entfernt"
 exit 0

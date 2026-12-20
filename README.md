@@ -1,4 +1,4 @@
-# LoxBerry-Plugin Solarweb Wetter
+# LoxBerry-Plugin Strommanager
 
 Holt aus **Fronius Solar.web** die Wettervorhersage, die **PV-Ertragsprognose** (erwarteter Ertrag heute/morgen) und den **aktuellen Energiefluss** (PV, Verbrauch, Netz, Batterie, einzelne Verbraucher) und stellt alles Loxone bereit – als **Virtuelle Eingänge** (HTTP oder MQTT-Gateway) und als fertige **Wetterseite für die Loxone-App**. Dazu optional die **österreichischen Börsenpreise** (EPEX Spot Day-Ahead) für Bezug und Lieferung.
 

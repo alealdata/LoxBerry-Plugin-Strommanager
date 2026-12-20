@@ -12,7 +12,7 @@ foreach ($tabs as $k => $label) {
     if ($k == $tab) $navbar[$i]['active'] = true;
     $i++;
 }
-LBWeb::lbheader("Solarweb Wetter", "", "help.html");
+LBWeb::lbheader("Strommanager", "", "help.html");
 $apiBase = 'http://' . LBSystem::get_localip() . (lbwebserverport() != 80 ? ':' . lbwebserverport() : '') . '/plugins/' . basename(LBPHTMLDIR) . '/api.php';
 $js = JSON_HEX_TAG | JSON_HEX_AMP;
 ?>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Solarweb Wetter for LoxBerry - command line used by cron and the web UI.
+"""Strommanager for LoxBerry - command line used by cron and the web UI.
 
   solarweb.py cron          every 5 min: fetch when due, recompute the values, publish changes by MQTT
   solarweb.py refresh       fetch now (also lifts a login stop)
@@ -38,7 +38,7 @@ CONFIGDIR = os.path.dirname(CONFIG)
 DATADIR = os.path.join(LBHOME, "data", "plugins", FOLDER)
 TARIFE_BUNDLED = os.path.join(CONFIGDIR, "netztarife.json")        # shipped with the plugin
 TARIFE_DATA = os.path.join(DATADIR, "netztarife.json")            # updated online / overrides the bundled one
-TARIFE_URL = "https://raw.githubusercontent.com/alealdata/LoxBerry-Plugin-Solarweb/main/config/netztarife.json"
+TARIFE_URL = "https://raw.githubusercontent.com/alealdata/LoxBerry-Plugin-Strommanager/main/config/netztarife.json"
 LOGDIR = os.path.join(LBHOME, "log", "plugins", FOLDER)     # RAM disk
 COOKIES = os.path.join(DATADIR, "session.txt")
 LAST = os.path.join(DATADIR, "last.json")                   # last answer of Solarweb + status of the login
@@ -169,7 +169,7 @@ def clean_windows(raw):
 
 
 def clean_grid_override(raw):
-    if raw in (None, ""):
+    if not raw:                       # None, "", {} or [] (PHP turns an empty object into [])
         return {}
     if not isinstance(raw, dict):
         raise ValueError("Netztarif-Werte: ungültig")
@@ -417,23 +417,23 @@ def template(kind, base=""):
     cfg = load_config()
     defs = weather.value_defs((read_json(LAST, {}) or {}).get("data"), price_defs(cfg))
     attrs = 'Signed="true" Analog="true" SourceValLow="0" DestValLow="0" SourceValHigh="100" DestValHigh="100" DefVal="0" MinVal="-2147483648" MaxVal="2147483647"'
-    note = "LoxBerry Plugin Solarweb Wetter"
+    note = "LoxBerry Plugin Strommanager"
     if kind == "http":
         if not cfg["key"]:
             raise ValueError("Zuerst die Einstellungen speichern")
-        x = ['<VirtualInHttp Title="Solarweb" Comment=%s Address=%s PollingTime="300">' % (xa(note), xa("%s?key=%s" % (base, cfg["key"])))]
-        row, end, name = '\t<VirtualInHttpCmd Title=%s Comment=%s Check=%s %s/>', "</VirtualInHttp>", "VI_Solarweb.xml"
+        x = ['<VirtualInHttp Title="Strommanager" Comment=%s Address=%s PollingTime="300">' % (xa(note), xa("%s?key=%s" % (base, cfg["key"])))]
+        row, end, name = '\t<VirtualInHttpCmd Title=%s Comment=%s Check=%s %s/>', "</VirtualInHttp>", "VI_Strommanager.xml"
         check = "%s=\\v"
     elif kind == "mqtt":
         port = ((read_json(GATEWAY_JSON, {}) or {}).get("Main") or {}).get("udpport") or 11883
-        x = ['<VirtualInUdp Title="Solarweb MQTT" Comment=%s Address="" Port=%s>' % (xa(note), xa(port))]
-        row, end, name = '\t<VirtualInUdpCmd Title=%s Comment=%s Address="" Check=%s %s/>', "</VirtualInUdp>", "VIU_Solarweb_MQTT.xml"
+        x = ['<VirtualInUdp Title="Strommanager MQTT" Comment=%s Address="" Port=%s>' % (xa(note), xa(port))]
+        row, end, name = '\t<VirtualInUdpCmd Title=%s Comment=%s Address="" Check=%s %s/>', "</VirtualInUdp>", "VIU_Strommanager_MQTT.xml"
         check = "MQTT:\\i" + cfg["topic"] + "/%s=\\i\\v"
     else:
         raise ValueError("Unbekannte Vorlage")
     for key, label, unit, num in defs:
         if num:
-            x.append(row % (xa("Solarweb " + label), xa(unit), xa(check % key), attrs))
+            x.append(row % (xa("Strommanager " + label), xa(unit), xa(check % key), attrs))
     return {"ok": True, "name": name, "xml": "\r\n".join(['<?xml version="1.0" encoding="utf-8"?>'] + x + [end, ""])}
 
 

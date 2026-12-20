@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 
 URL = "https://api.awattar.at/v1/marketdata"
-USER_AGENT = "LoxBerry-Plugin-Solarweb/0.1"
+USER_AGENT = "LoxBerry-Plugin-Strommanager/0.4"
 TIMEOUT = 30
 STALE_AFTER = 6 * 3600          # a current hour must exist; the day-ahead list is published once a day
 MAX_WINDOWS = 8

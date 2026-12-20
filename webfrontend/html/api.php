@@ -15,7 +15,7 @@ function sw_deny($code, $text) {
 
 $cfg = json_decode((string)@file_get_contents(LBPCONFIGDIR . '/solarweb.json'), true);
 $key = is_array($cfg) && isset($cfg['key']) ? (string)$cfg['key'] : '';
-if ($key === '') sw_deny(403, 'Noch nicht eingerichtet – bitte das Plugin „Solarweb Wetter“ öffnen und speichern.');
+if ($key === '') sw_deny(403, 'Noch nicht eingerichtet – bitte das Plugin „Strommanager“ öffnen und speichern.');
 if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET['key'])) sw_deny(403, 'Schlüssel falsch');
 
 if (isset($_GET['page'])) {

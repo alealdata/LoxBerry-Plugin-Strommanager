@@ -15,7 +15,7 @@ from html.parser import HTMLParser
 BASE = "https://www.solarweb.com"
 PORTAL_HOST = "www.solarweb.com"
 LOGIN_HOST = "login.fronius.com"
-USER_AGENT = "LoxBerry-Plugin-Solarweb/0.1"
+USER_AGENT = "LoxBerry-Plugin-Strommanager/0.4"
 TIMEOUT = 30
 
 

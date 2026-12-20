@@ -1,4 +1,4 @@
-/* Solarweb Wetter – same look as the other Alealdata LoxBerry plugins: light cards, green outlined buttons, navy accents */
+/* Strommanager – same look as the other Alealdata LoxBerry plugins: light cards, green outlined buttons, navy accents */
 #sw-app{--navy:#1f3a5f;--green:#6dac20;--pv:#b98900;--exp:#0e7c82;--imp:#c2331a;--bat:#3b4fd8;--bad:#c62828;--muted:#666;--line:#ddd;color:#333;text-shadow:none}
 #sw-app *{box-sizing:border-box;text-shadow:none}
 #sw-app p{margin:8px 0}

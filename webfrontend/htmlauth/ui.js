@@ -1,4 +1,4 @@
-/* Solarweb Wetter – web frontend (vanilla JS, no framework) */
+/* Strommanager – web frontend (vanilla JS, no framework) */
 "use strict";
 (function () {
   var root = document.getElementById("sw-root");

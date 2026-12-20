@@ -486,7 +486,9 @@ def test_grid_total_compute():
 def test_clean_grid_override():
     o = solarweb.clean_grid_override({"netznutzung_ct": "7,5", "gebrauchsabgabe_ct": "", "foo": 1})
     check(o == {"netznutzung_ct": 7.5}, "clean_grid_override parses comma, drops empty and unknown")
-    check(solarweb.clean_grid_override(None) == {}, "empty -> {}")
+    check(solarweb.clean_grid_override(None) == {}, "None -> {}")
+    check(solarweb.clean_grid_override({}) == {}, "empty object -> {}")
+    check(solarweb.clean_grid_override([]) == {}, "empty list (PHP empty object) -> {}")
     try:
         solarweb.clean_grid_override({"netznutzung_ct": "abc"})
         check(False, "should reject bad number")

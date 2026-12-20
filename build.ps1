@@ -6,7 +6,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
-$repo = 'https://github.com/alealdata/LoxBerry-Plugin-Solarweb'
+$repo = 'https://github.com/alealdata/LoxBerry-Plugin-Strommanager'
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -48,7 +48,7 @@ foreach ($size in 64, 128, 256, 512) {
 $version = (Select-String -Path plugin.cfg -Pattern '^VERSION=(.+)$').Matches[0].Groups[1].Value.Trim()
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
-$zipPath = Join-Path $dist "loxberry-solarweb-$version.zip"
+$zipPath = Join-Path $dist "loxberry-strommanager-$version.zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 
 $include = @('plugin.cfg', 'LICENSE', 'README.md', 'preupgrade.sh', 'postupgrade.sh', 'postinstall.sh',
@@ -96,6 +96,6 @@ for ($k = 0; $k -lt $count; $k++) {
 Write-Output "Built $zipPath"
 
 $rc = "[AUTOUPDATE]`n# LoxBerry online update - written by build.ps1, do not edit by hand`n" +
-      "VERSION=$version`nARCHIVEURL=$repo/releases/download/v$version/loxberry-solarweb-$version.zip`n" +
+      "VERSION=$version`nARCHIVEURL=$repo/releases/download/v$version/loxberry-strommanager-$version.zip`n" +
       "INFOURL=$repo/releases/tag/v$version`n"
 [IO.File]::WriteAllText((Join-Path $root 'release.cfg'), $rc, (New-Object System.Text.UTF8Encoding $false))
