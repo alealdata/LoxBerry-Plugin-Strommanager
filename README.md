@@ -1,31 +1,71 @@
 # LoxBerry-Plugin Strommanager
 
-Holt aus **Fronius Solar.web** die Wettervorhersage, die **PV-Ertragsprognose** (erwarteter Ertrag heute/morgen) und den **aktuellen Energiefluss** (PV, Verbrauch, Netz, Batterie, einzelne Verbraucher) und stellt alles Loxone bereit – als **Virtuelle Eingänge** (HTTP oder MQTT-Gateway) und als fertige **Wetterseite für die Loxone-App**. Dazu optional die **österreichischen Börsenpreise** (EPEX Spot Day-Ahead) für Bezug und Lieferung.
+Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** konkrete Empfehlungen für Hausspeicher, Warmwasser, E-Autos und Geräte. Die Ergebnisse gehen an Loxone – so aufbereitet, dass sie sich an **Energiemanager** und **Lastmanager** anbinden lassen – und auf eine fertige Seite für die Loxone-App.
 
-> Inoffizielles Community-Plugin. Nicht mit Fronius oder Loxone verbunden.
+> Inoffizielles Community-Plugin, nicht mit Loxone, Fronius oder E-Control verbunden. Das Plugin schaltet nichts selbst.
 
-## Warum nicht der eingebaute Wetterdienst?
+## Umstieg von 0.8 auf 0.9
 
-Bei **Miniserver Generation 2 ab Loxone Config 16** prüft der Miniserver beim Abruf von `weather.loxone.com` das TLS-Zertifikat. Ein eigener Wetterdienst lässt sich damit nicht mehr vortäuschen – das ist bewusst nicht umgangen. Dieses Plugin liefert die Werte deshalb als Virtuelle Eingänge und eine eigene Webseiten-Kachel in der App.
+- **Fronius Solar.web entfällt.** Zugangsdaten und Sitzung werden beim Update gelöscht, die Verbrauchshistorie und die Gesamtproduktion bleiben erhalten.
+- Die Messwerte kommen jetzt von deinen Geräten. **Zuerst die Quellen einrichten** (siehe unten), sonst fehlen aktuelle Werte und die Historie bekommt eine Lücke.
+- Die Einzelverbraucher aus Solar.web (`last_…`) gibt es nicht mehr. Dafür: Wärmepumpen, Warmwasser und Autoladen.
 
-(Nur Miniserver **Gen 1** oder **Gen 2 bis einschließlich Config 15** könnten den klassischen Wetterdienst-Ersatz über DNS-Umleitung nutzen – das ist nicht Aufgabe dieses Plugins.)
+## Einrichtung
 
-## Werte
+1. Plugin installieren und unter **Einstellungen → Geräte und Quellen** je Wert wählen, woher er kommt.
+2. Netzgebiet, Auf- und Abschläge deines Vertrags sowie die Daten von Speicher, Warmwasser und Autos eintragen.
+3. Unter **Loxone & App** die Vorlage für Virtuelle Eingänge (HTTP oder MQTT) herunterladen und die App-Seite als Weblink einbinden.
 
-**Prognose & Produktion**
-- Erwarteter Ertrag **heute** und **morgen** (kWh)
-- Produktion heute / Monat / Jahr, Erlös heute
+### Geräte und Quellen
 
-**Wetter**
-- Jetzt: Temperatur, Lage (Code 0–9), Wind, Niederschlag, Einstrahlung, Sonnenauf-/untergang
-- 9-Tage-Vorschau (Höchst-/Tiefstwert, Wetter je Tag)
+| Gerät | Werte (`ingest=`) |
+|---|---|
+| Netz | `grid` Leistung (+ Bezug, − Lieferung), `limit` max. Bezugsleistung, `load` Hausverbrauch |
+| PV | `pv` Leistung |
+| Speicher | `soc` Ladestand |
+| Warmwasser | `ww` Temperatur, `wwpower` Leistung |
+| Wärmepumpen | `wp1`, `wp2` Leistung |
+| E-Autos | `soc1`, `home1`, `soc2`, `home2`, `autos` Ladeleistung |
+| Anwesenheit | `presence`, `persons` |
 
-**Energiefluss (live)**
-- PV-Leistung, Hausverbrauch, Netz (Einspeisung/Bezug), Batterie (Leistung, Ladestand), Autarkie
-- Jeder gemessene Verbraucher einzeln (z. B. Warmwasser, Heizung)
-- Vorzeichen: Netz **> 0 = Bezug**, **< 0 = Einspeisung**; Batterie **> 0 = Entladen**, **< 0 = Laden**
+- **Loxone** (empfohlen): Ein Virtueller Ausgang schickt den Wert bei jeder Änderung an die angezeigte Adresse.
+- **MQTT** und **HTTP:** Das Plugin liest alle 5 Minuten, wahlweise ein Feld aus einer JSON-Antwort. Bei MQTT muss der Wert „retained" sein. Für die Viertelstunden-Spitzen ist das ungenauer als Loxone.
+- **Plugin Stellantis:** Ladestand und Standort von Opel, Peugeot, Citroën, Fiat.
+- Leistungen in **kW**; für Watt den Faktor `0,001` eintragen.
 
-**Börsenpreise Österreich** (optional, EPEX Spot über [aWATTar AT](https://www.awattar.at/), ohne Schlüssel)
+## Lastmanager
+
+- Mittelwert der laufenden **Viertelstunde**, erwarteter Endwert und noch freie Leistung (`leistung_…`), Ampel `last_stufe` (0 frei, 1 knapp, 2 über der Grenze).
+- Tages- und Monatsspitze, erwartete Spitze heute und morgen. Tage ohne eigene Messung zeigen die höchste Stunde.
+- Alle Ladepläne und die Verbrauchsprognose bleiben unter der maximalen Bezugsleistung. Verschobenes Autoladen erscheint in der Prognose zur späteren Stunde.
+- **Leistungspreis:** Mit „Netztarif mit Leistungsmessung" rechnet das Plugin die Kosten der Monatsspitze und lädt langsamer, wenn eine neue Spitze teurer käme als die günstige Stunde bringt. Annahme: Die höchste Viertelstunde des Monats zählt; eine zweite Preisstufe gilt nur für den Teil über 10 kW. Bitte mit der Netzrechnung vergleichen.
+
+## Anbindung an Energiemanager und Lastmanager
+
+| Wert | Ziel in Loxone |
+|---|---|
+| `em_offset_kw` | Energiemanager `O`: erlaubter Netzbezug in günstigen Stunden, sonst 0 |
+| `em_min_soc_proz` | Energiemanager `MinSoc`: hält oder füllt den Speicher |
+| `em_max_speicher_kw` | Energiemanager `MaxSpwr` |
+| `lm_max_kw` | Lastmanager `MaxP` |
+| `ww_heizen_jetzt`, `ww_solltemp` | Warmwasserbereitung |
+| `ww_patrone_freigabe` | Heizstab |
+
+Bei veralteten Messwerten gibt das Plugin neutrale Werte aus. Fällt der LoxBerry ganz aus, behält Loxone den letzten Wert: die Anbindung deshalb über einen Schalter „Automatik" führen und `alter_min` überwachen.
+
+## Warmwasser als Speicher
+
+Aus Inhalt, Mindest- und Höchsttemperatur berechnet das Plugin die gespeicherte und die noch mögliche Wärmemenge, lernt den täglichen Verbrauch aus dem Temperaturverlauf und legt die Heizzeit in die günstigsten Stunden (eigener Überschuss zählt mit dem Lieferpreis). Unter der Mindesttemperatur wird immer geheizt. Der Hygieneschutz (Legionellen) bleibt Aufgabe der Heizungsregelung.
+
+## Heizung nach Außentemperatur
+
+Mit der Stundenvorhersage aus **Weather4Lox** (an den aktuellen Messwert angeglichen) schätzt das Plugin den Strombedarf der Heizung für 24 Stunden und morgen. Den Bedarf je Grad lernt es aus den Messwerten der Wärmepumpen, bis dahin gilt der Wert aus dem Verbrauchstrend. Bei Luft-Wärmepumpen zählt auch, dass sie bei milder Luft weniger Strom brauchen (angenommen 2,7 % je Grad).
+
+Daraus entsteht `heiz_modus`: `2` vorheizen (billige oder milde Stunden, vor einem Kälteeinbruch), `1` normal, `0` absenken, solange das Haus vorgeheizt ist. `heiz_anhebung_k` ist dieselbe Empfehlung als Sollwert-Verschiebung. Raumtemperatur und Frostschutz regelt weiterhin Loxone bzw. die Heizung.
+
+## Preise
+
+**Börsenpreise Österreich** (EPEX Spot über [aWATTar AT](https://www.awattar.at/), ohne Schlüssel)
 - Börsenpreis jetzt / nächste Stunde, Tagestief / -hoch / -mittel, „günstig jetzt" (1/0)
 - **Bezugspreis** = (Börse + Aufschlag) × (1 + MwSt / 100)
 - **Lieferpreis** = Börse × Faktor + Auf-/Abschlag
@@ -41,35 +81,18 @@ Bei **Miniserver Generation 2 ab Loxone Config 16** prüft der Miniserver beim A
 
 **Preisverlauf:** Diagramme für gestern bis morgen (je Stunde) und die letzten 30 Tage (Tagesmittel), Bezug gesamt und Lieferung.
 
-## Einrichtung
+## Prognosen
 
-1. Plugin installieren, im Reiter **Einstellungen** die Adresse der Solar.web-Übersicht (mit `pvSystemId`), Fronius-E-Mail und Passwort eintragen. Optional die Börsenpreise aktivieren und deine Auf-/Abschläge setzen.
-2. **Jetzt abrufen** drücken – die Werte und die Wetterseite werden erzeugt.
-3. Im Reiter **Loxone & App**:
-   - Vorlage für Virtuelle Eingänge herunterladen und in Loxone Config importieren (HTTP- oder UDP/MQTT-Variante), oder
-   - die **Wetterseite** als Weblink in der App einbinden (Link aus dem Reiter kopieren und in Loxone Config als Weblink-Baustein / „Web Page" auf eine Visualisierungsseite legen).
-
-## PV-Prognose
-
-Ist das Plugin **PV Solcast NG** installiert, wird dessen Prognose (Stundenwerte, P10/P90) mit der von Fronius zusammengeführt. Beide werden mit dem Verhältnis Ist/Prognose der letzten zwei Tage korrigiert (`pv_korrektur_proz`), damit z. B. Schnee auf den Modulen nicht zu falschen Erwartungen führt.
-
-## Verbrauchstrend
-
-- Der Stundenverbrauch der letzten 60 Tage kommt aus **Solar.web** (schrittweise beim Abruf geladen, `history.json`). Eine Lernphase entfällt.
-- Autoladen wird vom Grundverbrauch getrennt. Der Grundverbrauch folgt den letzten Tagen (Kälte, Ferien), das Autoladen dem üblichen Umfang, höchstens aber dem Bedarf der Autos zuhause.
-- **Anwesenheit** von Personen und Autos: Das Plugin lernt, um wieviel der Verbrauch dabei abweicht. Loxone sendet sie per Virtuellem Ausgang (Adressen im Reiter Einstellungen): `presence`, `persons`, `load`, `soc1`, `home1`, `soc2`, `home2`.
-- Die Treffsicherheit steht in der Übersicht. Einzelne Ladevorgänge lassen sich nur grob vorhersagen.
-
-## Autos
-
-Auto 1 kommt aus Loxone (`soc1`, `home1`). Auto 2 liest das Plugin direkt aus dem **Stellantis**-Plugin (Ladestand, Reichweite, Akku, zuhause, lädt), ersatzweise aus Loxone.
+- **PV:** Stundenwerte des Plugins **PV Solcast NG**, korrigiert mit dem Verhältnis Ist/Prognose der letzten zwei Tage (`pv_korrektur_proz`), etwa bei Schnee.
+- **Verbrauch:** Stundenwerte der letzten 60 Tage, Wochentag, Anwesenheit von Personen und Autos sowie die **Außentemperatur** (Tagesmittel der GeoSphere-Station deines Netzgebiets; `verbrauch_je_grad_kwh`). Autoladen wird getrennt betrachtet. Bei einer Neuinstallation beginnt die Prognose nach einer Lernphase.
+- **Wetter:** aus dem Plugin **Weather4Lox**, falls installiert.
 
 ## Handlungsempfehlungen
 
-- **Speicher** (`speicher_modus`): `0` Normalbetrieb, `1` halten, `2` aus dem Netz laden. Dafür wird für alle Stunden mit bekanntem Preis der günstigste Fahrplan berechnet und mit dem Normalbetrieb verglichen; unter 10 ct Vorteil bleibt es beim Normalbetrieb. Kapazität wird aus der Historie ermittelt, Reserve, Leistung und Abnutzung sind einstellbar.
-- **Autos** (`auto1_laden_jetzt`, `auto2_laden_jetzt`, `…_laden_zeit`): günstigste Stunden bis zur eingestellten Uhrzeit, eigener PV-Überschuss zählt mit dem Lieferpreis.
+- **Speicher** (`speicher_modus`): `0` Normalbetrieb, `1` halten, `2` aus dem Netz laden. Der günstigste Fahrplan wird mit dem Normalbetrieb verglichen; unter 10 ct Vorteil bleibt es beim Normalbetrieb.
+- **Autos** (`auto1_laden_jetzt`, `…_laden_zeit`, `…_laden_kw`): günstigste Stunden bis zur eingestellten Uhrzeit.
 - **Geräte** (`geraete_jetzt`, `geraete_zeit`): günstigstes 2-Stunden-Fenster.
-- Hinweis bei negativem Lieferpreis. Das Plugin schaltet nichts selbst.
+- Hinweis bei negativem Lieferpreis.
 
 ## Ladesignal
 
@@ -81,42 +104,28 @@ Aus Gesamtpreis/Börse, PV-Überschuss (aktuelle Einspeisung) und den Auto-SOC l
 
 Einstellbar sind die Günstig-Schwelle (ct/kWh Gesamtpreis), die PV-Überschuss-Schwelle (W Einspeisung) und das SOC-Ziel (%). Empfohlen wird nur, solange ein Auto unter dem SOC-Ziel liegt (oder kein SOC bekannt ist). PV-Überschuss hat Vorrang vor günstigem Netzstrom.
 
-## Ausgabe an Loxone
+## Plugin-Update
 
-- **HTTP (Virtual Input):** Der Miniserver ruft `webfrontend/html/api.php` ab (schlüsselgeschützt). Der Reiter liefert eine fertige Vorlage mit allen aktiven Werten.
-- **MQTT:** Über das LoxBerry-MQTT-Gateway werden nur geänderte Werte unter `<topic>/<wert>` veröffentlicht; alle paar Stunden einmal vollständig.
-- Der Abruf läuft per Cron (Intervall einstellbar, Standard 30 min). Börsenpreise werden separat etwa stündlich geholt, da sich die Day-Ahead-Liste nur einmal täglich ändert.
+Die Übersicht prüft täglich, ob es eine neue Version gibt, und installiert sie auf Knopfdruck. Geladen wird nur das Release-Archiv dieses Repositorys; installiert wird über die LoxBerry-Pluginverwaltung.
 
 ## Voraussetzungen
 
 - LoxBerry **3.0** oder neuer
-- Fronius-System in **Solar.web** mit Login (die gleiche Anmeldung wie auf solarweb.com)
-- Für MQTT: LoxBerry-MQTT-Gateway aktiv; das Paket `python3-paho-mqtt` wird vom Plugin installiert
-- Für den Live-Energiefluss ist ein in Solar.web sichtbares System nötig (Wechselrichter/Smart Meter online)
+- Für MQTT: das MQTT-Gateway; `python3-paho-mqtt` installiert das Plugin
+- Optional: PV Solcast NG, Weather4Lox, Stellantis
 
-## Entwicklung / Tests
+## Datenquellen
 
-Die Logik steckt in `bin/` (reines Python 3, Standardbibliothek; MQTT über `paho`):
-`client.py` (Login & Abruf), `weather.py` (Werteberechnung), `prices.py` (Börsen- und Netzpreise), `pv.py`, `consumption.py`, `vehicles.py`, `advisor.py` (Empfehlungen), `charts.py` (Diagramme), `page.py` (App-Seite), `solarweb.py` (CLI/Cron).
+Börsenpreise: [aWATTar AT](https://www.awattar.at/). Netzpreise: Verordnungen der [E-Control](https://www.e-control.at/). Temperaturen: [GeoSphere Austria](https://data.hub.geosphere.at/) (CC BY 4.0). Adresse oder Koordinaten werden nicht übertragen.
+
+## Entwicklung
+
+`bin/` ist reines Python 3 (Standardbibliothek, MQTT über `paho`). Tests ohne Netzwerk:
 
 ```
 python tests/test_solarweb.py
 ```
 
-Die Tests laufen gegen gespeicherte Solar.web-Antworten unter `tests/fixtures/` und brauchen keine Zugangsdaten. Die PHP-Weboberfläche wird dabei nicht ausgeführt.
-
-Build (Windows, erzeugt `dist/*.zip` und `release.cfg`):
-
-```
-pwsh ./build.ps1
-```
-
-## Datenschutz & rechtliches
-
-- Das Passwort geht nur verschlüsselt an `login.fronius.com`, wird lokal gespeichert (nur für den LoxBerry-Benutzer lesbar) und nie angezeigt; es steht nie in der Prozessliste.
-- Es gibt **keine Captcha-Umgehung**: verlangt Fronius eins, hält das Plugin an und bittet um eine einmalige Browser-Anmeldung.
-- Die verwendete Solar.web-Schnittstelle ist **nicht offiziell dokumentiert** und kann sich ändern. Die Nutzung muss zu deinem Fronius-Vertrag passen.
-- Börsenpreise kommen von aWATTar (EPEX Spot). Ob die berechneten Bezugs-/Lieferpreise zu deinem Stromvertrag passen, prüfst du selbst.
-- „Fronius", „Solar.web" und „Loxone" sind Marken der jeweiligen Inhaber. Dieses Plugin steht in keiner Verbindung zu ihnen.
+Paket bauen (Windows): `pwsh ./build.ps1`
 
 Lizenz: MIT (siehe LICENSE).

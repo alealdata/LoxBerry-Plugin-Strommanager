@@ -24,6 +24,6 @@ else
     echo "<WARNING> Python-Modul paho-mqtt fehlt (python3-paho-mqtt) - MQTT nicht verfuegbar"
 fi
 
-echo "<INFO> Bitte im Plugin unter 'Einstellungen' Anlage, E-Mail und Passwort eintragen."
+echo "<INFO> Bitte im Plugin unter 'Einstellungen' die Quellen deiner Geraete waehlen."
 echo "<OK> Installation abgeschlossen"
 exit 0

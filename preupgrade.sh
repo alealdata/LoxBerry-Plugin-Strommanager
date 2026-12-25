@@ -1,5 +1,5 @@
 #!/bin/bash
-# Backup config + data (credentials, key, saved session) before the old version is removed
+# Backup config + data (key, history) before the old version is removed
 PFOLDER=$3
 LBHOME=${5:-$LBHOMEDIR}
 SAVE="$LBHOME/data/plugins/.${PFOLDER}_upgrade"

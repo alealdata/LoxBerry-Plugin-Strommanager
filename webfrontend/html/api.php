@@ -18,7 +18,9 @@ $key = is_array($cfg) && isset($cfg['key']) ? (string)$cfg['key'] : '';
 if ($key === '') sw_deny(403, 'Noch nicht eingerichtet – bitte das Plugin „Strommanager“ öffnen und speichern.');
 if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET['key'])) sw_deny(403, 'Schlüssel falsch');
 
-// Loxone pushes live presence/load here for the consumption forecast:
+// Loxone sends its measured values here (Virtual Outputs), for example:
+//   api.php?key=<key>&ingest=grid&value=-1.25    (Netzleistung in kW, + Bezug, - Lieferung)
+//   api.php?key=<key>&ingest=pv&value=3.40       (PV-Leistung in kW; weitere: soc, limit, ww, wwpower, wp1, wp2, autos)
 //   api.php?key=<key>&ingest=presence&value=1
 //   api.php?key=<key>&ingest=load&value=2.34     (gesamte Hauslast in kW)
 //   api.php?key=<key>&ingest=persons&value=2     (Anzahl Personen, optional)
@@ -26,7 +28,7 @@ if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET
 //   api.php?key=<key>&ingest=home1&value=1       (Auto 1 zuhause; home2 = Auto 2)
 if (isset($_GET['ingest'])) {
     $metric = (string)$_GET['ingest'];
-    if (!in_array($metric, array('presence', 'load', 'persons', 'soc1', 'soc2', 'home1', 'home2'), true)) sw_deny(400, 'Unbekannte Groesse');
+    if (!in_array($metric, array('grid', 'limit', 'load', 'pv', 'soc', 'ww', 'wwpower', 'wp1', 'wp2', 'soc1', 'soc2', 'home1', 'home2', 'autos', 'presence', 'persons'), true)) sw_deny(400, 'Unbekannte Groesse');
     $raw = isset($_GET['value']) ? str_replace(',', '.', (string)$_GET['value']) : '';
     if (!is_numeric($raw)) sw_deny(400, 'Zahl erwartet');
     $file = LBPLOGDIR . '/consumption_in.json';
@@ -42,6 +44,14 @@ if (isset($_GET['ingest'])) {
     fflush($fp);
     flock($fp, LOCK_UN);
     fclose($fp);
+    // power values are also kept one by one: the plugin adds them up to kWh and quarter-hour peaks every 5 minutes
+    if (in_array($metric, array('grid', 'pv', 'load', 'wwpower', 'wp1', 'wp2', 'autos'), true)) {
+        $samples = LBPLOGDIR . '/samples.txt';
+        clearstatcache();
+        if ((int)@filesize($samples) < 2000000) {      // cron not running: do not fill the RAM disk
+            @file_put_contents($samples, time() . ' ' . $metric . ' ' . (float)$raw . "\n", FILE_APPEND | LOCK_EX);
+        }
+    }
     header('Content-Type: text/plain; charset=utf-8');
     echo "ok\n";
     exit;
@@ -51,7 +61,7 @@ if (isset($_GET['page'])) {
     $html = @file_get_contents(LBPLOGDIR . '/wetter.html');
     header('Content-Type: text/html; charset=utf-8');
     header('Cache-Control: no-store');
-    echo $html !== false ? $html : '<!DOCTYPE html><meta charset="utf-8"><p style="font:16px sans-serif">Noch keine Wetterdaten – bitte im Plugin „Jetzt abrufen“ drücken.</p>';
+    echo $html !== false ? $html : '<!DOCTYPE html><meta charset="utf-8"><p style="font:16px sans-serif">Noch keine Daten – bitte im Plugin „Jetzt aktualisieren“ drücken.</p>';
     exit;
 }
 

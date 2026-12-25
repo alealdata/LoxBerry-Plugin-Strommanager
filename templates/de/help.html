@@ -1,8 +1,9 @@
-<p><b>Strommanager</b> holt die Wettervorhersage, die PV-Ertragsprognose und den aktuellen Energiefluss deiner Fronius-Anlage aus Fronius Solar.web und stellt sie Loxone zur Verfügung.</p>
+<p><b>Strommanager</b> berechnet aus Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen Empfehlungen für Hausspeicher, Warmwasser, E-Autos und Geräte.</p>
 <ul>
-<li><b>Einstellungen:</b> Anlage (Adresse der Solar.web-Übersicht mit <code>pvSystemId</code>), Fronius-E-Mail und Passwort. Das Passwort wird nur verschlüsselt an Fronius gesendet und lokal gespeichert, nie angezeigt.</li>
-<li><b>Werte:</b> erwarteter Ertrag heute/morgen, 9-Tage-Wetter, Temperatur, Wind, Niederschlag, Einstrahlung, Sonnenzeiten sowie PV-Leistung, Verbrauch, Netz, Batterie und die einzelnen Verbraucher (z. B. Warmwasser, Heizung).</li>
-<li><b>Loxone &amp; App:</b> Lade die Vorlage für Virtuelle Eingänge (HTTP oder über das MQTT-Gateway) herunter. Die fertige Wetterseite bindest du in der Loxone-App als Weblink ein.</li>
-<li><b>Wichtig zum Wetterdienst:</b> Der in Loxone eingebaute Wetterdienst lässt sich bei Miniserver Generation 2 ab Config 16 nicht mehr durch einen eigenen Server ersetzen (der Miniserver prüft das TLS-Zertifikat von <code>weather.loxone.com</code>). Darum der Weg über Virtuelle Eingänge und eine eigene Webseiten-Kachel.</li>
-<li><b>Hinweis:</b> Die verwendete Solar.web-Schnittstelle ist nicht offiziell dokumentiert; Fronius kann sie ändern. Prüfe selbst, ob die Nutzung zu deinem Fronius-Vertrag passt.</li>
+<li><b>Geräte und Quellen:</b> Für jeden Wert wählst du Loxone, MQTT, HTTP oder das Stellantis-Plugin. Bei Loxone legst du einen Virtuellen Ausgang mit der angezeigten Adresse an. Leistungen in kW.</li>
+<li><b>Lastmanager:</b> überwacht die Viertelstunde und hält alle Ladepläne unter der maximalen Bezugsleistung.</li>
+<li><b>Loxone &amp; App:</b> Vorlage für Virtuelle Eingänge, App-Seite und die Zuordnung zu Energiemanager und Lastmanager. Führe die Anbindung über einen Schalter „Automatik".</li>
+<li><b>Warmwasser:</b> Die Empfehlung ersetzt keinen Legionellenschutz.</li>
+<li><b>Update:</b> Netzpreise und das Plugin selbst lassen sich in der Übersicht aktualisieren.</li>
 </ul>
+<p>Das Plugin schaltet nichts selbst.</p>

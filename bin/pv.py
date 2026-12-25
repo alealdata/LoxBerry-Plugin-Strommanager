@@ -1,6 +1,6 @@
-"""PV-Prognose aus Solcast (Plugin PV Solcast NG) und Fronius Solar.web.
+"""PV-Prognose aus Solcast (Plugin PV Solcast NG).
 
-Beide Quellen kennen den Zustand der Anlage nicht (Schnee auf den Modulen, Verschattung). Darum wird jede Prognose
+Solcast kennt den Zustand der Anlage nicht (Schnee auf den Modulen, Verschattung). Darum wird die Prognose
 mit dem Verhältnis Ist/Prognose der letzten zwei Tage korrigiert. Rücktest an der echten Anlage (Nov/Dez 2026,
 mit Schneephase): mittlerer Fehler 3,4 statt 12,2 kWh pro Tag; längere Fenster waren durchwegs schlechter.
 """
@@ -10,7 +10,6 @@ import os
 
 KORREKTUR_TAGE = 2
 FAKTOR_MIN, FAKTOR_MAX = 0.05, 1.3
-KEEP_DAYS = 60
 
 PV_VALUES = [
     ("pv_prognose_heute_kwh", "PV-Prognose heute (korrigiert)", "kWh", True),
@@ -77,48 +76,23 @@ def faktor(past, actual, today):
     return min(FAKTOR_MAX, max(FAKTOR_MIN, a / f)) if f > 0 else None
 
 
-def remember(store, today, fronius_today):
-    """Keep the first Fronius forecast of each day, so that it can be corrected the same way later."""
-    d = today.isoformat()
-    if fronius_today is None or d in store:
-        return False
-    store[d] = round(float(fronius_today), 2)
-    for k in sorted(store)[:-KEEP_DAYS]:
-        store.pop(k)
-    return True
-
-
-def compute(solcast, fronius, fronius_past, actual, now):
-    """fronius = (today, tomorrow) kWh or None; actual = {date: produced kWh}. -> (values, 48 hourly kWh or None)"""
-    dt = datetime.datetime.fromtimestamp(now)
-    today, v, days = dt.date(), {}, ([], [])
-    fsol = faktor(solcast.get("past") or {}, actual, today) if solcast else None
-    ffro = faktor(fronius_past, actual, today)
-    if solcast:
-        raw = (sum(solcast["today"]), sum(solcast["tomorrow"]) if solcast.get("tomorrow") else None)
-        for key, x in (("solcast_heute_kwh", raw[0]), ("solcast_morgen_kwh", raw[1]),
-                       ("solcast_heute_min_kwh", solcast.get("p10")), ("solcast_heute_max_kwh", solcast.get("p90"))):
-            if x is not None:
-                v[key] = round(x, 2)
-        for i in (0, 1):
-            if raw[i] is not None:
-                days[i].append(raw[i] * (1 if fsol is None else fsol))
-    for i in (0, 1):                                   # an uncorrected Fronius value would spoil a corrected Solcast value
-        if fronius[i] is not None and (not days[i] or ffro is not None or fsol is None):
-            days[i].append(fronius[i] * (1 if ffro is None else ffro))
-    used = [x for x in (fsol, ffro) if x is not None]
-    if used:
-        v["pv_korrektur_proz"] = round(sum(used) / len(used) * 100)
-    total = [sum(d) / len(d) if d else None for d in days]
-    if total[0] is not None:
-        v["pv_prognose_heute_kwh"] = round(total[0], 2)
-    if total[1] is not None:
-        v["pv_prognose_morgen_kwh"] = round(total[1], 2)
+def compute(solcast, actual, now):
+    """actual = {date: produced kWh}. -> (values, 48 hourly kWh or None)"""
     if not solcast:
-        return v, None
-    hourly = []
-    for part, t in ((solcast["today"], total[0]), (solcast.get("tomorrow"), total[1])):
-        s = sum(part) if part else 0
-        hourly += [x * t / s for x in part] if s > 0 and t is not None else [0.0 if part else None] * 24
+        return {}, None
+    dt = datetime.datetime.fromtimestamp(now)
+    v, f = {}, faktor(solcast.get("past") or {}, actual, dt.date())
+    tomorrow = solcast.get("tomorrow")
+    for key, x in (("solcast_heute_kwh", sum(solcast["today"])), ("solcast_morgen_kwh", sum(tomorrow) if tomorrow else None),
+                   ("solcast_heute_min_kwh", solcast.get("p10")), ("solcast_heute_max_kwh", solcast.get("p90"))):
+        if x is not None:
+            v[key] = round(x, 2)
+    if f is not None:
+        v["pv_korrektur_proz"] = round(f * 100)
+    f = 1.0 if f is None else f
+    hourly = [x * f for x in solcast["today"]] + ([x * f for x in tomorrow] if tomorrow else [None] * 24)
+    v["pv_prognose_heute_kwh"] = round(sum(hourly[:24]), 2)
+    if tomorrow:
+        v["pv_prognose_morgen_kwh"] = round(sum(hourly[24:]), 2)
     v["pv_prognose_rest_kwh"] = round(hourly[dt.hour] * (1 - dt.minute / 60.0) + sum(hourly[dt.hour + 1:24]), 2)
     return v, hourly

@@ -1,12 +1,12 @@
 <?php
-// Shared helpers for the Solarweb web frontend
+// Shared helpers for the web frontend
 require_once "loxberry_system.php";
 
 define('SW_PY', LBPBINDIR . '/solarweb.py');
 define('SW_LOG', LBPLOGDIR . '/solarweb.log');
 
-// Run the plugin's Python command. Settings (with the password) are handed over on stdin, never as an
-// argument, so the password never shows up in the process list.
+// Run the plugin's Python command. Settings are handed over on stdin, never as an
+// argument, so nothing of them shows up in the process list.
 function sw_run($action, $args = array(), $stdin = null, $timeout = 60) {
     setlocale(LC_CTYPE, 'C.UTF-8', 'de_DE.UTF-8', 'en_US.UTF-8');   // otherwise escapeshellarg() drops umlauts
     $cmd = 'PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 LBHOMEDIR=' . escapeshellarg(LBHOMEDIR) . ' timeout ' . (int)$timeout

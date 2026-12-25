@@ -91,3 +91,12 @@ def energy_chart(start, pv, load, now):
     pv, load = pv or [None] * 48, load or [None] * 48
     n = 48 if any(x is not None for x in pv[24:] + load[24:]) else 24
     return chart("PV und Verbrauch je Stunde", [(start + i * 3600, pv[i], load[i]) for i in range(n)], "PV-Prognose", "Verbrauch", "kWh", now)
+
+
+def peaks_chart(peaks, limit, today, now):
+    """highest quarter hour per day, last 30 days, with the power limit"""
+    by = {d: kw for d, kw, _ in peaks}
+    days = [today - datetime.timedelta(days=i) for i in range(30, 0, -1)]
+    days = [d for d in days if d.isoformat() >= min(by)]
+    rows = [(int(datetime.datetime(d.year, d.month, d.day).timestamp()), by.get(d.isoformat()), limit) for d in days]
+    return chart("Bezugsspitzen der letzten Tage", rows, "Spitze am Tag", "Grenze", "kW", now, daily=True)

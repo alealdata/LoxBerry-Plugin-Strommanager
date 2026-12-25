@@ -83,10 +83,10 @@ def home_at(trips, ts):
 def compute(live, stell, cfg, now):
     """-> (values, names)"""
     v, names = {}, {1: cfg.get("car1_name") or "Auto 1", 2: cfg.get("car2_name") or "Auto 2"}
-    if stell and names[2] == DEFAULTS["car2_name"]:
+    if stell and cfg.get("_stellantis", True) and names[2] == DEFAULTS["car2_name"]:
         names[2] = stell["name"]
     cars = {1: {"soc": held(live, "soc1", now), "home": held(live, "home1", now), "kwh": cfg.get("car1_kwh")},
-            2: stell or {"soc": held(live, "soc2", now), "home": held(live, "home2", now), "kwh": cfg.get("car2_kwh")}}
+            2: stell if stell and cfg.get("_stellantis", True) else {"soc": held(live, "soc2", now), "home": held(live, "home2", now), "kwh": cfg.get("car2_kwh")}}
     target = float(cfg.get("recommend_soc_target") or 80)
     for i, c in cars.items():
         if c.get("home") is not None:

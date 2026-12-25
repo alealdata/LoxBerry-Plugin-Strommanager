@@ -1,5 +1,5 @@
 #!/bin/bash
-# Every 5 minutes: fetch Solarweb when due, recompute the values, publish MQTT changes, rebuild the app page
+# Every 5 minutes: take over the values from Loxone, recompute the values, publish MQTT changes, rebuild the app page
 if [ -z "$LBHOMEDIR" ]; then
     [ -r /etc/environment ] && . /etc/environment
 fi

@@ -230,13 +230,20 @@ def resolve_grid(tarife, cfg, dt=None):
         "stand": str(tarife.get("stand", "")),
         "hinweis": " ".join(x for x in (tarife.get("hinweis") if tarife.get("gueltig_ab") else "", area.get("hinweis")) if x),
         "netzverlust_ct": _f(area.get("netzverlust_ct", tarife.get("netzverlust_default_ct")), 0.0),
-        "niedertarif": "",
+        "niedertarif": "", "leistung_eur_kw": 0.0, "leistung_ueber10_eur_kw": None,
     }
+    metered = area.get("gemessen") if cfg.get("power_tariff") else None
+    if metered:                                   # tariff with measured power: price per kW instead of the flat fee, cheaper kWh
+        area = dict(area, **metered)
     for k in GRID_CT_FIELDS:
         if k != "netzverlust_ct":
             g[k] = _f((area if k == "netznutzung_ct" else ab).get(k), 0.0)
     for k in GRID_FIX_FIELDS:
-        g[k] = _f(fx.get(k), 0.0)
+        g[k] = _f(area.get(k, fx.get(k)), 0.0)
+    g["leistung_eur_kw"] = _f(area.get("leistung_eur_kw"), 0.0)
+    g["leistung_ueber10_eur_kw"] = area.get("leistung_ueber10_eur_kw")
+    if _f(cfg.get("power_price_eur"), 0.0) > 0:
+        g["leistung_eur_kw"], g["leistung_ueber10_eur_kw"] = _f(cfg["power_price_eur"], 0.0), None
     ov = cfg.get("grid_override") or {}
     for k in GRID_CT_FIELDS + GRID_FIX_FIELDS:
         if k in ov and ov[k] not in (None, ""):

@@ -82,10 +82,8 @@ def num(v, digits=0, unit=""):
 
 
 def headline(v):
-    if v.get("wetter_text") is None:
-        return "Noch keine Wetterdaten"
-    s = "%s, %s" % (v["wetter_text"], num(v.get("temperatur"), 0, "°C"))
-    h, m = v.get("pv_prognose_heute_kwh", v.get("ertrag_heute")), v.get("pv_prognose_morgen_kwh", v.get("ertrag_morgen"))
+    h, m = v.get("pv_prognose_heute_kwh"), v.get("pv_prognose_morgen_kwh")
+    s = "Strom im Haus" if v.get("wetter_text") is None else "%s, %s" % (v["wetter_text"], num(v.get("temperatur"), 0, "°C"))
     if h is not None and m is not None and max(h, m) > 0:
         if m >= h * 1.15:
             s += " – morgen mehr Sonnenstrom"
@@ -120,11 +118,10 @@ def energy_card(v, labels):
     cells = "".join('<div class="nd %s">%s<div class="v">%s</div><div class="k">%s</div></div>'
                     % (c, ic, escape(val), escape(k)) for c, ic, val, k in nodes)
     chips = []
-    for key in sorted(k for k in v if k.startswith("last_")):
-        name = (labels or {}).get(key) or key[5:].replace("_", " ").title()
-        name = re.sub(r"\s*\(Leistung\)$", "", name)
-        on = "con" if (v[key] or 0) > 1 else "coff"
-        chips.append('<span class="chip"><i class="cdot %s"></i>%s <b>%s</b></span>' % (on, escape(name), num(v[key], 0, "W")))
+    for key, name in (("wp1_kw", None), ("wp2_kw", None), ("ww_leistung_kw", "Warmwasser"), ("autos_kw", "Autoladen")):
+        if g(key) is not None:
+            name = name or re.sub(r" Leistung$", "", (labels or {}).get(key) or "Wärmepumpe")
+            chips.append('<span class="chip"><i class="cdot %s"></i>%s <b>%s</b></span>' % ("con" if g(key) > 0.01 else "coff", escape(name), num(g(key), 1, "kW")))
     if g("autark") is not None:
         chips.append('<span class="chip"><i class="cdot con"></i>%s autark</span>' % num(g("autark"), 0))
     dev = ('<div class="dev">%s</div>' % "".join(chips)) if chips else ""
@@ -140,10 +137,46 @@ def advice_card(tips):
 
 def charts_card(pics):
     out = ""
-    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen")):
+    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
         if pics.get(key):
             out += '<section class="card flow %s"><h2>%s</h2>%s</section>' % (cls, head, pics[key])
     return out
+
+
+def storage_card(v):
+    """Lastmanager und Warmwasserspeicher"""
+    g, out = v.get, ""
+
+    def card(title, facts, share, note):
+        return ('<section class="card flow"><h2>%s</h2><div class="facts" style="margin-top:0">%s</div>%s<p class="lab">%s</p></section>'
+                % (title, "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, b) for a, b in facts),
+                   "" if share is None else '<div class="bar"><i style="width:%.0f%%"></i></div>' % max(0, min(100, share)), escape(note)))
+    if g("leistung_15min_kw") is not None:
+        limit, exp = g("leistung_grenze_kw"), g("leistung_15min_prognose_kw") or 0
+        facts = [("Viertelstunde", num(g("leistung_15min_kw"), 1, "kW")), ("erwartet", num(exp, 1, "kW"))]
+        if limit:
+            facts += [("Grenze", num(limit, 1, "kW")), ("noch frei", num(g("leistung_frei_kw"), 1, "kW"))]
+        if g("spitze_monat_kw") is not None:
+            facts.append(("Spitze im Monat", num(g("spitze_monat_kw"), 1, "kW")))
+        note = {0: "Genug Leistung frei.", 1: "Bezugsgrenze fast erreicht.", 2: "Bezugsgrenze wird überschritten."}.get(g("last_stufe"), "Keine Bezugsgrenze eingestellt.")
+        out += card("Lastmanager", facts, exp / limit * 100 if limit else None, note)
+    if g("ww_temp") is not None:
+        facts = [("Temperatur", num(g("ww_temp"), 1, "°C")), ("nutzbar", num(g("ww_waerme_kwh"), 1, "kWh")), ("reicht noch", num(g("ww_reicht_h"), 0, "h"))]
+        out += card("Warmwasserspeicher", facts, g("ww_fuellung_proz"), "Beste Heizzeit: %s" % g("ww_zeit") if g("ww_zeit") else "")
+    if g("heiz_noetig"):
+        facts = [("außen, tiefster Wert 24 h", num(g("aussen_min_24h"), 0, "°C")), ("Strombedarf 24 h", num(g("heiz_bedarf_24h_kwh"), 1, "kWh"))]
+        out += card("Heizung", facts, None, {0: "Absenken möglich.", 2: "Jetzt vorheizen."}.get(g("heiz_modus"), "Vorheizen: %s" % g("heiz_zeit") if g("heiz_zeit") else "Normalbetrieb."))
+    return out
+
+
+def stats_card(v):
+    g = v.get
+    facts = [(a, num(g(k), d, u)) for a, k, d, u in (("Produktion heute", "produktion_heute", 1, "kWh"), ("Netzbezug heute", "bezug_heute_kwh", 1, "kWh"), ("Einspeisung heute", "lieferung_heute_kwh", 1, "kWh"),
+             ("Autarkie heute", "autarkie_heute_proz", 0, "%"), ("Kosten heute", "kosten_heute_eur", 2, "€"), ("Erlös heute", "erloes_heute", 2, "€"), ("Produktion Monat", "produktion_monat", 0, "kWh"),
+             ("Kosten Monat", "kosten_monat_eur", 2, "€"), ("Produktion Jahr", "produktion_jahr", 0, "kWh")) if g(k) is not None]
+    if not facts:
+        return ""
+    return '<section class="card flow"><h2>Gesamtstatistik</h2><div class="facts" style="margin-top:0">%s</div></section>' % "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % f for f in facts)
 
 
 def price_card(v):
@@ -248,15 +281,17 @@ def recommend_card(v):
 def render(v, fetched, now, error="", labels=None, pics=None, tips=None):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-           '<meta name="robots" content="noindex"><meta http-equiv="refresh" content="300"><title>Wetter</title><style>%s</style></head>\n<body><main>' % CSS,
+           '<meta name="robots" content="noindex"><meta http-equiv="refresh" content="300"><title>Strommanager</title><style>%s</style></head>\n<body><main>' % CSS,
            "<h1>%s</h1>" % escape(headline(v))]
     if not g("daten_ok"):
         out.append('<p class="warn">Die Daten sind nicht aktuell%s</p>' % (": " + escape(error) if error else "."))
     out.append(advice_card(tips))
     out.append(energy_card(v, labels))
+    out.append(storage_card(v))
     out.append(price_card(v))
     out.append(consumption_card(v, labels))
     out.append(charts_card(pics or {}))
+    out.append(stats_card(v))
     if not tips:
         out.append(recommend_card(v))
     if g("wetter_text") is not None:
@@ -265,14 +300,16 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None):
         out.append('<div class="wrap"><section class="card now"><h2>Jetzt</h2><div class="big">%s<div><div class="xl">%s</div><div class="lab">%s</div></div></div><div class="facts">%s</div></section>'
                    % (icon(g("wetter_code", 0), g("wetter_text")), num(g("temperatur"), 0, "°C"), escape(g("wetter_text")),
                       "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, escape(b)) for a, b in facts)))
-        out.append('<section class="card pv"><h2>Sonnenstrom</h2><div class="two"><div><div class="lab">Erwartet heute</div><div class="xl">%s</div></div>'
-                   '<div><div class="lab">Erwartet morgen</div><div class="fig">%s</div></div></div>' % (num(g("pv_prognose_heute_kwh", g("ertrag_heute")), 1, "kWh"), num(g("pv_prognose_morgen_kwh", g("ertrag_morgen")), 1, "kWh")))
-        whole, rest_kwh = g("pv_prognose_heute_kwh", g("ertrag_heute")), g("pv_prognose_rest_kwh", g("ertrag_rest"))
+        if g("pv_prognose_heute_kwh") is not None:
+            out.append('<section class="card pv"><h2>Sonnenstrom</h2><div class="two"><div><div class="lab">Erwartet heute</div><div class="xl">%s</div></div>'
+                   '<div><div class="lab">Erwartet morgen</div><div class="fig">%s</div></div></div>' % (num(g("pv_prognose_heute_kwh"), 1, "kWh"), num(g("pv_prognose_morgen_kwh"), 1, "kWh")))
+        whole, rest_kwh = g("pv_prognose_heute_kwh"), g("pv_prognose_rest_kwh")
         if whole and g("produktion_heute") is not None:
             done = g("produktion_heute") / whole * 100
             rest = "Prognose erreicht" if not rest_kwh else "noch etwa %s erwartet" % num(rest_kwh, 1, "kWh")
             out.append('<div class="bar"><i style="width:%.0f%%"></i></div><div class="lab">%s erzeugt, %s</div>' % (min(100, done), num(g("produktion_heute"), 1, "kWh"), rest))
-        out.append("</section>")
+        if g("pv_prognose_heute_kwh") is not None:
+            out.append("</section>")
     rows = [(n, g("tag%d_temp_min" % n), g("tag%d_temp_max" % n)) for n in range(9) if g("tag%d_code" % n) is not None]
     temps = [t for r in rows for t in r[1:] if t is not None]
     if temps:
@@ -292,5 +329,5 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None):
     if g("wetter_text") is not None:
         out.append("</div>")
     stand = datetime.datetime.fromtimestamp(fetched).strftime("%d.%m. %H:%M") if fetched else "–"
-    out.append("<footer>Stand %s · Daten von Fronius Solar.web</footer></main></body></html>\n" % stand)
+    out.append("<footer>Messwerte vom %s</footer></main></body></html>\n" % stand)
     return "".join(out)

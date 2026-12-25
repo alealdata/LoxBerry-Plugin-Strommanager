@@ -15,6 +15,8 @@ LADEN_ETA = 0.88                # grid -> battery -> house
 STEP = 0.25                     # kWh grid of the optimisation
 MIN_VORTEIL_CT = 10.0
 GERAETE_STUNDEN = 2
+MIN_LADE_KW = 1.4               # 6 A, one phase
+FEHLT_CT = 200.0                # a missing kWh in the morning is worse than any price
 MODES = {0: "Normalbetrieb", 1: "Speicher halten", 2: "Speicher aus dem Netz laden"}
 
 
@@ -27,7 +29,7 @@ def defs(names):
     for i in (1, 2):
         n = names.get(i) or "Auto %d" % i
         out += [("auto%d_laden_jetzt" % i, n + " jetzt laden (1/0)", "", True), ("auto%d_laden_zeit" % i, n + " beste Ladezeit", "", False),
-                ("auto%d_laden_ct" % i, n + " Ladepreis im Plan", "ct/kWh", True)]
+                ("auto%d_laden_kw" % i, n + " Ladeleistung jetzt laut Plan", "kW", True), ("auto%d_laden_ct" % i, n + " Ladepreis im Plan", "ct/kWh", True)]
     return out
 
 
@@ -63,8 +65,11 @@ def plan_battery(hours, stored, usable, kw, wear, grid_charge=True):
         most = kw * h["part"]
         yield 0, _cost(net, h)
         room = min(n - s, int(most * LADEN_ETA / step + 1e-9))
+        free = max(0.0, h["frei"] * h["part"]) + max(0.0, -net) if h.get("frei") is not None else None
         for k in range(1, room + 1):
             need = k * step / LADEN_ETA
+            if free is not None and need > free + 1e-9:            # power limit of the grid connection
+                break
             if not grid_charge and need > max(0.0, -net) + 1e-9:
                 break
             yield k, _cost(net + need, h)
@@ -134,33 +139,89 @@ def _eff(h, kw):
     return (own * h["lieferung"] + (kw - own) * h["bezug"]) / kw
 
 
-def plan_car(hours, need, kw, ready_ts):
-    """cheapest hours before ready_ts -> (hour starts, average ct)"""
-    left, picked, cost = need, [], 0.0
-    for h in sorted((h for h in hours if h["ts"] + 3600 <= ready_ts and h["part"] > 0.2), key=lambda h: (_eff(h, kw), h["ts"])):
+def plan_car(hours, need, kw, ready_ts, cap=None, used=None):
+    """cheapest hours before ready_ts within the power limit `cap`; `used` = {hour: kW} already planned
+    -> ({hour start: kW}, average ct, missing kWh)"""
+    left, picked, cost, opts = need, {}, 0.0, []
+    for h in hours:
+        if h["ts"] + 3600 > ready_ts or h["part"] <= 0.2:
+            continue
+        x = dict(h, load=h["load"] + (used or {}).get(h["ts"], 0.0))
+        p = kw if cap is None else min(kw, cap - (x["load"] - x["pv"]))
+        if p >= MIN_LADE_KW:
+            opts.append((_eff(x, p), h["ts"], p, h["part"]))
+    for ct, ts, p, part in sorted(opts):
         if left <= 0.05:
             break
-        e = min(left, kw * h["part"])
-        picked.append(h["ts"])
-        cost += e * _eff(h, kw)
+        e = min(left, p * part)
+        picked[ts] = e / part
+        cost += e * ct
         left -= e
     done = need - max(0.0, left)
-    return sorted(picked), (cost / done if done > 0 else None), max(0.0, left)
+    return picked, (cost / done if done > 0 else None), max(0.0, left)
+
+
+def plan_cars(hours, needs, kw, ready_ts, cap):
+    """all cars one after the other -> ({car: (picked, ct, left)}, {hour: kW}, cost in ct, highest grid draw)"""
+    out, used, cost = {}, {}, 0.0
+    for i, need in sorted(needs.items(), key=lambda x: x[1]):
+        picked, ct, left = plan_car(hours, need, kw, ready_ts, cap, used)
+        out[i] = (picked, ct, left)
+        for ts, p in picked.items():
+            used[ts] = used.get(ts, 0.0) + p
+        cost += (need - left) * (ct or 0.0) + left * FEHLT_CT
+    top = max([max(0.0, h["load"] - h["pv"] + used.get(h["ts"], 0.0)) for h in hours] or [0.0])
+    return out, used, cost, top
+
+
+def best_cap(hours, needs, kw, ready_ts, limit, peak_ct, peak_now):
+    """With a power price: is a higher monthly peak worth it? -> power cap in kW (None = no limit)"""
+    if not peak_ct or not needs:
+        return limit
+    base = max([max(0.0, h["load"] - h["pv"]) for h in hours] or [0.0])
+    free = max(peak_now or 0.0, base, MIN_LADE_KW)                   # up to here the month costs nothing extra
+    most = limit if limit else base + kw * len(needs)
+    caps, c = [], free
+    while c < most:
+        caps.append(c)
+        c += 1.0
+    caps.append(most)
+    return min(((plan_cars(hours, needs, kw, ready_ts, c)[2] + peak_ct * max(0.0, min(c, plan_cars(hours, needs, kw, ready_ts, c)[3]) - free), c) for c in caps))[1]
 
 
 def _ct(x):
     return ("%.1f ct" % x).replace(".", ",").replace("-", "−")
 
 
+def _kw(x):
+    return ("%.1f kW" % x).replace(".", ",")
+
+
 def _kwh(x):
     return ("%.1f kWh" % x).replace(".", ",")
 
 
-def compute(hours, soc, battery_kwh, cars, names, cfg, now):
-    """-> (values, [{"titel","text","aktiv"}])"""
-    v, tips = {}, []
+def compute(hours, soc, battery_kwh, cars, names, cfg, now, limit=None, peak_ct=0.0, peak_now=None):
+    """limit = max. grid power in kW, peak_ct = price of one kW more monthly peak, peak_now = peak already reached this month
+    -> (values, [{"titel","text","aktiv"}], plan for steuerung.py)"""
+    v, tips, plan_out = {}, [], {}
     if len(hours) < 3:
-        return v, tips
+        return v, tips, plan_out
+    try:
+        hh, mm = (int(x) for x in str(cfg.get("car_ready") or "07:00").split(":"))
+    except ValueError:
+        hh, mm = 7, 0
+    ready = datetime.datetime.fromtimestamp(now).replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if ready.timestamp() <= now + 3600:
+        ready += datetime.timedelta(days=1)
+    kw = float(cfg.get("car_kw", 11))
+    needs = {i: cars["auto%d_bedarf_kwh" % i] for i in (1, 2) if (cars.get("auto%d_bedarf_kwh" % i) or 0) >= 0.5 and cars.get("auto%d_zuhause" % i) != 0}
+    cap = best_cap(hours, needs, kw, ready.timestamp(), limit, peak_ct, peak_now)
+    car_plan, used, _, _ = plan_cars(hours, needs, kw, ready.timestamp(), cap)
+    if cap is not None:
+        hours = [dict(h, frei=cap - max(0.0, h["load"] - h["pv"]) - used.get(h["ts"], 0.0)) for h in hours]
+    first = hours[0]
+    plan_out.update(auto_kw=used, cap=cap, modus=0, netz_kw=max(0.0, used.get(first["ts"], 0.0) - max(0.0, first["pv"] - first["load"])))
     end = "bis " + ("Mitternacht" if _hm(hours[-1]["ts"] + 3600) == "00:00" else _hm(hours[-1]["ts"] + 3600))
     low = float(cfg.get("battery_min_soc", 20))
     if soc is not None and battery_kwh and battery_kwh > 1 and low < 100:
@@ -174,6 +235,15 @@ def compute(hours, soc, battery_kwh, cars, names, cfg, now):
         mode, worth = 0, gain >= MIN_VORTEIL_CT
         if worth:
             mode = 2 if hours[0]["ts"] in load_h else 1 if hours[0]["ts"] in hold_h else 0
+        plan_out["modus"] = mode
+        if mode == 1:
+            plan_out["ziel_soc"] = soc
+        elif mode == 2:
+            m = 0
+            while m + 1 < len(plan) and plan[m]["grid_charge"] > 0.2:
+                m += 1
+            plan_out["ziel_soc"] = low + plan[m]["soc"] / battery_kwh * 100
+            plan_out["speicher_kw"] = plan[0]["charge"] / max(0.05, hours[0]["part"])
         v["speicher_modus"], v["speicher_vorteil_ct"] = mode, round(gain if worth else 0)
         v["speicher_netzladen_kwh"] = round(kwh if worth else 0, 1)
         parts = []
@@ -191,31 +261,29 @@ def compute(hours, soc, battery_kwh, cars, names, cfg, now):
             parts = ["Normalbetrieb ist %s am günstigsten." % end]
         v["speicher_text"] = " ".join(parts)
         tips.append({"titel": MODES[mode], "text": v["speicher_text"], "aktiv": mode > 0, "art": "speicher"})
-    try:
-        hh, mm = (int(x) for x in str(cfg.get("car_ready") or "07:00").split(":"))
-    except ValueError:
-        hh, mm = 7, 0
-    ready = datetime.datetime.fromtimestamp(now).replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if ready.timestamp() <= now + 3600:
-        ready += datetime.timedelta(days=1)
     for i in (1, 2):
         need, name = cars.get("auto%d_bedarf_kwh" % i), names.get(i) or "Auto %d" % i
         if need is None:
             continue
         away = cars.get("auto%d_zuhause" % i) == 0
         if need < 0.5 or away:
-            v["auto%d_laden_jetzt" % i] = 0
+            v["auto%d_laden_jetzt" % i], v["auto%d_laden_kw" % i] = 0, 0.0
             v["auto%d_laden_zeit" % i] = "unterwegs" if away else "voll genug"
             tips.append({"titel": name + (": unterwegs" if away else ": kein Laden nötig"), "aktiv": False, "art": "auto",
                          "text": "Ladestand %d %%%s." % (cars.get("soc_auto%d_proz" % i, 0), ", Bedarf bis zum Ziel %s" % _kwh(need) if need >= 0.5 else "")})
             continue
-        kw = float(cfg.get("car_kw", 11))
-        picked, ct, left = plan_car(hours, need, kw, ready.timestamp())
+        picked, ct, left = car_plan[i]
         if not picked:
+            v["auto%d_laden_jetzt" % i], v["auto%d_laden_kw" % i] = 0, 0.0
+            if cap is not None:
+                tips.append({"titel": name + ": keine Leistung frei", "aktiv": False, "art": "auto", "text": "Die Bezugsgrenze von %s lässt bis %s kein Laden zu." % (_kw(cap), _hm(ready.timestamp()))})
             continue
-        on = picked[0] <= now
+        on = min(picked) <= now
         v["auto%d_laden_jetzt" % i], v["auto%d_laden_zeit" % i], v["auto%d_laden_ct" % i] = int(on), spans(picked, now), round(ct, 1)
+        v["auto%d_laden_kw" % i] = round(picked.get(first["ts"], 0.0), 1) if on else 0.0
         text = "%s: %s laden, im Schnitt %s/kWh." % (spans(picked, now), _kwh(need - left), _ct(ct))
+        if cap is not None and need - left > 1 and max(picked.values()) < min(kw, need) - 0.3:
+            text += " Höchstens %s wegen der Bezugsgrenze." % _kw(max(picked.values()))
         if left > 0.5:
             text += " Es fehlen noch %s – die Zeit bis %s reicht dafür nicht." % (_kwh(left), _hm(ready.timestamp()))
         if hours[-1]["ts"] + 3600 < ready.timestamp():
@@ -227,9 +295,13 @@ def compute(hours, soc, battery_kwh, cars, names, cfg, now):
         ct, ts = min(wins)
         v["geraete_zeit"], v["geraete_jetzt"] = spans([ts + 3600 * a for a in range(k)], now), int(ts <= now)
         tips.append({"titel": "Geräte: jetzt einschalten" if ts <= now else "Geräte: später einschalten", "aktiv": ts <= now, "art": "geraete",
-                     "text": "Waschmaschine, Geschirrspüler und Warmwasser am günstigsten %s (%s/kWh)." % (v["geraete_zeit"], _ct(ct))})
+                     "text": "Waschmaschine, Trockner und Geschirrspüler am günstigsten %s (%s/kWh)." % (v["geraete_zeit"], _ct(ct))})
+    sun = [(h["ts"], (h["pv"] - h["load"]) * h["part"]) for h in hours if h["pv"] - h["load"] > 0.3]
+    if sun:
+        tips.append({"titel": "PV-Überschuss erwartet", "aktiv": sun[0][0] <= now, "art": "ueberschuss",
+                     "text": "%s rund %s. Der Energiemanager verteilt ihn auf Speicher, Autos und Geräte." % (spans([t for t, _ in sun], now), _kwh(sum(x for _, x in sun)))})
     neg = [h["ts"] for h in hours if h["lieferung"] < 0 and h["pv"] > h["load"]]
     if neg:
         tips.append({"titel": "Einspeisen kostet Geld", "text": "%s ist der Lieferpreis negativ: Überschuss selbst verbrauchen oder speichern." % spans(neg, now).capitalize(),
                      "aktiv": neg[0] <= now, "art": "einspeisung"})
-    return v, tips
+    return v, tips, plan_out

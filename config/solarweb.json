@@ -1,5 +1,4 @@
 {
- "interval": 30,
  "mqtt_enabled": true,
  "topic": "solarweb"
 }

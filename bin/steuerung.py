@@ -1,0 +1,65 @@
+"""Empfehlungen als Stellwerte für die Loxone-Bausteine.
+
+Überschuss -> Energiemanager:  em_offset_kw an "O", em_min_soc_proz an "MinSoc", em_max_speicher_kw an "MaxSpwr"
+Netzbezug  -> Lastmanager:     lm_max_kw an "MaxP"
+Im Zweifel (keine aktuellen Daten) stehen hier immer die neutralen Werte des Normalbetriebs.
+"""
+import datetime
+
+DEFAULTS = {"limit_expensive_kw": 0.0}
+FLOATS = {"limit_expensive_kw": (0, 200)}
+
+VALUES = [
+    ("em_offset_kw", "Energiemanager O: erlaubter Netzbezug", "kW", True),
+    ("em_min_soc_proz", "Energiemanager MinSoc", "%", True),
+    ("em_max_speicher_kw", "Energiemanager MaxSpwr", "kW", True),
+    ("em_grund", "Energiemanager Grund", "", False),
+    ("lm_max_kw", "Lastmanager MaxP", "kW", True),
+    ("lm_grund", "Lastmanager Grund", "", False),
+    ("ueberschuss_rest_kwh", "PV-Überschuss Rest heute (Prognose)", "kWh", True),
+    ("ueberschuss_morgen_kwh", "PV-Überschuss morgen (Prognose)", "kWh", True),
+]
+
+
+def surplus(base, pv, now):
+    """-> (rest of today, tomorrow) in kWh"""
+    dt = datetime.datetime.fromtimestamp(now)
+    x = [max(0.0, (p or 0.0) - b) for p, b in zip(pv, base)]
+    return x[dt.hour] * (1 - dt.minute / 60.0) + sum(x[dt.hour + 1:24]), sum(x[24:])
+
+
+def compute(cfg, values, limit, plan, hours, pv_hours, now):
+    """plan = {"auto_kw", "netz_kw", "cap", "modus", "ziel_soc", "speicher_kw"} from the advisor ({} when there is no advice)"""
+    v = {"em_offset_kw": 0.0, "em_min_soc_proz": round(float(cfg.get("battery_min_soc", 20))), "em_max_speicher_kw": round(float(cfg.get("battery_kw", 5)), 1),
+         "em_grund": "Normalbetrieb: nur PV-Überschuss verwenden"}
+    fresh = bool(values.get("daten_ok"))
+    if hours and pv_hours:
+        a, b = surplus(hours["base"], pv_hours, now)
+        v["ueberschuss_rest_kwh"], v["ueberschuss_morgen_kwh"] = round(a, 1), round(b, 1)
+    if fresh and plan:
+        mode, why = plan.get("modus", 0), []
+        if mode and plan.get("ziel_soc") is not None:
+            v["em_min_soc_proz"] = max(v["em_min_soc_proz"], min(100, int(round(plan["ziel_soc"]))))
+            why.append("Speicher halten" if mode == 1 else "Speicher bis %d %% laden" % v["em_min_soc_proz"])
+            if mode == 2 and plan.get("speicher_kw"):
+                v["em_max_speicher_kw"] = round(min(v["em_max_speicher_kw"], plan["speicher_kw"]), 1)
+        water = float(cfg.get("ww_kw") or 0) if values.get("ww_heizen_jetzt") else 0.0
+        buy = (plan.get("netz_kw") or 0.0) + water
+        if limit:
+            buy = min(buy, max(0.0, values.get("leistung_frei_kw", limit) + (values.get("bezug_w") or 0) / 1000.0))
+        if buy >= 0.1 and values.get("last_stufe", 0) < 2:
+            v["em_offset_kw"] = round(buy, 1)
+            why.append("günstiger Netzstrom für %s erlaubt" % (" und ".join(["Autos"] * bool(plan.get("netz_kw")) + ["Warmwasser"] * bool(water))))
+        if why:
+            v["em_grund"] = ", ".join(why)
+            v["em_grund"] = v["em_grund"][0].upper() + v["em_grund"][1:]
+    if limit:
+        top, why = limit, "maximale Bezugsleistung"
+        cap = plan.get("cap") if plan else None
+        if cap is not None and cap < top - 0.05:
+            top, why = cap, "Leistungspreis: höhere Spitze lohnt sich nicht"
+        low = float(cfg.get("limit_expensive_kw") or 0)
+        if fresh and low and low < top and values.get("boerse_guenstig") == 0 and not (plan or {}).get("netz_kw") and not values.get("ww_heizen_jetzt"):
+            top, why = low, "teure Stunde"
+        v["lm_max_kw"], v["lm_grund"] = round(max(1.0, top), 1), why
+    return v

@@ -52,6 +52,8 @@ def compute(values, cfg):
         level, quelle, grund = 0, "", "Autos auf Zielladung" if home else "kein Auto zuhause"
     elif pv_ok:
         level, quelle, grund = 2, "PV", "PV-Überschuss"
+    elif cheap and g("last_stufe") == 2:
+        level, quelle, grund = 0, "", "warten – Bezugsgrenze erreicht"
     elif cheap:
         level, quelle = 1, "Netz"
         grund = "günstiger Strom (%.1f ct)" % price if price is not None else "günstiger Strom"

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Strommanager for LoxBerry - command line used by cron and the web UI.
 
-  solarweb.py cron          every 5 min: fetch when due, recompute the values, publish changes by MQTT
-  solarweb.py refresh       fetch now (also lifts a login stop)
-  solarweb.py save          settings as JSON on stdin (never as an argument: the process list would show the password)
-  solarweb.py state         settings (without password), values and status
+  solarweb.py cron            every 5 min: take over the values sent by Loxone, recompute, publish changes by MQTT
+  solarweb.py refresh         the same, and load prices and temperatures now
+  solarweb.py save            settings as JSON on stdin
+  solarweb.py state           settings, values and status
+  solarweb.py update-tarife   look for new grid tariffs
+  solarweb.py update-check    look for a new plugin version
+  solarweb.py update-install  install the new plugin version in the background
   solarweb.py template --kind=http|mqtt [--base=URL]   Loxone template
-  solarweb.py login-test    asks for the login on the terminal and tests it; saves nothing (also works on a PC)
-Every command except login-test prints one JSON line.
+Every command prints one JSON line. (File name and MQTT topic are historic: the plugin started as a reader for Solar.web.)
 """
 import datetime
 import json
@@ -24,13 +26,20 @@ BINDIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BINDIR)
 import advisor  # noqa: E402
 import charts  # noqa: E402
-import client as sw  # noqa: E402
 import consumption  # noqa: E402
+import heizung  # noqa: E402
+import lastmanager  # noqa: E402
+import meter  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
 import pv  # noqa: E402
+import quellen  # noqa: E402
 import recommend  # noqa: E402
+import steuerung  # noqa: E402
+import temperature  # noqa: E402
+import updater  # noqa: E402
 import vehicles  # noqa: E402
+import warmwasser  # noqa: E402
 import weather  # noqa: E402
 
 try:
@@ -47,14 +56,22 @@ TARIFE_BUNDLED = os.path.join(CONFIGDIR, "netztarife.json")        # shipped wit
 TARIFE_DATA = os.path.join(DATADIR, "netztarife.json")            # updated online / overrides the bundled one
 TARIFE_URL = "https://raw.githubusercontent.com/alealdata/LoxBerry-Plugin-Strommanager/main/config/netztarife.json"
 LOGDIR = os.path.join(LBHOME, "log", "plugins", FOLDER)     # RAM disk
-COOKIES = os.path.join(DATADIR, "session.txt")
-LAST = os.path.join(DATADIR, "last.json")                   # last answer of Solarweb + status of the login
+SESSION_OLD = os.path.join(DATADIR, "session.txt")          # login of the former Solar.web access, deleted on migration
+LAST = os.path.join(DATADIR, "last.json")                   # prices, tariff and update checks
 VALUES = os.path.join(LOGDIR, "values.json")
 CONS_LIVE = os.path.join(LOGDIR, "consumption_in.json")     # latest presence/load from Loxone (api.php writes it)
+SAMPLES = os.path.join(LOGDIR, "samples.txt")               # every grid/pv/load value from Loxone (api.php appends)
+SOURCES = os.path.join(LOGDIR, "quellen.json")               # last values and errors of the MQTT and HTTP sources
+METER = os.path.join(LOGDIR, "meter.json")                  # today in progress (RAM), copied to the disk now and then
+METER_KEEP = os.path.join(DATADIR, "meter.json")
+TOTALS = os.path.join(DATADIR, "totals.json")               # sums per day, kept for years
+TEMPERATURES = os.path.join(DATADIR, "temperatur.json")
+WATER = os.path.join(DATADIR, "warmwasser.json")            # hourly temperature of the hot water
 LIVE_KEEP = os.path.join(DATADIR, "live.json")              # last value of each Loxone input (survives a reboot)
-HISTORY = os.path.join(DATADIR, "history.json")             # hourly consumption/production per day from Solarweb
+HISTORY = os.path.join(DATADIR, "history.json")             # hourly consumption/production per day
 PRESENCE = os.path.join(DATADIR, "presence.json")           # hourly presence of persons and cars
-FORECASTS = os.path.join(DATADIR, "forecasts.json")         # first forecast of each day (consumption, Fronius PV)
+FORECASTS = os.path.join(DATADIR, "forecasts.json")         # first consumption forecast of each day
+WEATHER_DIR = os.path.join(LBHOME, "data", "plugins", "weather4lox")
 SOLCAST_DIR = os.path.join(LBHOME, "data", "plugins", "pvsolcast_ng")
 STELLANTIS_STATE = os.path.join(LBHOME, "log", "plugins", "stellantis", "state.json")
 STELLANTIS_TRIPS = os.path.join(LBHOME, "data", "plugins", "stellantis", "logbook.jsonl")
@@ -63,7 +80,7 @@ PUBLISHED = os.path.join(LOGDIR, "published.json")
 GENERAL_JSON = os.path.join(LBHOME, "config", "system", "general.json")
 GATEWAY_JSON = os.path.join(LBHOME, "config", "system", "mqttgateway.json")
 
-DEFAULTS = {"user": "", "password": "", "pv_id": "", "interval": 30, "mqtt_enabled": True, "topic": "solarweb", "key": ""}
+DEFAULTS = {"mqtt_enabled": True, "topic": "solarweb", "key": ""}
 DEFAULTS.update(prices.DEFAULTS)
 DEFAULTS["price_windows"] = []
 DEFAULTS["grid_enabled"] = False
@@ -76,14 +93,24 @@ DEFAULTS["schema"] = 0
 DEFAULTS.update(recommend.DEFAULTS)
 DEFAULTS.update(vehicles.DEFAULTS)
 DEFAULTS.update(advisor.DEFAULTS)
-SCHEMA = 2
+DEFAULTS.update(lastmanager.DEFAULTS)
+DEFAULTS.update(steuerung.DEFAULTS)
+DEFAULTS.update(warmwasser.DEFAULTS)
+DEFAULTS.update(heizung.DEFAULTS)
+DEFAULTS.update(quellen.DEFAULTS)
+SCHEMA = 3
 HISTORY_DAYS = 60
-HISTORY_PER_RUN = 20                 # days loaded from Solarweb in one run, so that the first start stays gentle
+TOTAL_DAYS = 1100
+FRESH_S = 20 * 60                    # Loxone repeats its values; older = connection lost
+METER_KEEP_EVERY = 1800
+TEMP_EVERY = 6 * 3600
+UPDATE_EVERY = 86400
+INSTALL_BLOCK_S = 300
+FAST = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "autos")     # change all the time: not worth a write to the disk
 TARIFE_EVERY = 7 * 86400
 PRICE_FLOATS = ("bezug_aufschlag_ct", "bezug_mwst_pct", "lieferung_faktor", "lieferung_aufschlag_ct")
-GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
-MAX_LOGIN_ERRORS = 3                 # unclear errors while logging in, then wait for the user
 REPUBLISH_ALL = 6 * 3600
+META_VALUES = [("daten_ok", "Daten aktuell (1/0)", "", True), ("alter_min", "Alter der Daten", "min", True)]
 LOG = logging.getLogger("solarweb")
 
 
@@ -108,13 +135,19 @@ def write_json(path, data, mode=0o644):
     write_file(path, json.dumps(data, ensure_ascii=False, indent=1), mode)
 
 
+def store_config(cfg):
+    write_json(CONFIG, {k: x for k, x in cfg.items() if not k.startswith("_")}, 0o600)
+
+
 def load_config():
     raw = read_json(CONFIG, {})
     cfg = dict(DEFAULTS)
     if isinstance(raw, dict):
         cfg.update({k: raw[k] for k in DEFAULTS if k in raw})
-    if cfg["schema"] < SCHEMA:           # 0.8: the forecast needs no learning phase any more and the advice builds on it
-        cfg.update(schema=SCHEMA, consumption_enabled=True, recommend_enabled=True)
+    if cfg["schema"] < 2:                # 0.8: the forecast needs no learning phase any more and the advice builds on it
+        cfg.update(consumption_enabled=True, recommend_enabled=True)
+    cfg["schema"] = SCHEMA
+    cfg["_stellantis"] = quellen.typ(cfg, "soc2") == "stellantis"
     return cfg
 
 
@@ -142,20 +175,28 @@ def car_names(cfg):
     return vehicles.compute({}, vehicles.read_stellantis(STELLANTIS_STATE, time.time()), cfg, 0)[1]
 
 
-def extra_defs(cfg):
-    """Everything appended to the weather/energy defs: prices, grid, forecasts, cars, advice."""
+def value_defs(cfg):
+    """Everything the plugin can deliver with these settings: (key, label, unit, is a number?)"""
     names = car_names(cfg)
-    out = price_defs(cfg) + list(pv.PV_VALUES)
+    out = list(meter.LIVE_VALUES) + list(meter.STAT_VALUES) + price_defs(cfg)
+    devices = {"wp1": cfg["wp1_name"], "wp2": cfg["wp2_name"], "wwpower": "Warmwasser", "autos": "Autoladen"}
+    out += meter.device_defs({k: n for k, n in devices.items() if quellen.typ(cfg, k) != "aus"})
+    if os.path.isdir(WEATHER_DIR):
+        out += weather.WEATHER_VALUES
     if cfg.get("solcast_enabled") and os.path.exists(os.path.join(SOLCAST_DIR, "state.json")):
-        out += pv.SOLCAST_VALUES
+        out += list(pv.PV_VALUES) + pv.SOLCAST_VALUES
     if cfg.get("consumption_enabled"):
-        out += consumption.CONSUMPTION_VALUES
-    out += vehicles.defs(names)
+        out += consumption.CONSUMPTION_VALUES + temperature.TEMP_VALUES
+    out += vehicles.defs(names) + lastmanager.VALUES
+    if cfg.get("ww_enabled"):
+        out += warmwasser.VALUES
+    if cfg.get("heiz_enabled"):
+        out += heizung.VALUES
     if cfg.get("advisor_enabled"):
-        out += advisor.defs(names)
+        out += advisor.defs(names) + steuerung.VALUES
     if cfg.get("recommend_enabled"):
         out += recommend.RECOMMEND_VALUES
-    return out
+    return out + META_VALUES
 
 
 def update_tarife():
@@ -192,7 +233,7 @@ def setup_log():
 
 
 class Lock:
-    """cron and web UI must not log in at the same time"""
+    """cron and web UI must not write at the same time"""
     def __enter__(self):
         os.makedirs(DATADIR, exist_ok=True)
         self.f = open(os.path.join(DATADIR, "lock"), "w")
@@ -255,21 +296,6 @@ def save(text):
     if not isinstance(new, dict):
         raise ValueError("Keine Daten")
     cfg = load_config()
-    old = dict(cfg)
-    if "user" in new:
-        cfg["user"] = str(new["user"]).strip()
-    if new.get("password"):                                     # empty = keep the saved one
-        cfg["password"] = str(new["password"])
-    if "pv_id" in new:
-        m = GUID.search(str(new["pv_id"]))
-        if not m:
-            raise ValueError("Anlage: bitte die Adresse der Solarweb-Übersicht einfügen (…pvSystemId=…)")
-        cfg["pv_id"] = m.group(0).lower()
-    if "interval" in new:
-        try:
-            cfg["interval"] = min(240, max(15, int(new["interval"])))
-        except (TypeError, ValueError):
-            raise ValueError("Abrufintervall: Zahl zwischen 15 und 240 Minuten") from None
     if "mqtt_enabled" in new:
         cfg["mqtt_enabled"] = bool(new["mqtt_enabled"])
     if "topic" in new:
@@ -300,10 +326,10 @@ def save(text):
         cfg["grid_override"] = clean_grid_override(new["grid_override"])
     if "consumption_enabled" in new:
         cfg["consumption_enabled"] = bool(new["consumption_enabled"])
-    for k in ("recommend_enabled", "advisor_enabled", "solcast_enabled", "grid_snap", "battery_grid_charge"):
+    for k in ("recommend_enabled", "advisor_enabled", "solcast_enabled", "grid_snap", "battery_grid_charge", "power_tariff", "ww_enabled", "heiz_enabled", "heiz_luft"):
         if k in new:
             cfg[k] = bool(new[k])
-    for k, (lo, hi) in dict(advisor.FLOATS, **{f: (0, 200) for f in vehicles.FLOATS}).items():
+    for k, (lo, hi) in dict(advisor.FLOATS, **lastmanager.FLOATS, **steuerung.FLOATS, **warmwasser.FLOATS, **heizung.FLOATS, **{f: (0, 200) for f in vehicles.FLOATS}).items():
         if k in new:
             try:
                 x = float(str(new[k]).replace(",", "."))
@@ -312,6 +338,8 @@ def save(text):
             if not lo <= x <= hi:
                 raise ValueError("Feld „%s“: %g bis %g" % (k, lo, hi))
             cfg[k] = round(x, 2)
+    if cfg["ww_max"] < cfg["ww_min"] + 2:
+        raise ValueError("Warmwasser: die Höchsttemperatur muss mindestens 2 °C über der Mindesttemperatur liegen")
     for k in ("car1_name", "car2_name"):
         if k in new:
             cfg[k] = str(new[k] or "").strip()[:30] or vehicles.DEFAULTS[k]
@@ -327,17 +355,16 @@ def save(text):
                 raise ValueError("Ladeempfehlung-Feld „%s“: Zahl erwartet" % k) from None
     if not cfg["key"] or new.get("new_key"):
         cfg["key"] = secrets.token_urlsafe(18)
-    write_json(CONFIG, cfg, 0o600)
-    if (cfg["user"], cfg["password"]) != (old["user"], old["password"]):
-        if os.path.exists(COOKIES):
-            os.remove(COOKIES)                                  # session of the old account
-        last = read_json(LAST, {}) or {}
-        last.update(blocked="", login_errors=0, tried=0)
-        if cfg["user"] != old["user"]:
-            last.update(data=None, fetched=0)
-        write_json(LAST, last)
-    elif cfg["pv_id"] != old["pv_id"]:
-        write_json(LAST, {})
+    if "quellen" in new:
+        old, cfg["quellen"] = cfg["quellen"], quellen.clean(new["quellen"])
+        changed = [k for k in quellen.NAMES if old.get(k) != cfg["quellen"].get(k)]
+        if changed:                                              # never mix values of the old and the new source
+            write_json(LIVE_KEEP, {k: x for k, x in (read_json(LIVE_KEEP, {}) or {}).items() if k not in changed}, 0o600)
+            write_json(SOURCES, {"values": {k: x for k, x in ((read_json(SOURCES, {}) or {}).get("values") or {}).items() if k not in changed}, "errors": {}})
+    for k in ("wp1_name", "wp2_name"):
+        if k in new:
+            cfg[k] = str(new[k] or "").strip()[:30] or quellen.DEFAULTS[k]
+    store_config(cfg)
     return cfg
 
 
@@ -345,13 +372,6 @@ def save(text):
 
 def day_start(now):
     return int(time.mktime(datetime.date.fromtimestamp(now).timetuple()))
-
-
-def due(cfg, last, now):
-    if not (cfg["user"] and cfg["password"] and cfg["pv_id"]) or last.get("blocked"):
-        return False
-    tried = last.get("tried") or 0
-    return tried > now or now - tried >= cfg["interval"] * 60 - 30
 
 
 def prices_due(cfg, last, now):
@@ -376,62 +396,133 @@ def fetch_prices(last, now):
         LOG.warning("%s", e)
 
 
-def fetch(cfg, last, now, make=sw.Client):
-    """changes and saves `last`"""
-    if not (cfg["user"] and cfg["password"] and cfg["pv_id"]):
-        last["error"] = "Bitte zuerst im Reiter Einstellungen Anlage, E-Mail und Passwort eintragen"
-        return False
-    last["tried"] = now
-    c = make(COOKIES)
-    try:
-        data = c.fetch(cfg["pv_id"], cfg["user"], cfg["password"])
-        last.update(data=data, fetched=now, error="", blocked="", login_errors=0)
-        if c.logged_in_now:
-            last["login"] = now
-            LOG.info("Neu bei Solarweb angemeldet")
-        LOG.info("Daten geladen")
-        ok = True
-    except sw.LoginRejected as e:
-        last.update(error=str(e), blocked=str(e))
-        LOG.error("%s Automatische Versuche sind angehalten.", e)
-        ok = False
-    except sw.SolarwebError as e:
-        last["error"] = str(e)
-        last["login_errors"] = (last.get("login_errors") or 0) + 1 if "nmelde" in str(e) else 0
-        if last["login_errors"] >= MAX_LOGIN_ERRORS:
-            last["blocked"] = str(e)
-        LOG.warning("%s", e)
-        ok = False
-    write_json(LAST, last, 0o600)
-    return ok
-
-
-def load_day_history(cfg, now, make):
-    """Hourly consumption/production from Solarweb: today again, missing days step by step (newest first)."""
-    c = make(COOKIES)
-    if not hasattr(c, "day_chart"):
+def migrate(now):
+    """0.9: no Solar.web any more. Forget the login, keep the history and the yearly production as starting point."""
+    raw = read_json(CONFIG, {}) or {}
+    if not raw or (raw.get("schema") or 0) >= 3:
         return
+    cfg, last = load_config(), read_json(LAST, {}) or {}
     days = (read_json(HISTORY, {}) or {}).get("days") or {}
-    today = datetime.date.fromtimestamp(now)
-    wanted, loaded = [today], 0
-    for i in range(1, HISTORY_DAYS + 1):
-        d = today - datetime.timedelta(days=i)
-        e = days.get(d.isoformat())
-        if e is None or (i <= 2 and not e.get("final")):
-            wanted.append(d)
+    if not cfg.get("battery_kwh"):
+        cfg["battery_kwh"] = battery_size(cfg, days) or 0.0
+    store = read_json(TOTALS, None) or {"tage": {}}
+    for d, e in days.items():
+        if (e.get("n") or 0) >= consumption.MIN_POINTS:
+            store["tage"].setdefault(d, {"pv": round(sum(e.get("pv") or []), 2), "load": round(sum(e.get("load") or []), 2)})
+
+    def kwh(p, name):
+        t = re.sub(r"[^\d,.]", "", str(p.get(name) or ""))
+        i = max(t.rfind(","), t.rfind("."))
+        t = re.sub(r"[,.]", "", t[:i]) + "." + t[i + 1:] if i >= 0 else t
+        f = {"wh": 0.001, "kwh": 1, "mwh": 1000}.get(str(p.get(name + "Unit") or "").lower())
+        return float(t) * f if t.strip(".") and f else None
+    p = ((last.get("data") or {}).get("production") or {}).get("Productions") or {}
+    today, month, year = kwh(p, "Today"), kwh(p, "Month"), kwh(p, "Year")
+    if None not in (today, month, year) and last.get("fetched") and "basis" not in store:
+        store["basis"] = {"d": datetime.date.fromtimestamp(last["fetched"]).isoformat(), "monat": round(max(0.0, month - today), 1), "jahr": round(max(0.0, year - today), 1)}
+    write_json(TOTALS, store, 0o600)
+    write_json(LAST, {k: x for k, x in last.items() if k.startswith(("prices", "tarife"))}, 0o600)
+    store_config(cfg)
+    if os.path.exists(SESSION_OLD):
+        os.remove(SESSION_OLD)
+    LOG.info("Umgestellt: Zählerwerte kommen jetzt aus Loxone, der Solar.web-Zugang wurde gelöscht")
+
+
+def take_samples(cfg):
+    """Move the file away first, so that api.php can go on writing"""
+    work = SAMPLES + ".work"
     try:
-        for d in wanted[:HISTORY_PER_RUN]:
-            e = c.day_chart(cfg["pv_id"], d)
-            e["final"] = d < today - datetime.timedelta(days=1) or (d < today and e["n"] >= 280)
-            days[d.isoformat()] = e
-            loaded += 1
-    except sw.SolarwebError as e:
-        LOG.warning("Verbrauchshistorie: %s", e)
-    if loaded:
-        oldest = (today - datetime.timedelta(days=HISTORY_DAYS + 5)).isoformat()
-        write_json(HISTORY, {"days": {k: v for k, v in sorted(days.items()) if k >= oldest}}, 0o600)
-        if loaded > 1:
-            LOG.info("Verbrauchshistorie: %d Tage geladen, %d fehlen noch", loaded, max(0, len(wanted) - loaded))
+        if not os.path.exists(work):                    # a left-over of an interrupted run comes first
+            os.replace(SAMPLES, work)
+        with open(work, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return []
+    return [s for s in meter.parse(text) if quellen.from_loxone(cfg, s[1])]
+
+
+def read_meter(cfg, last, now, extra=()):
+    """Take over the new samples -> (state, all days incl. today, totals per day, basis)"""
+    history = (read_json(HISTORY, {}) or {}).get("days") or {}
+    book = read_json(TOTALS, None) or {"tage": {}}
+    a, b = read_json(METER, None) or {}, read_json(METER_KEEP, None) or {}
+    store = a if (a.get("ts") or 0) >= (b.get("ts") or 0) else b
+    today = datetime.date.fromtimestamp(now).isoformat()
+    meter.integrate(store, sorted(take_samples(cfg) + list(extra)), now, history)
+    cost = {r["ts"]: (r["bezug"], r["lieferung"]) for r in price_series(cfg, last)}
+    tot = book["tage"]
+    over = [d for d in store["days"] if d < today]
+    for d in over:
+        e = dict(meter.rounded(store["days"].pop(d)), final=True)
+        history[d], tot[d] = e, meter.totals(e, d, cost)
+    if over:
+        oldest = (datetime.date.fromtimestamp(now) - datetime.timedelta(days=HISTORY_DAYS + 5)).isoformat()
+        write_json(HISTORY, {"days": {k: x for k, x in sorted(history.items()) if k >= oldest}}, 0o600)
+        for k in sorted(tot)[:-TOTAL_DAYS]:
+            tot.pop(k)
+        write_json(TOTALS, book, 0o600)
+    store["ts"] = now
+    write_json(METER, store)
+    if over or now - (b.get("ts") or 0) >= METER_KEEP_EVERY:
+        write_json(METER_KEEP, store, 0o600)
+    if os.path.exists(SAMPLES + ".work"):
+        os.remove(SAMPLES + ".work")
+    if today in store["days"]:
+        history[today] = meter.rounded(store["days"][today])
+        tot = dict(tot, **{today: meter.totals(history[today], today, cost)})
+    return store["state"], history, tot, book.get("basis")
+
+
+def price_series(cfg, last):
+    rows = ((last.get("prices") or {}).get("rows") or []) if cfg.get("price_enabled") else []
+    return prices.series(rows, cfg, load_tarife(), 0)
+
+
+def read_temperatures(cfg, last, hourly, minmax, now, force=False):
+    """-> ({date: daily mean}, values)"""
+    store = read_json(TEMPERATURES, None) or {}
+    before = json.dumps(store, sort_keys=True)
+    temperature.remember(store, hourly, now)
+    number = temperature.STATIONS.get(cfg.get("grid_area") or "")
+    if number and store.get("nummer") != number:
+        store.update(nummer=number, station={})
+        last["temp_tried"] = 0
+    today = datetime.date.fromtimestamp(now)
+    yesterday = (today - datetime.timedelta(days=1)).isoformat()
+    if number and yesterday not in store["station"] and (force or not 0 <= now - (last.get("temp_tried") or 0) < TEMP_EVERY):
+        last["temp_tried"] = now
+        known = sorted(store["station"])
+        start = datetime.date.fromisoformat(known[-1]) if known else today - datetime.timedelta(days=HISTORY_DAYS + 10)
+        try:
+            store["station"].update(temperature.fetch(number, start, today - datetime.timedelta(days=1)))
+            last["temp_error"] = ""
+        except temperature.TemperatureError as e:
+            last["temp_error"] = str(e)
+            LOG.warning("%s", e)
+    if json.dumps(store, sort_keys=True) != before:
+        write_json(TEMPERATURES, store)
+    return temperature.days(store, minmax, now)
+
+
+def check_update(last, now):
+    last["update_checked"] = now
+    try:
+        rel = updater.check()
+        last["update"], last["update_error"] = {"version": rel["version"], "info": rel["info"]}, ""
+        return {"ok": True}
+    except updater.UpdateError as e:
+        last["update_error"] = str(e)
+        LOG.warning("%s", e)
+        return {"ok": False, "error": str(e)}
+
+
+def install_update(last, now):
+    if 0 <= now - (last.get("update_started") or 0) < INSTALL_BLOCK_S:
+        raise updater.UpdateError("Das Update läuft bereits")
+    v = updater.install(LBHOME, FOLDER)
+    last["update_started"] = now
+    LOG.info("Update auf %s gestartet", v)
+    return {"ok": True, "version": v}
 
 
 def battery_size(cfg, days):
@@ -443,16 +534,29 @@ def battery_size(cfg, days):
     return round(kwh / proz * 100, 1) if proz >= 50 and kwh > 0 else None
 
 
-def live_values(now):
-    """Newest value of each Loxone input; kept on disk because Loxone only sends changes."""
+def read_sources(cfg, now):
+    """MQTT and HTTP sources: remember the values like those sent by Loxone. -> samples for the meter"""
+    vals, errs = quellen.read(cfg, mqtt_details)
+    store = (read_json(SOURCES, {}) or {}).get("values") or {}
+    store.update({k: {"v": round(x, 4), "ts": now} for k, x in vals.items()})
+    write_json(SOURCES, {"values": store, "errors": errs})
+    for k, e in errs.items():
+        LOG.warning("Quelle %s: %s", k, e)
+    return [(float(now), k, x) for k, x in vals.items() if k in meter.METRICS]
+
+
+def live_values(cfg, now):
+    """Newest value of each input; kept on disk because Loxone only sends changes."""
     keep = read_json(LIVE_KEEP, {}) or {}
     new = dict(keep)
-    for k, e in consumption.read_json(CONS_LIVE).items():
+    sent = {k: e for k, e in consumption.read_json(CONS_LIVE).items() if quellen.from_loxone(cfg, k)}
+    sent.update((read_json(SOURCES, {}) or {}).get("values") or {})
+    for k, e in sent.items():
         if isinstance(e, dict) and (e.get("ts") or 0) >= ((new.get(k) or {}).get("ts") or 0):
             new[k] = e
-    if any(new[k].get("v") != (keep.get(k) or {}).get("v") or new[k].get("ts", 0) - (keep.get(k) or {}).get("ts", 0) > 86400 for k in new if k != "load"):
+    if any(new[k].get("v") != (keep.get(k) or {}).get("v") or new[k].get("ts", 0) - (keep.get(k) or {}).get("ts", 0) > 86400 for k in new if k not in FAST):
         write_json(LIVE_KEEP, new, 0o600)
-    return new
+    return {k: e for k, e in new.items() if k in quellen.NAMES and quellen.typ(cfg, k) != "aus"}
 
 
 def presence_history(days, state, now):
@@ -478,58 +582,107 @@ def presence_history(days, state, now):
     return out
 
 
-def evaluate(cfg, last, values, now):
-    """Forecasts, cars and advice. Extends `values`; -> (charts, advice, status)"""
+def evaluate(cfg, last, values, now, force=False):
+    """Everything from the measured values to the advice. Extends `values`; -> (charts, advice, status)"""
     t0, today = day_start(now), datetime.date.fromtimestamp(now)
-    days = (read_json(HISTORY, {}) or {}).get("days") or {}
+    state, days, totals, basis = read_meter(cfg, last, now, read_sources(cfg, now))
+    live = live_values(cfg, now)
+    held = lambda k, age=FRESH_S: vehicles.held(live, k, now, age)  # noqa: E731
+    # measured now
+    grid_now = held("grid")
+    pv_now = held("pv")
+    # Loxone sends on change only: an empty or full battery keeps its level for days. Valid while other values arrive.
+    slow = lambda k: held(k, 3 * 86400 if grid_now is not None and quellen.typ(cfg, k) == "loxone" else 3600)  # noqa: E731
+    if pv_now is None and vehicles.held(live, "pv", now, meter.HOLD_NULL_S) == 0:
+        pv_now = 0.0                                     # Loxone does not repeat a zero
+    values.update(meter.live(grid_now, pv_now, held("load"), slow("soc")))
+    seen = max([(live.get(k) or {}).get("ts") or 0 for k in ("grid", "load")])
+    values["daten_ok"] = int(grid_now is not None and "verbrauch_w" in values)
+    if seen:
+        values["alter_min"] = int(max(0, now - seen) // 60)
+    values.update(meter.stats(totals, basis, today))
+    for k in ("wp1", "wp2", "autos"):
+        x = held(k)
+        if x is None and vehicles.held(live, k, now, meter.HOLD_NULL_DEVICE_S) == 0:
+            x = 0.0
+        if x is not None:
+            values[k + "_kw"] = round(x, 2)
+    # weather and temperature
+    wvals, hourly, minmax = weather.read(WEATHER_DIR, now)
+    values.update(wvals)
+    temps, tvals = read_temperatures(cfg, last, hourly, minmax, now, force) if cfg.get("consumption_enabled") else ({}, {})
+    values.update(tvals)
+    limit = lastmanager.limit_of(cfg, held("limit", 90 * 86400))
     kept = read_json(FORECASTS, {}) or {}
     before = json.dumps(kept, sort_keys=True)
+    kept.pop("fronius", None)
     # PV
     solcast = pv.read_solcast(SOLCAST_DIR, today) if cfg.get("solcast_enabled") else {}
-    fronius = (values.get("ertrag_heute"), values.get("ertrag_morgen"))
-    past = kept.setdefault("fronius", {})
-    pv.remember(past, today, fronius[0])
-    actual = {d: sum(e["pv"]) for d, e in days.items() if d < today.isoformat() and (e.get("n") or 0) >= consumption.MIN_POINTS}
-    pvals, pv_hours = pv.compute(solcast, fronius, past, actual, now)
+    actual = {d: sum(e["pv"]) for d, e in days.items() if d < today.isoformat() and (e.get("pv_n", e.get("n")) or 0) >= consumption.MIN_POINTS}
+    pvals, pv_hours = pv.compute(solcast, actual, now)
     values.update(pvals)
     # cars and consumption
-    live = live_values(now)
     cars, names = vehicles.compute(live, vehicles.read_stellantis(STELLANTIS_STATE, now), cfg, now)
     values.update(cars)
     hours, status = None, None
     if cfg.get("consumption_enabled"):
-        inp = {"load": vehicles.held(live, "load", now, consumption.FRESH_LOAD_S), "presence": vehicles.held(live, "presence", now),
-               "persons": vehicles.held(live, "persons", now)}
+        inp = {"load": held("load"), "presence": vehicles.held(live, "presence", now), "persons": vehicles.held(live, "persons", now)}
         pres = inp["presence"] if inp["presence"] is not None else (None if inp["persons"] is None else inp["persons"] > 0)
         ph = presence_history(days, {"anwesend": pres, "auto1": cars.get("auto1_zuhause"), "auto2": cars.get("auto2_zuhause")}, now)
-        cvals, hours, status = consumption.compute(days, ph, kept.setdefault("verbrauch", {}), inp, cars, now)
+        cvals, hours, status = consumption.compute(days, ph, kept.setdefault("verbrauch", {}), inp, cars, now, temps, limit, pv_hours)
         values.update(cvals)
         if "pv_prognose_morgen_kwh" in values and "verbrauch_prognose_morgen_kwh" in values:
             values["bilanz_morgen_kwh"] = round(values["pv_prognose_morgen_kwh"] - values["verbrauch_prognose_morgen_kwh"], 1)
-    if json.dumps(kept, sort_keys=True) != before:
-        write_json(FORECASTS, kept)
-    # prices, charts and advice
+    # prices and charts
     pics, tips, tarife = {}, [], load_tarife()
-    total = bool(prices.resolve_grid(tarife, cfg))
-    rows = ((last.get("prices") or {}).get("rows") or []) if cfg.get("price_enabled") else []
-    series = prices.series(rows, cfg, tarife, 0)
+    grid = prices.resolve_grid(tarife, cfg)
+    series = price_series(cfg, last)
     if series:
-        pics["preis"] = charts.price_chart([r for r in series if r["ts"] >= t0 - 86400], total, now)
-        pics["preis_tage"] = charts.price_days_chart(series, total, now)
+        pics["preis"] = charts.price_chart([r for r in series if r["ts"] >= t0 - 86400], bool(grid), now)
+        pics["preis_tage"] = charts.price_days_chart(series, bool(grid), now)
+    pv_plan = pv_hours
     done = (days.get(today.isoformat()) or {}).get("pv")
     if pv_hours and done:                                # hours that are over: what was really produced
         h = datetime.datetime.fromtimestamp(now).hour
         pv_hours = done[:h] + pv_hours[h:]
     if pv_hours or hours:
         pics["energie"] = charts.energy_chart(t0, pv_hours, hours and hours["load"], now)
-    size = battery_size(cfg, days)
+    # plan for battery and cars within the power limit
+    size, plan, rows = battery_size(cfg, days), {}, []
     if cfg.get("advisor_enabled") and series and hours:
-        plan = advisor.build_hours([r for r in series if r["ts"] >= t0], pv_hours, hours["base"], t0, now)
-        avals, tips = advisor.compute(plan, values.get("batterie_soc") if values.get("daten_ok") else None, size, cars, names, cfg, now)
+        rows = advisor.build_hours([r for r in series if r["ts"] >= t0], pv_plan, hours["base"], t0, now)
+        month = [t["spitze"][0] for d, t in totals.items() if d[:7] == today.isoformat()[:7] and t.get("spitze")]
+        peak_ct = lastmanager.power_cost(1, grid, float(cfg.get("bezug_mwst_pct") or 0)) * 100 if grid else 0.0
+        avals, tips, plan = advisor.compute(rows, values.get("batterie_soc") if values["daten_ok"] else None, size, cars, names, cfg, now,
+                                            limit, peak_ct, max(month) if month else None)
         values.update(avals)
+    lvals, ltips, peaks = lastmanager.compute(cfg, limit, state, grid_now, days, totals, hours, pv_plan, plan.get("auto_kw") or {},
+                                              (hours or {}).get("spitzen", 1.0), grid, now)
+    values.update(lvals)
+    if peaks:
+        pics["spitzen"] = charts.peaks_chart(peaks, limit, today, now)
+    if cfg.get("ww_enabled"):
+        book = read_json(WATER, {}) or {}
+        temp = slow("ww")
+        if warmwasser.remember(book, temp, now):
+            write_json(WATER, book)
+        water, wtips = warmwasser.compute(cfg, temp, held("wwpower"), book, rows, values, now)
+        values.update(water)
+        tips = tips + (wtips if cfg.get("advisor_enabled") else [])
+    if cfg.get("heiz_enabled"):
+        mean = values.get("temperatur_heute_mittel")
+        offset = mean - temps[today.isoformat()] if mean is not None and today.isoformat() in temps else 0.0
+        heat, htips = heizung.compute(cfg, hourly, values.get("temperatur"), {d: e for d, e in days.items() if d < today.isoformat()}, temps, offset,
+                                      kept.setdefault("heizung", {}), rows, values, now)
+        values.update(heat)
+        tips = tips + (htips if cfg.get("advisor_enabled") else [])
+    if json.dumps(kept, sort_keys=True) != before:
+        write_json(FORECASTS, kept)
+    if cfg.get("advisor_enabled"):
+        values.update(steuerung.compute(cfg, values, limit, plan, hours, pv_plan, now))
     if status is not None:
-        status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast))
-    return pics, tips, status
+        status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast), station=cfg.get("grid_area") in temperature.STATIONS)
+    return pics, ltips + tips, dict(status or {}, gesehen=seen, eingaenge=live, quellenfehler=(read_json(SOURCES, {}) or {}).get("errors") or {}, grenze_loxone=held("limit", 90 * 86400))
 
 
 def mqtt_details():
@@ -554,7 +707,7 @@ def mqtt_send(messages):
     d = mqtt_details()
     c = None
     try:
-        cid = "solarweb-%d" % os.getpid()
+        cid = "strommanager-%d" % os.getpid()
         try:
             c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid)
         except AttributeError:
@@ -593,34 +746,32 @@ def publish(cfg, values, now, send=mqtt_send):
     return err
 
 
-def update(force=False, make=sw.Client, send=mqtt_send, now=None):
+def update(force=False, send=mqtt_send, now=None):
     now = int(now or time.time())
     with Lock():
+        migrate(now)
         cfg, last = load_config(), read_json(LAST, {}) or {}
-        ok = True
-        if force or due(cfg, last, now):
-            ok = fetch(cfg, last, now, make)
-            if ok and cfg.get("consumption_enabled"):
-                load_day_history(cfg, now, make)
-        if force or prices_due(cfg, last, now):
+        before = json.dumps(last, sort_keys=True)
+        if prices_due(cfg, last, now) or (force and cfg.get("price_enabled")):
             fetch_prices(last, now)
-            write_json(LAST, last, 0o600)
         if cfg.get("grid_enabled") and not 0 <= now - (last.get("tarife_checked") or 0) < TARIFE_EVERY:
             check_tarife(last, now)
-            write_json(LAST, last, 0o600)
-        values = weather.compute(last.get("data"), last.get("fetched") or 0, now)
+        if not 0 <= now - (last.get("update_checked") or 0) < UPDATE_EVERY:
+            check_update(last, now)
+        values = {}
         if cfg.get("price_enabled"):
             grid = prices.resolve_grid(load_tarife(), cfg, datetime.datetime.fromtimestamp(now))
             values.update(prices.compute(((last.get("prices") or {}).get("rows")) or [], cfg, now, grid))
-        pics, tips, cstatus = evaluate(cfg, last, values, now)
+        pics, tips, status = evaluate(cfg, last, values, now, force)
         if cfg.get("recommend_enabled"):
             values.update(recommend.compute(values, cfg))
+        if json.dumps(last, sort_keys=True) != before:
+            write_json(LAST, last, 0o600)
         err = publish(cfg, values, now, send)
-        write_json(VALUES, {"ts": now, "fetched": last.get("fetched") or 0, "values": values, "mqtt_error": err, "consumption": cstatus,
-                            "charts": pics, "advice": tips})
-        labels = {k: la for k, la, u, n in weather.value_defs(last.get("data"), extra_defs(cfg))}
-        write_file(PAGE, page.render(values, last.get("fetched") or 0, now, last.get("error") or "", labels, pics, tips))
-    return {"ok": ok, "error": "" if ok else last.get("error")}
+        write_json(VALUES, {"ts": now, "values": values, "mqtt_error": err, "consumption": status, "charts": pics, "advice": tips})
+        labels = {k: la for k, la, u, n in value_defs(cfg)}
+        write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips))
+    return {"ok": True, "error": last.get("prices_error") or "" if force else ""}
 
 
 def tarife_info():
@@ -637,15 +788,19 @@ def tarife_info():
 
 def state():
     cfg, last, st = load_config(), read_json(LAST, {}) or {}, read_json(VALUES, {}) or {}
-    cfg["has_password"] = bool(cfg.pop("password"))
+    version = updater.installed(LBHOME, FOLDER)[0]
+    new = last.get("update") or {}
     return {"ok": True, "config": cfg, "values": st.get("values") or {}, "mqtt_error": st.get("mqtt_error") or "",
-            "meta": [{"key": k, "label": la, "unit": u, "num": n} for k, la, u, n
-                     in weather.value_defs(last.get("data"), extra_defs(cfg))],
-            "prices_error": (last.get("prices_error") or "") if cfg.get("price_enabled") else "",
+            "meta": [{"key": k, "label": la, "unit": u, "num": n} for k, la, u, n in value_defs(cfg)],
+            "prices_error": (last.get("prices_error") or "") if cfg.get("price_enabled") else "", "temp_error": last.get("temp_error") or "",
             "charts": st.get("charts") or {}, "advice": st.get("advice") or [],
             "tarife": dict(tarife_info(), geprueft=last.get("tarife_checked"), fehler=last.get("tarife_error") or ""), "grid": prices.resolve_grid(load_tarife(), cfg),
-            "consumption": st.get("consumption") if cfg.get("consumption_enabled") else None,
-            "status": {k: last.get(k) for k in ("tried", "fetched", "login", "error", "blocked")}, "now": int(time.time())}
+            "consumption": st.get("consumption"),
+            "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis"}
+                        for k, d, la, u, _, _ in quellen.KEYS],
+            "update": {"installiert": version, "neu": new.get("version") if (updater.ver(new.get("version")) or ()) > (updater.ver(version) or ()) else "",
+                       "info": new.get("info") or "", "geprueft": last.get("update_checked"), "fehler": last.get("update_error") or ""},
+            "ts": st.get("ts") or 0, "now": int(time.time())}
 
 
 # ------------------------------------------------------------------ Loxone templates
@@ -656,7 +811,7 @@ def xa(s):
 
 def template(kind, base=""):
     cfg = load_config()
-    defs = weather.value_defs((read_json(LAST, {}) or {}).get("data"), extra_defs(cfg))
+    defs = value_defs(cfg)
     attrs = 'Signed="true" Analog="true" SourceValLow="0" DestValLow="0" SourceValHigh="100" DestValHigh="100" DefVal="0" MinVal="-2147483648" MaxVal="2147483647"'
     note = "LoxBerry Plugin Strommanager"
     if kind == "http":
@@ -680,34 +835,9 @@ def template(kind, base=""):
 
 # ------------------------------------------------------------------ main
 
-def login_test():
-    import getpass
-    print("Solarweb-Anmeldetest – es wird nichts gespeichert.\n")
-    m = GUID.search(input("Adresse der Solarweb-Übersicht (…pvSystemId=…): "))
-    if not m:
-        print("Keine Anlagen-ID gefunden.")
-        return 1
-    user = input("Fronius E-Mail: ").strip()
-    password = getpass.getpass("Passwort (Eingabe bleibt unsichtbar): ")
-    now = int(time.time())
-    try:
-        data = sw.Client().fetch(m.group(0), user, password)
-    except sw.SolarwebError as e:
-        print("\nFEHLER: %s" % e)
-        return 1
-    v = weather.compute(data, now, now)
-    for key, label, unit, _ in weather.value_defs(data):
-        if key in v and not key.startswith("tag"):
-            print("  %-45s %s %s" % (label, v[key], unit))
-    print("\nERFOLG: Anmeldung und Abruf per Skript funktionieren.")
-    return 0
-
-
 def main():
     action = sys.argv[1] if len(sys.argv) > 1 else ""
     args = dict(a[2:].split("=", 1) for a in sys.argv[2:] if a.startswith("--") and "=" in a)
-    if action == "login-test":
-        return login_test()
     setup_log()
     try:
         if action in ("cron", "refresh"):
@@ -725,11 +855,16 @@ def main():
                 last = read_json(LAST, {}) or {}
                 r = check_tarife(last, int(time.time()))
                 write_json(LAST, last, 0o600)
+        elif action in ("update-check", "update-install"):
+            with Lock():
+                last, now = read_json(LAST, {}) or {}, int(time.time())
+                r = check_update(last, now) if action == "update-check" else install_update(last, now)
+                write_json(LAST, last, 0o600)
         else:
             r = {"ok": False, "error": "Unbekannter Befehl"}
     except ValueError as e:
         r = {"ok": False, "error": str(e)}
-    except prices.PriceError as e:
+    except (prices.PriceError, updater.UpdateError) as e:
         r = {"ok": False, "error": str(e)}
     except Exception as e:  # noqa: BLE001
         LOG.exception("Unerwarteter Fehler")

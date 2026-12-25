@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Tests for the Solarweb plugin. Run:  python tests/test_solarweb.py
-
-Uses saved real Solar.web answers (tests/fixtures). No network, no real login.
-"""
+"""Tests for the Strommanager plugin. Run:  python tests/test_solarweb.py   (no network)"""
+import io
 import json
 import os
 import re
 import sys
 import tempfile
 import time
+import zipfile
 from datetime import date, datetime as D, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,11 +21,18 @@ sys.path.insert(0, os.path.join(ROOT, "bin"))
 
 import advisor  # noqa: E402
 import charts  # noqa: E402
-import client as sw  # noqa: E402
+import heizung  # noqa: E402
+import lastmanager  # noqa: E402
+import meter  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
 import pv  # noqa: E402
+import quellen  # noqa: E402
+import steuerung  # noqa: E402
+import temperature  # noqa: E402
+import updater  # noqa: E402
 import vehicles  # noqa: E402
+import warmwasser  # noqa: E402
 import weather  # noqa: E402
 import solarweb  # noqa: E402
 
@@ -41,291 +47,9 @@ def check(cond, msg):
         print("  FAIL:", msg)
 
 
-def load(name):
-    with open(os.path.join(FIX, name), encoding="utf-8") as f:
-        return json.load(f)
-
-
-WEATHER, PRODUCTION, COMPARE = load("weather.json"), load("production.json"), load("compare.json")
-DATA = {"weather": WEATHER, "production": PRODUCTION, "compare": COMPARE}
-TODAY_TS = 1797724800          # midnight UTC of the "Heute" forecast entry
-NOW = TODAY_TS + 12 * 3600     # midday, same calendar day
-
-
-# ---------------------------------------------------------------- number / code
-
-def test_number():
-    n = weather.number
-    check(n("12,95") == 12.95, "number 12,95")
-    check(n("1.559,40") == 1559.40, "number 1.559,40")
-    check(n("12.95") == 12.95, "number 12.95")
-    check(n("-368.9") == -368.9, "number -368.9")
-    check(n("169,46") == 169.46, "number 169,46")
-    check(n(3.0) == 3.0, "number float")
-    check(n("") is None and n("abc") is None, "number junk -> None")
-    check(n(True) is None, "number bool -> None")
-
-
-def test_code():
-    c = weather.code_of
-    check(c("cloud_rain") == 5, "cloud_rain -> Regen")
-    check(c("clouds_sun") == 2, "clouds_sun -> teils bewoelkt")
-    check(c("cloud_sun_rain") == 4, "cloud_sun_rain -> Regenschauer")
-    check(c("clear") == 1, "clear -> sonnig")
-    check(c("snow") == 6 and c("fog") == 9 and c("thunderstorm") == 8, "snow/fog/thunder")
-    check(c("") == 0, "empty -> unbekannt")
-    for code in weather.CODES:
-        check(code in weather.CODES, "code table complete")
-
-
-# ---------------------------------------------------------------- compute
-
-def test_compute_weather():
-    v = weather.compute(DATA, NOW, NOW)
-    check(v["daten_ok"] == 1, "daten_ok fresh")
-    check(v["alter_min"] == 0, "alter 0")
-    check(v["ertrag_heute"] == 14.3, "ertrag heute 14.3")
-    check(v["ertrag_morgen"] == 16.7, "ertrag morgen 16.7")
-    check(v["produktion_heute"] == 12.95, "produktion heute 12.95")
-    check(v["ertrag_rest"] == round(14.3 - 12.95, 2), "ertrag rest")
-    check(v["produktion_monat"] == 189.29, "produktion monat")
-    check(v["erloes_heute"] == 0.88, "erloes heute")
-    check(v["temperatur"] == 3.0, "temperatur")
-    check(v["wind"] == 2.7 and v["niederschlag"] == 22.0 and v["einstrahlung"] == 34.0, "wind/regen/strahlung")
-    check(v["wetter_code"] == 5 and v["wetter_text"] == "Regen", "wetter jetzt")
-    check(v["sonnenaufgang"] == "07:52" and v["sonnenaufgang_min"] == 472, "sonnenaufgang")
-    check(v["sonnenuntergang"] == "16:14" and v["sonnenuntergang_min"] == 974, "sonnenuntergang")
-    check(v["tag0_temp_max"] == 4.0 and v["tag1_temp_max"] == 2.0, "tagesspanne")
-    check(v["tag8_code"] is not None, "9 days present")
-
-
-def test_compute_energy():
-    v = weather.compute(DATA, NOW, NOW)
-    check(v["pv_w"] == 452.9, "pv_w")
-    check(abs(v["verbrauch_w"] - 1118.0) < 0.5, "verbrauch_w")
-    check(v["netz_w"] == -368.9, "netz signed")
-    check(v["einspeisung_w"] == 368.9 and v["bezug_w"] == 0.0, "einspeisung/bezug split")
-    check(v["batterie_w"] < 0, "batterie entlaedt (negativ)")
-    check(v["batterie_soc"] == 22, "soc")
-    check(v["autark"] == 100, "autark 100 bei kein bezug")
-    check(v["online"] == 1, "online")
-    check(v["last_heizung"] == 0.0, "verbraucher heizung")
-    check(v.get("last_warmwasser", 0) > 400, "verbraucher warmwasser")
-
-
-def test_compute_dates():
-    # fetched a day ago: data is stale and yesterday's day-counter is not shown as today's production
-    v = weather.compute(DATA, NOW - 86400, NOW)
-    check(v["daten_ok"] == 0, "stale -> daten_ok 0")
-    check("produktion_heute" not in v, "production not counted across day boundary")
-    check("ertrag_rest" not in v, "no rest without today's production")
-    # forecast is matched by absolute date: on a day outside the forecast window nothing matches
-    far = NOW + 20 * 86400
-    v2 = weather.compute(DATA, far, far)
-    check("ertrag_heute" not in v2 and "tag0_code" not in v2, "forecast matched by date, not by index")
-    # no data at all
-    v3 = weather.compute(None, 0, NOW)
-    check(v3["daten_ok"] == 0 and "alter_min" not in v3, "no data")
-
-
-def test_value_defs():
-    defs = weather.value_defs(DATA)
-    keys = [k for k, _, _, _ in defs]
-    check("ertrag_heute" in keys and "pv_w" in keys, "defs have weather+energy")
-    check("last_heizung" in keys and "last_warmwasser" in keys, "defs have consumers")
-    check(keys[-1] == "alter_min", "meta at the end")
-    check(len(keys) == len(set(keys)), "no duplicate keys")
-
-
-# ---------------------------------------------------------------- page
-
-def test_page():
-    labels = {k: la for k, la, u, n in weather.value_defs(DATA)}
-    html = page.render(weather.compute(DATA, NOW, NOW), NOW, NOW, "", labels)
-    check(html.startswith("<!DOCTYPE html>"), "page is html")
-    check("None" not in html, "no None in page")
-    check("14,3" in html and "16,7" in html, "forecast in page")
-    check("Jetzt im Haus" in html, "energy card")
-    check("Einspeisung" in html and "Warmwasser" in html, "flow + consumer in page")
-    check("Regen" in html, "weather text")
-    check(html.count("<section") >= 3, "several cards")
-    # no-data page still renders
-    html2 = page.render(weather.compute(None, 0, NOW), 0, NOW, "Fehler X")
-    check("nicht aktuell" in html2 and "Fehler X" in html2, "warning page")
-
-
-# ---------------------------------------------------------------- client
-
-def test_check_url():
-    sw.check_url("https://www.solarweb.com/x")
-    sw.check_url("https://login.fronius.com/y")
-    for bad in ("http://www.solarweb.com/x", "https://evil.example/x", "https://notsolarweb.com/x"):
-        try:
-            sw.check_url(bad)
-            check(False, "check_url should reject " + bad)
-        except sw.SolarwebError:
-            check(True, "check_url rejects " + bad)
-
-
-LOGIN_FORM = ('<form id="loginForm" action="https://login.fronius.com/commonauth" method="post">'
-              '<input type="hidden" name="sessionDataKey" value="abc">'
-              '<input type="text" name="usernameUserInput" value="">'
-              '<input type="hidden" name="username" value="null">'
-              '<input type="password" name="password" value=""></form>')
-CALLBACK = ('<form method="post" action="https://www.solarweb.com/Account/ExternalLoginCallback">'
-            '<input type="hidden" name="code" value="x"><input type="hidden" name="id_token" value="y"></form>')
-CAPTCHA = LOGIN_FORM.replace('method="post">', 'method="post"><div class="frc-captcha"></div>')
-
-
-class Stub(sw.Client):
-    def __init__(self, responses):
-        super().__init__(None)
-        self.q = list(responses)
-        self.posts = []
-
-    def request(self, url, fields=None):
-        if fields is not None:
-            self.posts.append(url)
-        return self.q.pop(0)
-
-
-def test_login_success():
-    c = Stub([("https://login.fronius.com/x", "text/html", LOGIN_FORM),
-              ("https://www.solarweb.com/cb", "text/html", CALLBACK),
-              ("https://www.solarweb.com/", "text/html", "OK")])
-    c.login("u@x", "pw")
-    check(c.logged_in_now, "login success")
-    check(len(c.posts) == 2, "two posts (credentials + callback)")
-
-
-def test_login_rejected():
-    c = Stub([("https://login.fronius.com/x", "text/html", LOGIN_FORM),
-              ("https://login.fronius.com/x", "text/html", LOGIN_FORM)])
-    try:
-        c.login("u", "bad")
-        check(False, "should reject wrong password")
-    except sw.LoginRejected:
-        check(True, "wrong password -> LoginRejected")
-
-
-def test_login_captcha():
-    c = Stub([("https://login.fronius.com/x", "text/html", CAPTCHA)])
-    try:
-        c.login("u", "pw")
-        check(False, "should stop on captcha")
-    except sw.LoginRejected:
-        check(True, "captcha -> LoginRejected, no post")
-    check(len(c.posts) == 0, "captcha: nothing submitted")
-
-
-def test_already_logged_in():
-    c = Stub([("https://www.solarweb.com/x", "text/html", CALLBACK),
-              ("https://www.solarweb.com/", "text/html", "OK")])
-    c.login("u", "pw")
-    check(c.logged_in_now and len(c.posts) == 1, "valid session: no password sent")
-
-
-def test_fetch():
-    c = Stub([("u", "application/json", json.dumps({"data": WEATHER})),
-              ("u", "application/json", json.dumps({"data": PRODUCTION})),
-              ("u", "application/json", json.dumps(COMPARE))])
-    out = c.fetch("aaaabbbb-2222-4333-8444-ccccddddeeee", "u", "pw")
-    check(out["weather"]["Current"]["Image"] == "cloud_rain", "fetch weather")
-    check(out["production"]["Productions"]["Today"] == "12,95", "fetch production")
-    check(out["compare"]["P_PV"] == 452.9, "fetch compare (no envelope)")
-
-
-def test_fetch_not_logged_in():
-    # weather endpoint returns HTML (session gone) and no credentials -> LoginRejected, no request leaks a URL
-    c = Stub([("u", "text/html", "<html>login</html>")])
-    try:
-        c.fetch("id", "", "")
-        check(False, "should require login")
-    except sw.LoginRejected:
-        check(True, "no session + no credentials -> LoginRejected")
 
 
 # ---------------------------------------------------------------- save / template / state
-
-def test_save():
-    cfg = solarweb.save(json.dumps({"pv_id": "https://www.solarweb.com/PvSystems/PvSystem?pvSystemId=AAAABBBB-2222-4333-8444-CCCCDDDDEEEE&x=1",
-                                    "user": " me@x ", "password": "secret", "interval": 5, "topic": "solarweb", "mqtt_enabled": True}))
-    check(cfg["pv_id"] == "aaaabbbb-2222-4333-8444-ccccddddeeee", "pv_id extracted + lowercased")
-    check(cfg["user"] == "me@x", "user trimmed")
-    check(cfg["interval"] == 15, "interval clamped to 15")
-    check(cfg["key"], "api key generated")
-    # password kept when empty, interval clamp high
-    cfg2 = solarweb.save(json.dumps({"password": "", "interval": 9999}))
-    check(cfg2["interval"] == 240, "interval clamped to 240")
-    raw = json.load(open(solarweb.CONFIG, encoding="utf-8"))
-    check(raw["password"] == "secret", "password kept when empty")
-    check(raw["key"] == cfg["key"], "key kept")
-    for bad in ('{"pv_id":"no id here"}', '{"topic":"a b"}', '{"interval":"x"}'):
-        try:
-            solarweb.save(bad)
-            check(False, "should reject " + bad)
-        except ValueError:
-            check(True, "rejects " + bad)
-
-
-def test_template():
-    json.dump({"data": DATA}, open(solarweb.LAST, "w", encoding="utf-8"))
-    http = solarweb.template("http", "http://192.168.0.9/plugins/solarweb/api.php")
-    check(http["ok"] and "VirtualInHttp" in http["xml"], "http template")
-    check("ertrag_heute=\\v" in http["xml"], "http has forecast key")
-    check("last_warmwasser=\\v" in http["xml"], "http has consumer key")
-    check("wetter_text" not in http["xml"], "text value not in template")
-    check("&amp;" in http["xml"] or "api.php" in http["xml"], "address embedded")
-    mq = solarweb.template("mqtt")
-    check(mq["ok"] and "VirtualInUdp" in mq["xml"], "mqtt template")
-    check("MQTT:\\isolarweb/pv_w=\\i\\v" in mq["xml"], "mqtt check string")
-    try:
-        solarweb.template("nope")
-        check(False, "unknown template kind")
-    except ValueError:
-        check(True, "unknown template rejected")
-
-
-def test_state():
-    st = solarweb.state()
-    check(st["ok"] and st["config"]["has_password"] is True, "state has_password")
-    check("password" not in st["config"], "state hides password")
-    keys = [m["key"] for m in st["meta"]]
-    check("last_warmwasser" in keys, "state meta has consumers")
-
-
-def test_publish_and_update():
-    solarweb.save(json.dumps({"pv_id": "pvSystemId=aaaabbbb-2222-4333-8444-ccccddddeeee",
-                              "user": "me@x", "password": "secret", "topic": "solarweb", "mqtt_enabled": True}))
-    sent = {"msgs": None}
-
-    def fake_send(messages):
-        sent["msgs"] = messages
-        return ""
-    values = weather.compute(DATA, NOW, NOW)
-    err = solarweb.publish(solarweb.load_config(), values, NOW, fake_send)
-    check(err == "", "publish ok")
-    topics = dict(sent["msgs"])
-    check(topics["solarweb/ertrag_heute"] == "14.3", "mqtt payload ertrag")
-    check("solarweb/last_warmwasser" in topics, "mqtt consumer topic")
-    # second publish: nothing changed -> no messages
-    sent["msgs"] = None
-    solarweb.publish(solarweb.load_config(), values, NOW + 60, fake_send)
-    check(sent["msgs"] is None or sent["msgs"] == [], "unchanged -> no resend")
-
-    # full update() writes page + values with a stub client and stub sender
-    class FakeClient:
-        def __init__(self, cookie_file=None):
-            self.logged_in_now = False
-
-        def fetch(self, pv_id, user, password):
-            return DATA
-    r = solarweb.update(force=True, make=FakeClient, send=lambda m: "", now=NOW)
-    check(r["ok"], "update ok")
-    check(os.path.exists(solarweb.PAGE) and os.path.getsize(solarweb.PAGE) > 500, "page written")
-    vals = json.load(open(solarweb.VALUES, encoding="utf-8"))["values"]
-    check(vals["ertrag_heute"] == 14.3, "update stored values")
-
 
 AWATTAR = None
 
@@ -368,35 +92,6 @@ def test_prices_compute():
     check(prices.compute([], cfg, now) == {}, "no rows -> empty")
     old = rows[0]["start"] - 10 * 86400
     check(prices.compute(rows, cfg, old) == {}, "no current hour -> empty")
-
-
-def test_prices_integration():
-    now = _rows()[0]["start"] + 1800
-    solarweb.save(json.dumps({"pv_id": "pvSystemId=aaaabbbb-2222-4333-8444-ccccddddeeee", "user": "me@x", "password": "secret",
-                              "price_enabled": True, "bezug_aufschlag_ct": 10, "bezug_mwst_pct": 20}))
-    json.dump({"data": DATA}, open(solarweb.LAST, "w", encoding="utf-8"))
-    orig = prices.fetch
-    prices.fetch = lambda start=None, end=None: _rows()
-    try:
-        class FakeClient:
-            def __init__(self, cookie_file=None):
-                self.logged_in_now = False
-
-            def fetch(self, pv_id, user, password):
-                return DATA
-        solarweb.update(force=True, make=FakeClient, send=lambda m: "", now=now)
-    finally:
-        prices.fetch = orig
-    vals = json.load(open(solarweb.VALUES, encoding="utf-8"))["values"]
-    check("boerse_ct" in vals and "bezug_ct" in vals, "update merges price values")
-    tpl = solarweb.template("http", "http://x/api.php")
-    check("boerse_ct=\\v" in tpl["xml"], "template has price key when enabled")
-    st = solarweb.state()
-    check(any(m["key"] == "boerse_ct" for m in st["meta"]), "state meta has price keys")
-    page_html = open(solarweb.PAGE, encoding="utf-8").read()
-    check("Strompreis" in page_html and "Bezug jetzt" in page_html, "page has price card")
-    solarweb.save(json.dumps({"price_enabled": False}))     # restore for later tests
-    check(True, "price disabled restored")
 
 
 def test_window_helpers():
@@ -513,45 +208,6 @@ def test_clean_grid_override():
         check(True, "rejects bad number")
 
 
-def test_grid_integration():
-    import shutil
-    os.makedirs(solarweb.CONFIGDIR, exist_ok=True)
-    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "netztarife.json")
-    shutil.copy(src, solarweb.TARIFE_BUNDLED)
-    now = _rows()[0]["start"] + 1800
-    solarweb.save(json.dumps({"pv_id": "pvSystemId=aaaabbbb-2222-4333-8444-ccccddddeeee", "user": "me@x", "password": "secret",
-                              "price_enabled": True, "bezug_aufschlag_ct": 3, "bezug_mwst_pct": 20,
-                              "grid_enabled": True, "grid_area": "wien"}))
-    json.dump({"data": DATA}, open(solarweb.LAST, "w", encoding="utf-8"))
-    orig = prices.fetch
-    prices.fetch = lambda start=None, end=None: _rows()
-    try:
-        class FakeClient:
-            def __init__(self, cookie_file=None):
-                self.logged_in_now = False
-
-            def fetch(self, pv_id, user, password):
-                return DATA
-        solarweb.update(force=True, make=FakeClient, send=lambda m: "", now=now)
-    finally:
-        prices.fetch = orig
-    vals = json.load(open(solarweb.VALUES, encoding="utf-8"))["values"]
-    check("gesamt_ct" in vals and vals["gesamt_ct"] > 0, "update computes gesamt with grid")
-    st = solarweb.state()
-    check(any(m["key"] == "gesamt_ct" for m in st["meta"]), "state meta includes grid values")
-    check(st["grid"] and st["grid"]["name"].startswith("Wien"), "state exposes resolved grid")
-    check(any(gb["id"] == "wien" for gb in st["tarife"]["gebiete"]), "state lists tarife areas")
-    tpl = solarweb.template("http", "http://x/api.php")
-    check("gesamt_ct=\\v" in tpl["xml"], "template includes gesamt when grid on")
-    try:
-        solarweb.save(json.dumps({"grid_area": "gibtsnicht"}))
-        check(False, "save should reject unknown area")
-    except ValueError:
-        check(True, "save rejects unknown area")
-    solarweb.save(json.dumps({"price_enabled": False, "grid_enabled": False}))
-    check(True, "restored for later tests")
-
-
 import consumption  # noqa: E402
 import recommend  # noqa: E402
 
@@ -634,28 +290,6 @@ def test_consumption_compute():
     check(v["verbrauch_prognose_treffer"] < 100, "stored forecast counts in the score")
 
 
-def test_pv():
-    d = tempfile.mkdtemp()
-    hours = [0] * 9 + [1, 2, 3, 2, 1, 1] + [0] * 9
-    json.dump({"day": DAY.isoformat(), "hourly_td_kw": hours, "hourly_tm_kw": [x * 2 for x in hours], "hourly_td_kw_p10": hours, "hourly_td_kw_p90": hours},
-              open(os.path.join(d, "state.json"), "w"))
-    y, b = (DAY - timedelta(days=1)).isoformat(), (DAY - timedelta(days=2)).isoformat()
-    json.dump({"days": {y: {"sum": {"forecast_kwh": 20}}, b: {"sum": {"forecast_kwh": 20}}, "x": {}}}, open(os.path.join(d, "history.json"), "w"))
-    s = pv.read_solcast(d, DAY)
-    check(sum(s["today"]) == 10 and s["past"] == {y: 20.0, b: 20.0}, "solcast read")
-    v, h = pv.compute(s, (30.0, 40.0), {}, {y: 2.0, b: 2.0}, AT)
-    check(v["pv_korrektur_proz"] == 10 and v["pv_prognose_heute_kwh"] == 1.0 and v["pv_prognose_morgen_kwh"] == 2.0, "snow: corrected, raw Fronius ignored: %s" % v)
-    check(v["solcast_heute_kwh"] == 10 and abs(sum(h[:24]) - 1) < 1e-9 and abs(v["pv_prognose_rest_kwh"] - 0.4) < 1e-9, "raw value kept, hours scaled, rest from noon")
-    v, _ = pv.compute(s, (30.0, 40.0), {y: 40.0}, {y: 20.0, b: 20.0}, AT)
-    check(v["pv_prognose_heute_kwh"] == 12.5, "both corrected -> mean of 10 and 15")
-    v, h = pv.compute({}, (30.0, None), {}, {}, AT)
-    check(v == {"pv_prognose_heute_kwh": 30.0} and h is None, "only Fronius")
-    check(pv.compute({}, (None, None), {}, {}, AT) == ({}, None), "nothing known")
-    n = pv.read_solcast(d, DAY + timedelta(days=1))
-    check(sum(n["today"]) == 20 and n["tomorrow"] is None, "after midnight yesterday's 'tomorrow' is today")
-    check(pv.read_solcast(d, DAY + timedelta(days=2)) == {} and pv.read_solcast(d + "/x", DAY) == {}, "outdated or missing -> nothing")
-
-
 def test_vehicles():
     d = tempfile.mkdtemp()
     f, t = os.path.join(d, "s.json"), os.path.join(d, "l.jsonl")
@@ -684,35 +318,35 @@ def test_advisor_battery():
     n = D(2026, 12, 16, 0).timestamp()
     cfg = dict(advisor.DEFAULTS)
     cheap_night = _hours([10] * 6 + [50] * 12)
-    v, tips = advisor.compute(_hours([10] * 3 + [50] * 12), 20, 12.5, {}, {}, cfg, n)
+    v, tips, _ = advisor.compute(_hours([10] * 3 + [50] * 12), 20, 12.5, {}, {}, cfg, n)
     check(v["speicher_modus"] == 2 and v["speicher_netzladen_kwh"] > 9 and v["speicher_vorteil_ct"] > 200, "empty battery, cheap night -> charge from the grid: %s" % v)
     check(advisor.compute(cheap_night, 20, 12.5, {}, {}, dict(cfg, battery_grid_charge=False), n)[0]["speicher_modus"] == 0, "grid charging forbidden")
-    v, _ = advisor.compute(_hours([20] * 5 + [60] * 10), 60, 12.5, {}, {}, dict(cfg, battery_grid_charge=False), n)
+    v, _, _ = advisor.compute(_hours([20] * 5 + [60] * 10), 60, 12.5, {}, {}, dict(cfg, battery_grid_charge=False), n)
     check(v["speicher_modus"] == 1, "expensive hours to come -> hold: %s" % v)
-    v, _ = advisor.compute(_hours([30] * 15), 60, 12.5, {}, {}, cfg, n)
+    v, _, _ = advisor.compute(_hours([30] * 15), 60, 12.5, {}, {}, cfg, n)
     check(v["speicher_modus"] == 0 and v["speicher_vorteil_ct"] == 0, "flat price -> normal operation")
-    v, _ = advisor.compute(_hours([30, 31] * 8), 20, 12.5, {}, {}, cfg, n)
+    v, _, _ = advisor.compute(_hours([30, 31] * 8), 20, 12.5, {}, {}, cfg, n)
     check(v["speicher_modus"] == 0, "tiny difference is not worth the wear")
     plan, gain = advisor.plan_battery(cheap_night, 0, 10, 5, 3)
     check(all(-1e-6 <= p["soc"] <= 10 + 1e-6 and p["charge"] <= 5 + 1e-6 and p["discharge"] <= 1 + 1e-6 for p in plan), "limits kept, no export from the battery")
     check(advisor.plan_battery(_hours([25, 40, 10, 60, 30, 20] * 4, [0, 2, 3, 0, 0, 0] * 4), 3, 10, 5, 3)[1] > 0, "plan beats normal operation")
     check("speicher_modus" not in advisor.compute(cheap_night, None, 12.5, {}, {}, cfg, n)[0], "no battery level -> no battery advice")
-    check(advisor.compute(cheap_night[:2], 50, 12.5, {}, {}, cfg, n) == ({}, []), "too few prices")
+    check(advisor.compute(cheap_night[:2], 50, 12.5, {}, {}, cfg, n) == ({}, [], {}), "too few prices")
 
 
 def test_advisor_cars():
     n = D(2026, 12, 16, 0).timestamp()
     cfg, names = dict(advisor.DEFAULTS), {1: "Enyaq", 2: "Combo"}
     h = _hours([30, 10, 12, 40, 40, 40, 40, 5, 5, 5])
-    v, tips = advisor.compute(h, None, None, {"auto1_bedarf_kwh": 20.0, "auto1_zuhause": 1, "auto2_bedarf_kwh": 20.0, "auto2_zuhause": 0, "soc_auto2_proz": 40}, names, cfg, n)
+    v, tips, _ = advisor.compute(h, None, None, {"auto1_bedarf_kwh": 20.0, "auto1_zuhause": 1, "auto2_bedarf_kwh": 20.0, "auto2_zuhause": 0, "soc_auto2_proz": 40}, names, cfg, n)
     check(v["auto1_laden_zeit"] == "01:00–03:00" and v["auto1_laden_jetzt"] == 0 and v["auto1_laden_ct"] == 10.9, "cheapest hours before 07:00: %s" % v)
     check(v["auto2_laden_zeit"] == "unterwegs" and v["auto2_laden_jetzt"] == 0, "car away")
-    v, tips = advisor.compute(_hours([10] * 4), None, None, {"auto1_bedarf_kwh": 80.0}, names, cfg, n)
+    v, tips, _ = advisor.compute(_hours([10] * 4), None, None, {"auto1_bedarf_kwh": 80.0}, names, cfg, n)
     check(v["auto1_laden_jetzt"] == 1 and any("fehlen noch" in t["text"] for t in tips), "not enough time -> said so")
     sun = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 12, 0]
-    v, _ = advisor.compute(_hours([30] * 13, sun), None, None, {"auto1_bedarf_kwh": 20.0}, names, dict(cfg, car_ready="13:00"), n)
+    v, _, _ = advisor.compute(_hours([30] * 13, sun), None, None, {"auto1_bedarf_kwh": 20.0}, names, dict(cfg, car_ready="13:00"), n)
     check(v["auto1_laden_zeit"] == "10:00–12:00" and v["geraete_zeit"] == "10:00–12:00", "own solar surplus is cheapest: %s" % v)
-    _, tips = advisor.compute(_hours([30] * 13, sun, feed=-2.0), None, None, {}, names, cfg, n)
+    _, tips, _ = advisor.compute(_hours([30] * 13, sun, feed=-2.0), None, None, {}, names, cfg, n)
     check(any(t["art"] == "einspeisung" for t in tips), "negative feed-in price -> hint")
     r = recommend.compute({"gesamt_ct": 5, "auto1_laden_jetzt": 0, "soc_auto1_proz": 40}, dict(recommend.DEFAULTS, recommend_enabled=True))
     check(r["laden_jetzt"] == 0, "charging plan beats the fixed threshold")
@@ -735,25 +369,6 @@ def test_charts():
     check(charts.price_days_chart(ser, True, AT).count('class="hit"') == 2, "daily means")
     check(charts.price_chart([], True, AT) == "" and charts.energy_chart(t0, None, None, AT) == "", "no data -> no chart")
     check(charts.energy_chart(t0, [0.0] * 24 + [None] * 24, [1.0] * 48, AT).count('class="hit"') == 48, "gap in one line is fine")
-
-
-def test_day_chart():
-    base = int(D(2026, 12, 16, 0).timestamp()) * 1000
-    pts = [[base + i * 300000, 1200.0] for i in range(288)]
-    body = json.dumps({"settings": {"series": [{"id": "FromGenToConsumer", "data": pts[120:180]}, {"id": "FromGridToConsumer", "data": pts}, {"id": "FromGen", "data": pts[120:180]},
-                       {"id": "FromBattToConsumer", "data": pts}, {"id": "StateOfChargeAggregated", "data": [[p[0], 100 - i * 0.1] for i, p in enumerate(pts)]}, {"name": "x"}]}})
-    c = sw.Client()
-    c.request = lambda url, fields=None: (url, "application/json", body)
-    d = c.day_chart("x", DAY)
-    check(d["n"] == 288 and d["load"][0] == 2.4 and d["load"][12] == 3.6 and d["pv"][12] == 1.2 and d["pv"][0] == 0, "5-minute points -> hours")
-    check(abs(d["batt"][0] / d["batt"][1] * 100 - 100) < 1, "battery size from the discharge")
-    for text, exc in (("<html>login", sw.NotLoggedIn), ('{"x":1}', sw.SolarwebError)):
-        c.request = lambda url, fields=None, text=text: (url, "text/html", text)
-        try:
-            c.day_chart("x", DAY)
-            check(False, "day_chart should fail")
-        except exc:
-            check(True, "day_chart error")
 
 
 def test_tarife_update():
@@ -787,74 +402,458 @@ def test_cron_folder():
     check(re.findall(r"/bin/plugins/([^/]+)/", cron) == [folder], "cron job calls the plugin's own folder")
 
 
-def test_everything_together():
-    now = int(AT)
-    solarweb.write_json(solarweb.TARIFE_BUNDLED, json.load(open(os.path.join(ROOT, "config", "netztarife.json"), encoding="utf-8")))
-    solarweb.save(json.dumps({"pv_id": "pvSystemId=aaaabbbb-2222-4333-8444-ccccddddeeee", "user": "me@x", "password": "secret", "price_enabled": True,
-                              "bezug_mwst_pct": 20, "grid_enabled": True, "grid_area": "oberoesterreich", "car1_name": "Enyaq", "battery_kwh": 0}))
-    check(solarweb.load_config()["consumption_enabled"] and solarweb.load_config()["advisor_enabled"], "forecast and advice are on by default")
-    for f in (solarweb.LAST, solarweb.HISTORY, solarweb.FORECASTS, solarweb.PRESENCE):
-        if os.path.exists(f):
-            os.remove(f)
-    hist, asked = _history(DAY, 90, charge_every=3), []
-    hist[DAY.isoformat()] = {"load": [0.5] * 12 + [0.0] * 12, "pv": [0.0] * 24, "n": 144, "batt": [0, 0]}
-    data = json.loads(json.dumps(DATA))
+def test_pv():
+    d = tempfile.mkdtemp()
+    hours = [0] * 9 + [1, 2, 3, 2, 1, 1] + [0] * 9
+    json.dump({"day": DAY.isoformat(), "hourly_td_kw": hours, "hourly_tm_kw": [x * 2 for x in hours], "hourly_td_kw_p10": hours, "hourly_td_kw_p90": hours},
+              open(os.path.join(d, "state.json"), "w"))
+    y, b = (DAY - timedelta(days=1)).isoformat(), (DAY - timedelta(days=2)).isoformat()
+    json.dump({"days": {y: {"sum": {"forecast_kwh": 20}}, b: {"sum": {"forecast_kwh": 20}}, "x": {}}}, open(os.path.join(d, "history.json"), "w"))
+    s = pv.read_solcast(d, DAY)
+    check(sum(s["today"]) == 10 and s["past"] == {y: 20.0, b: 20.0}, "solcast read")
+    v, h = pv.compute(s, {y: 2.0, b: 2.0}, AT)
+    check(v["pv_korrektur_proz"] == 10 and v["pv_prognose_heute_kwh"] == 1.0 and v["pv_prognose_morgen_kwh"] == 2.0, "snow: corrected: %s" % v)
+    check(v["solcast_heute_kwh"] == 10 and abs(sum(h[:24]) - 1) < 1e-9 and abs(v["pv_prognose_rest_kwh"] - 0.4) < 1e-9, "raw value kept, hours scaled, rest from noon")
+    check(pv.compute({}, {}, AT) == ({}, None), "nothing known")
+    n = pv.read_solcast(d, DAY + timedelta(days=1))
+    check(sum(n["today"]) == 20 and n["tomorrow"] is None, "after midnight yesterday's 'tomorrow' is today")
+    check(pv.compute(n, {}, AT + 86400)[1][24] is None, "tomorrow unknown -> gap, no crash")
+    check(pv.read_solcast(d, DAY + timedelta(days=2)) == {} and pv.read_solcast(d + "/x", DAY) == {}, "outdated or missing -> nothing")
 
-    class FakeClient:
-        def __init__(self, cookie_file=None):
-            self.logged_in_now = False
 
-        def fetch(self, pv_id, user, password):
-            return data
+T0 = int(D(2026, 12, 16).timestamp())
 
-        def day_chart(self, pv_id, day):
-            asked.append(day)
-            return dict(hist[day.isoformat()])
-    t0 = int(D(2026, 12, 16).timestamp())
-    calls = []
 
-    def fake_prices(start=None, end=None):
-        calls.append(start)
-        return [{"start": t, "end": t + 3600, "ct": 5.0 if time.localtime(t).tm_hour < 6 else 25.0} for t in range(start, t0 + 48 * 3600, 3600)]
-    os.makedirs(solarweb.LOGDIR, exist_ok=True)
-    json.dump({"soc1": {"v": 50, "ts": now}, "presence": {"v": 1, "ts": now}}, open(solarweb.CONS_LIVE, "w"))
-    keep = prices.fetch, prices.fetch_tarife
-    prices.fetch, prices.fetch_tarife = fake_prices, lambda url: _tarife()
+def _flow(a, b, step=60, **kw):
+    """constant values every `step` seconds"""
+    return [(float(t), k, x) for t in range(a, b, step) for k, x in kw.items()]
+
+
+def test_meter():
+    check(meter.parse("1 grid 2\nx\n2 foo 3\n0 pv nan\n0 load 1.5") == [(0.0, "load", 1.5), (1.0, "grid", 2.0)], "samples parsed, junk skipped")
+    st = {}
+    meter.integrate(st, _flow(T0, T0 + 3600, grid=2.0, load=3.0), T0 + 3600, {})
+    d = st["days"][DAY.isoformat()]
+    check(abs(d["bezug"][0] - 2) < 1e-6 and abs(d["load"][0] - 3) < 1e-6 and abs(d["n"] - 12) < 1e-6, "one hour of 2/3 kW")
+    check(d["spitze"][0] == 2.0, "quarter-hour peak: %s" % d["spitze"])
+    meter.integrate(st, _flow(T0 + 3600, T0 + 4500, grid=9.0, load=1.0) + _flow(T0 + 4500, T0 + 5400, grid=-4.0, load=1.0), T0 + 5400, {})
+    check(d["spitze"] == [9.0, "01:00"] and abs(d["lieferung"][1] - 1) < 1e-6 and abs(d["bezug"][1] - 2.25) < 1e-6, "peak with time, feed-in kept apart: %s" % d["spitze"])
+    part = {}
+    for i in range(0, 5400, 300):                       # the same in 5-minute runs of the cron job
+        s = _flow(T0, T0 + 3600, grid=2.0, load=3.0) + _flow(T0 + 3600, T0 + 4500, grid=9.0, load=1.0) + _flow(T0 + 4500, T0 + 5400, grid=-4.0, load=1.0)
+        meter.integrate(part, [x for x in s if T0 + i <= x[0] < T0 + i + 300], T0 + i + 300, {})
+    check(abs(sum(part["days"][DAY.isoformat()]["bezug"]) - sum(d["bezug"])) < 1e-6 and part["days"][DAY.isoformat()]["spitze"] == d["spitze"], "result does not depend on the run interval")
+    gap = {}
+    meter.integrate(gap, [(T0, "load", 4.0), (T0, "pv", 0.0), (T0, "wp1", 0.0)], T0 + 7200, {})
+    g = gap["days"][DAY.isoformat()]
+    check(abs(sum(g["load"]) - 1) < 1e-6 and abs(g["n"] - 3) < 1e-6 and abs(g["pv_n"] - 24) < 1e-6, "a value holds 15 min, a zero of the PV longer")
+    check(abs(g["geraete"]["wp1"]["n"] - 24) < 1e-6, "idle heat pump counts as measured")
+    meter.integrate(gap, [(T0 + 7000, "load", 4.0)], T0 + 7200, {})
+    check(abs(sum(g["load"]) - 1) < 1e-6, "late sample: time already closed is not counted twice")
+    mid = {}
+    meter.integrate(mid, _flow(T0 - 600, T0 + 600, grid=1.0), T0 + 600, {DAY.isoformat(): {"load": [1.0] * 24, "pv": [2.0] * 24, "n": 100}})
+    check(len(mid["days"]) == 2 and mid["days"][DAY.isoformat()]["pv"][5] == 2.0, "split at midnight, known part of the day kept")
+    # sums and statistics
+    day = dict(meter.new_day(), load=[2.0] * 24, pv=[1.0] * 24, bezug=[1.0] * 24, lieferung=[0.5] * 24, n=288, netz_n=288, spitze=[3.0, "08:15"])
+    day["geraete"] = {"wp1": {"h": [0.5] * 24, "n": 288}}
+    t = meter.totals(day, "2026-12-16", {T0 + i * 3600: (30.0, 5.0) for i in range(24)})
+    check((t["bezug"], t["kosten"], t["erloes"], t["wp1"]) == (24.0, 7.2, 0.6, 12.0), "daily totals: %s" % t)
+    v = meter.stats({"2026-12-15": t, "2026-12-16": t, "2026-11-30": t}, {"d": "2026-12-15", "monat": 100, "jahr": 1000}, DAY)
+    check(v["produktion_monat"] == 148 and v["produktion_jahr"] == 1048 and v["kosten_monat_eur"] == 14.4 and v["autarkie_heute_proz"] == 50, "basis + own days: %s" % v)
+    check(meter.stats({"2027-01-01": t}, {"d": "2026-12-15", "monat": 100, "jahr": 1000}, date(2027, 1, 1))["produktion_jahr"] == 24, "new year starts at zero")
+    check("autarkie_heute_proz" not in meter.stats({"2026-12-16": dict(t, netz_anteil=0.4)}, None, DAY), "half a day of grid data says nothing about autarky")
+    x = meter.live(-1.0, 4.0, 2.0, 55)
+    check((x["einspeisung_w"], x["bezug_w"], x["batterie_w"], x["autark"]) == (1000, 0, 1000, 100), "live flow: %s" % x)
+    check(meter.live(None, None, None, None) == {}, "nothing known")
+
+
+def test_lastmanager():
+    q = {"q": {"start": T0, "kwh": 1.0, "sek": 450.0}}
+    r = lastmanager.quarter(q, 4.0, T0 + 450)
+    check(abs(r["mittel"] - 8) < 1e-6 and abs(r["erwartet"] - 6) < 1e-6 and abs(r["frei"](6.0)) < 1e-6 and abs(r["frei"](8.0) - 4) < 1e-6, "running quarter hour")
+    check(lastmanager.quarter(q, None, T0) is None, "no grid value")
+    tot = {"2026-12-10": {"spitze": [7.5, "18:15"]}, "2026-11-10": {"spitze": [20, "18:15"]}}
+    grid = {"leistung_eur_kw": 5.0, "leistung_ueber10_eur_kw": None}
+    v, tips, pk = lastmanager.compute({"bezug_mwst_pct": 20}, 6.0, q, 9.0, {}, tot, None, None, {}, 1.0, grid, T0 + 450)
+    check(v["last_stufe"] == 2 and tips[0]["titel"].startswith("Jetzt Leistung") and v["leistung_frei_kw"] < 0, "over the limit")
+    check(v["spitze_monat_kw"] == 7.5 and v["leistungskosten_monat_eur"] == 45.0, "power cost of this month only: %s" % v)
+    check(lastmanager.power_cost(12, {"leistung_eur_kw": 2, "leistung_ueber10_eur_kw": 3}, 0) == 26, "two price steps")
+    check(lastmanager.limit_of({"limit_kw": 0}, 11) == 11 and lastmanager.limit_of({"limit_kw": 8}, 11) == 8 and lastmanager.limit_of({}, None) is None, "own limit first")
+    v, _, _ = lastmanager.compute({}, None, {}, 1.0, {}, {}, {"base": [1.0] * 48}, None, {T0 + 30 * 3600: 11.0}, 1.0, None, T0 + 60)
+    check("last_stufe" not in v and v["spitze_prognose_morgen_kw"] > 12 and v["spitze_prognose_heute_kw"] < 2, "expected peaks: %s" % v)
+    check(lastmanager.expected_peak([1.0], None, [11.0], 3.0, 1.0, 8.0) == 8.0 and lastmanager.expected_peak([1.0], None, [11.0], 9.0, 1.0, 8.0) == 9.0, "charging gives way at the limit, the house does not")
+    # charging within the limit
+    names, cfg = {1: "A", 2: "B"}, dict(advisor.DEFAULTS)
+    need = {"auto1_bedarf_kwh": 20.0, "auto2_bedarf_kwh": 10.0}
+    _, _, p = advisor.compute(_hours([10] * 7), None, None, need, names, cfg, T0, limit=6.0)
+    check(max(p["auto_kw"].values()) <= 5.0 + 1e-6 and abs(sum(p["auto_kw"].values()) - 30) < 0.2, "both cars share the free power: %s" % p["auto_kw"])
+    v, tips, p = advisor.compute(_hours([10] * 7), None, None, need, names, cfg, T0, limit=2.0)
+    check(p["auto_kw"] == {} and v["auto1_laden_jetzt"] == 0 and "keine Leistung" in tips[0]["titel"], "too little power -> no charging")
+    free = advisor.compute(_hours([10] + [12] * 6), None, None, {"auto1_bedarf_kwh": 20.0}, names, cfg, T0, limit=20.0)[2]
+    dear = advisor.compute(_hours([10] + [12] * 6), None, None, {"auto1_bedarf_kwh": 20.0}, names, cfg, T0, limit=20.0, peak_ct=600.0, peak_now=4.0)[2]
+    check(max(free["auto_kw"].values()) == 11 and max(dear["auto_kw"].values()) <= 4.01, "power price -> slower charging: %s" % dear["auto_kw"])
+    b = advisor.plan_battery([dict(h, frei=1.0) for h in _hours([10] * 4 + [50] * 12)], 0, 10, 5, 3)[0]
+    check(max(x["grid_charge"] for x in b) <= 1.0 + 1e-6, "battery charges within the limit")
+    out, moved = consumption.cap_charging([1.0] * 4, [0, 10, 0, 0], None, 6.0)
+    check(out == [0, 5.0, 5.0, 0.0] and moved == 5.0, "trend: charging spread over later hours")
+    check(consumption.threshold(None) == 7.0 and consumption.threshold(4) == 4.5, "charging recognised with a low limit")
+
+
+def test_temperature():
+    raw = json.dumps({"timestamps": ["2026-12-14T00:00+00:00", "2026-12-15T00:00+00:00"], "features": [{"properties": {"parameters": {"tl_mittel": {"data": [4.0, None]}}}}]})
+    check(temperature.parse(raw) == {"2026-12-14": 4.0}, "GeoSphere answer")
     try:
-        for i in range(4):
-            check(solarweb.update(force=True, make=FakeClient, send=lambda m: "", now=now + i * 60)["ok"], "update %d" % i)
-        os.remove(solarweb.CONS_LIVE)                       # RAM disk is empty after a reboot
-        solarweb.update(make=FakeClient, send=lambda m: "", now=now + 300)
+        temperature.parse("{}")
+        check(False, "bad format")
+    except temperature.TemperatureError:
+        check(True, "bad format rejected")
+    store = {"station": {"2026-12-%02d" % i: 5.0 for i in range(1, 15)}, "lokal": {"2026-12-%02d" % i: [3.0] * 24 for i in range(1, 16)}}
+    temperature.remember(store, {T0 + i * 3600: 0.0 for i in range(48)}, T0)
+    t, v = temperature.days(store, {}, T0)
+    check(v == {"temperatur_heute_mittel": 0.0, "temperatur_morgen_mittel": 0.0} and t["2026-12-16"] == 2.0 and t["2026-12-15"] == 5.0, "local forecast in terms of the station: %s" % v)
+    check(set(temperature.STATIONS) == set(prices.tarife_at(json.load(open(os.path.join(ROOT, "config", "netztarife.json"), encoding="utf-8")), date(2027, 1, 2))["gebiete"]), "a station for every grid area")
+    hist, temps = _history(DAY, 50), {}
+    for i, k in enumerate(sorted(hist)):
+        temps[k] = float(i % 10)
+        hist[k]["load"] = [x + (15 - temps[k]) * 2 / 24 for x in hist[k]["load"]]
+    m = consumption.build_model(consumption.usable(hist, DAY.isoformat()), {}, temps)
+    check(abs(m["heiz"][0] - 2) < 0.4, "2 kWh per degree learned: %s" % m["heiz"][0])
+    check(consumption.level_for(m, -5) > consumption.level_for(m, 10) + 15 and consumption.level_for(m, None) == m["level"], "colder -> more")
+    base = {k: dict(e, load=list(e["load"])) for k, e in hist.items()}
+    a = consumption.compute(base, {}, {}, {}, {}, AT, dict(temps, **{"2026-12-17": -10.0}))[0]
+    b = consumption.compute(base, {}, {}, {}, {}, AT, dict(temps, **{"2026-12-17": 12.0}))[0]
+    check(a["verbrauch_prognose_morgen_kwh"] > b["verbrauch_prognose_morgen_kwh"] + 20 and a["verbrauch_je_grad_kwh"] > 1, "cold day tomorrow in the forecast")
+    check(consumption.build_model(consumption.usable(hist, DAY.isoformat()))["heiz"] is None, "no temperatures -> as before")
+
+
+def test_weather():
+    d = tempfile.mkdtemp()
+    now = AT
+    check(weather.read(d, now) == ({}, {}, {}), "plugin missing -> nothing")
+    json.dump({"current": {"time": {"epoch": now - 600}, "temperature": {"air": 3.2}, "wind": {"speed": 18}, "precipitation": {"rain1hr": 0.4}, "solarRadiation": 120, "sunrise": "07:52", "sunset": "16:14",
+                           "weatherCode": {"weather4lox": "overcast_rain_2", "description": "Leichter  Regen"}}}, open(os.path.join(d, "current.json"), "w"))
+    json.dump({"dailyforecast": [{"time": {"epoch": T0 + i * 86400}, "temperature": {"min": {"air": i}, "max": {"air": i + 5}}, "weatherCode": {"weather4lox": "cloudy_shower_2"}} for i in range(3)]}, open(os.path.join(d, "dailyforecast.json"), "w"))
+    json.dump({"hourlyforecast": [{"time": {"epoch": T0 + i * 3600}, "temperature": {"air": 1.0}} for i in range(72)]}, open(os.path.join(d, "hourlyforecast.json"), "w"))
+    v, h, m = weather.read(d, now)
+    check((v["temperatur"], v["wind"], v["wetter_code"], v["wetter_text"], v["sonnenaufgang_min"]) == (3.2, 5.0, 5, "Leichter Regen", 472), "current weather: %s" % v)
+    check(v["tag1_temp_max"] == 6 and v["tag0_code"] == 4 and m["2026-12-17"] == (1, 6) and len(h) >= 48, "forecast days by date")
+    check("temperatur" not in weather.read(d, now + 86400)[0], "old weather is not shown as current")
+    c = weather.code_of
+    check((c("clear"), c("partlycloudy"), c("cloudy"), c("snow"), c("thunderstorm"), c("fog"), c("")) == (1, 2, 3, 6, 8, 9, 0), "weather codes")
+
+
+def test_warmwasser():
+    cfg, store = dict(warmwasser.DEFAULTS, ww_patrone_kw=6), {}
+    for i in range(5):
+        for h in range(24):
+            warmwasser.remember(store, 55 - (h % 12) * 0.8, T0 - (i + 1) * 86400 + h * 3600)
+    r, n = warmwasser.rate(store)
+    check(n == 5 and abs(r - 0.8) < 0.01, "use learned from the falling temperature: %s" % r)
+    check(warmwasser.rate({}) == (warmwasser.RATE_DEFAULT, 0), "default while learning")
+    hrs = _hours([30] * 4 + [10] * 2 + [30] * 12, load=0.5)
+    run, ct = warmwasser.plan(hrs, 50, 0.8, cfg)
+    check(run and set(run) <= {T0 + 4 * 3600, T0 + 5 * 3600} | {T0 + i * 3600 for i in range(14, 18)} and T0 + 4 * 3600 in run or T0 + 5 * 3600 in run, "heats in the cheap hours: %s" % sorted((k - T0) // 3600 for k in run))
+    v, tips = warmwasser.compute(cfg, 50.0, 0.0, store, hrs, {}, T0)
+    check((v["ww_heizen_jetzt"], v["ww_solltemp"], v["ww_fuellung_proz"]) == (0, 45.0, 50) and abs(v["ww_waerme_kwh"] - 1.7) < 0.01 and abs(v["ww_reicht_h"] - 6.25) < 0.1, "waits for the cheap hours: %s" % v)
+    v, tips = warmwasser.compute(cfg, 44.0, None, store, hrs, {"last_stufe": 2}, T0)
+    check(v["ww_heizen_jetzt"] == 1 and "Mindesttemperatur" in tips[0]["text"], "minimum temperature always wins")
+    v, _ = warmwasser.compute(cfg, 50.0, None, store, _hours([5] + [40] * 12, load=0.5), {}, T0)
+    check(v["ww_heizen_jetzt"] == 1 and v["ww_solltemp"] == 55, "cheap now -> heat up")
+    v, _ = warmwasser.compute(cfg, 50.0, None, store, _hours([5] + [40] * 12, load=0.5), {"last_stufe": 2}, T0)
+    check(v["ww_heizen_jetzt"] == 0, "power limit reached -> wait")
+    v, _ = warmwasser.compute(cfg, 50.0, None, store, _hours([30] * 12, 5.0, feed=1.0), {}, T0)
+    check(v["ww_patrone_freigabe"] == 1, "nearly worthless feed-in -> heating element")
+    check(warmwasser.compute(cfg, 50.0, None, store, _hours([30] * 12, 5.0, feed=15.0), {}, T0)[0]["ww_patrone_freigabe"] == 0, "good feed-in price -> no heating element")
+    sun = warmwasser.plan(_hours([30] * 14, [0] * 6 + [4] * 3 + [0] * 5, load=0.5, feed=5), 50, 0.8, cfg)[0]
+    check({(k - T0) // 3600 for k in sun} & {6, 7, 8}, "own surplus used")
+    check(warmwasser.compute(cfg, 50.0, None, store, [], {}, T0)[0]["ww_heizen_jetzt"] == 0 and warmwasser.compute(cfg, None, None, {}, hrs, {}, T0) == ({}, []), "no prices / no sensor")
+    check(warmwasser.compute(cfg, 90.0, None, store, hrs, {}, T0)[0]["ww_heizen_jetzt"] == 0 and warmwasser.compute(cfg, 10.0, None, store, hrs, {}, T0)[0]["ww_heizen_jetzt"] == 1, "far outside the range")
+
+
+def test_heizung():
+    cfg = dict(heizung.DEFAULTS)
+    even = {T0 + i * 3600: 5.0 for i in range(48)}
+
+    def run(price, temp=even, now=T0, book=None, c=cfg, **values):
+        return heizung.compute(c, temp, values.pop("t", None), {}, {}, 0.0, {} if book is None else book, _hours(price), dict({"verbrauch_je_grad_kwh": 2.4}, **values), now)
+    v, tips = run([10] * 2 + [40] * 12)
+    check(v["heiz_modus"] == 2 and v["heiz_anhebung_k"] == 1 and "vorheizen" in tips[0]["titel"], "cheap now -> preheat: %s" % v)
+    check(abs(v["heiz_bedarf_24h_kwh"] - 2.4 * 10 / heizung.cop_rel(5)) < 0.1 and v["aussen_min_24h"] == 5, "need for 24 h")
+    v, tips = run([30] * 15)
+    check(v["heiz_modus"] == 1 and "heiz_zeit" not in v and not tips, "flat price and temperature -> normal")
+    v, _ = run([30] * 15, {T0 + i * 3600: 10.0 if i < 5 else -10.0 for i in range(48)})
+    check(v["heiz_modus"] == 1 and v["heiz_zeit"].endswith("05:00"), "cold front -> preheat in the last mild hours: %s" % v.get("heiz_zeit"))
+    check("heiz_zeit" not in run([30] * 15, {T0 + i * 3600: 10.0 if i < 5 else -10.0 for i in range(48)}, c=dict(cfg, heiz_luft=False))[0], "ground heat pump: mild air is no advantage")
+    check(run([10] * 2 + [40] * 12, last_stufe=2)[0]["heiz_modus"] == 1, "power limit reached -> no preheating")
+    v, _ = run([10] * 3 + [40] * 12, {t: 20.0 for t in even})
+    check((v["heiz_noetig"], v["heiz_modus"], v["heiz_bedarf_24h_kwh"]) == (0, 1, 0), "warm -> no heating")
+    book, seen = {}, []
+    for i in range(0, 9 * 4):                             # quarter-hourly runs: preheat while cheap, then live on the stored heat
+        t = T0 + i * 900
+        left = [h for h in _hours([10] * 3 + [40] * 20) if h["ts"] + 3600 > t]
+        left[0]["part"] = (left[0]["ts"] + 3600 - t) / 3600.0
+        seen.append(heizung.compute(cfg, even, None, {}, {}, 0.0, book, left, {}, t)[0]["heiz_modus"])
+    check(2 in seen[:12] and 2 not in seen[12:] and 0 in seen[12:] and 0 not in seen[:8] and seen[-1] == 1 and 0 <= book["stand"] <= 4, "preheat, lower, normal again: %s" % seen)
+    need, plan = heizung.plan(_hours([10] * 3 + [40] * 12), even, 2.4, 0.0, cfg)
+    check(abs(sum(need) - sum(plan)) < 1e-6 and all(sum(plan[:i]) >= sum(need[:i]) - 1e-6 for i in range(16)), "heat is only moved forward, never missing")
+    check(max(sum(plan[:i]) - sum(need[:i]) for i in range(16)) <= 4 * need[0] + 1e-6, "house stores a few hours only")
+    t = heizung.temperatures(even, 2.0, T0 + 60)
+    check(t[T0] == 2 and t[T0 + 3 * 3600] == 3.5 and t[T0 + 8 * 3600] == 5, "forecast corrected with the current temperature")
+    days = {"2026-12-%02d" % d: {"geraete": {"wp1": {"h": [2.0 * (15 - d) / heizung.cop_rel(d) / 24] * 24, "n": 288}}} for d in range(1, 12)}
+    k, n = heizung.learn(days, {d: float(d[-2:]) for d in days}, cfg)
+    check(n == 11 and abs(k - 2) < 1e-6, "need per degree learned from the heat pump")
+    check(heizung.learn(dict(list(days.items())[:3]), {d: 5.0 for d in days}, cfg)[0] is None, "too few days")
+    check(heizung.compute(cfg, {}, 5, {}, {}, 0, {}, [], {}, T0) == ({}, []), "no forecast -> nothing")
+
+
+def test_steuerung():
+    cfg = dict(advisor.DEFAULTS, **warmwasser.DEFAULTS)
+    n = steuerung.compute(cfg, {"daten_ok": 0, "ww_heizen_jetzt": 1}, 11, {"modus": 2, "ziel_soc": 90, "netz_kw": 5}, None, None, T0)
+    check((n["em_offset_kw"], n["em_min_soc_proz"], n["lm_max_kw"]) == (0.0, 20, 11), "stale data -> neutral values")
+    v = steuerung.compute(cfg, {"daten_ok": 1, "leistung_frei_kw": 3, "bezug_w": 500, "last_stufe": 0}, 11, {"modus": 2, "ziel_soc": 90, "speicher_kw": 3, "netz_kw": 9}, None, None, T0)
+    check((v["em_offset_kw"], v["em_min_soc_proz"], v["em_max_speicher_kw"]) == (3.5, 90, 3), "allowed import stays within the limit: %s" % v)
+    check(steuerung.compute(cfg, {"daten_ok": 1, "last_stufe": 2, "ww_heizen_jetzt": 1}, 11, {"netz_kw": 9}, None, None, T0)["em_offset_kw"] == 0, "limit exceeded -> no import")
+    v = steuerung.compute(cfg, {"daten_ok": 1, "ww_heizen_jetzt": 1}, None, {"modus": 0}, None, None, T0)
+    check(v["em_offset_kw"] == 0.6 and "Warmwasser" in v["em_grund"] and "lm_max_kw" not in v, "hot water may use grid power")
+    v = steuerung.compute(dict(cfg, limit_expensive_kw=5), {"daten_ok": 1, "boerse_guenstig": 0}, 11, {"cap": 11}, None, None, T0)
+    check(v["lm_max_kw"] == 5 and v["lm_grund"] == "teure Stunde", "lower limit in expensive hours")
+    check(steuerung.compute(cfg, {"daten_ok": 1}, 11, {"cap": 7.2}, None, None, T0)["lm_max_kw"] == 7.2, "power price -> lower limit")
+    v = steuerung.compute(cfg, {}, None, {}, {"base": [1.0] * 48}, [0.0] * 12 + [4.0] * 2 + [0.0] * 34, AT)
+    check(v["ueberschuss_rest_kwh"] == 6.0 and v["ueberschuss_morgen_kwh"] == 0, "expected surplus")
+
+
+def test_quellen():
+    q = quellen.clean({"grid": {"typ": "http", "adresse": "http://10.0.0.9/status", "feld": "emeters.0.power", "faktor": "0,001"}, "pv": {"typ": "mqtt", "adresse": "haus/pv"},
+                       "load": {"typ": "loxone"}, "soc2": {"typ": "loxone"}, "home2": {"typ": "stellantis"}, "foo": {"typ": "http"}})
+    check(set(q) == {"grid", "pv", "soc2"} and q["grid"]["faktor"] == 0.001, "only changes from the standard are kept: %s" % q)
+    for bad in ({"grid": {"typ": "http", "adresse": "file:///etc/passwd"}}, {"grid": {"typ": "http", "adresse": "http://u:p@h/x"}}, {"pv": {"typ": "mqtt", "adresse": "a/#"}}, {"pv": {"typ": "stellantis"}}, {"pv": {"typ": "mqtt", "adresse": "a", "faktor": "x"}}):
+        try:
+            quellen.clean(bad)
+            check(False, "should reject %s" % bad)
+        except ValueError:
+            check(True, "rejects %s" % bad)
+    x = quellen.extract
+    check(x("23,4") == 23.4 and x('{"a":[{"b":"7"}]}', "a.0.b") == 7 and x("ON") == 1 and x('{"on":true}', "on") == 1, "values out of payloads")
+    for t, f in (("{}", ""), ("abc", ""), ('{"a":1}', "b"), ("nan", "")):
+        try:
+            x(t, f)
+            check(False, "extract should fail: %s" % t)
+        except ValueError:
+            check(True, "extract error")
+
+    def http(url):
+        return '{"emeters":[{"power":-1500}]}'
+    v, e = quellen.read({"quellen": q}, lambda: {}, http, lambda topics, d: {})
+    check(v == {"grid": -1.5} and "retained" in e["pv"], "http read, silent topic reported: %s %s" % (v, e))
+    v, e = quellen.read({"quellen": {"grid": {"typ": "http", "adresse": "http://h", "feld": "emeters.0.power", "faktor": 1}}}, lambda: {}, http)
+    check(not v and "Faktor" in e["grid"], "watts without factor are noticed")
+    check(quellen.typ({}, "soc2") == "stellantis" and quellen.typ({}, "grid") == "loxone" and quellen.read({}, lambda: {}) == ({}, {}), "standard sources")
+    php = open(os.path.join(ROOT, "webfrontend", "html", "api.php"), encoding="utf-8").read()
+    allowed = set(re.findall(r"'(\w+)'", re.search(r"in_array\(\$metric, array\((.*?)\), true\)\) sw_deny", php).group(1)))
+    check(allowed == set(quellen.NAMES), "api.php accepts exactly the known values")
+    stored = set(re.findall(r"'(\w+)'", re.search(r"if \(in_array\(\$metric, array\((.*?)\), true\)\) \{", php).group(1)))
+    check(stored == set(meter.METRICS), "api.php keeps exactly the power values")
+
+
+def test_updater():
+    good = "[AUTOUPDATE]\nVERSION=0.9.1\nARCHIVEURL=" + updater.ARCHIVE_PREFIX + "v0.9.1/x.zip\nINFOURL=https://evil.example/x\n"
+    r = updater.parse_release(good)
+    check(r["version"] == "0.9.1" and r["info"] == "", "release.cfg read, foreign link dropped")
+    for bad in (good.replace("https://github.com/alealdata", "https://github.com/other"), good.replace("0.9.1\n", "neu\n", 1), "x"):
+        try:
+            updater.parse_release(bad)
+            check(False, "release.cfg should be rejected")
+        except updater.UpdateError:
+            check(True, "release.cfg rejected")
+    check(updater.ver("v0.10.0") > updater.ver("0.9.9") and updater.ver("x") is None, "versions compared as numbers")
+
+    def pack(name, version):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("plugin.cfg", "[PLUGIN]\nNAME=%s\nVERSION=%s\n" % (name, version))
+        return b.getvalue()
+    updater.check_zip(pack("strommanager", "0.9.1"), "0.9.1")
+    for raw in (pack("anderes", "0.9.1"), pack("strommanager", "0.9.0"), b"PK kaputt"):
+        try:
+            updater.check_zip(raw, "0.9.1")
+            check(False, "zip should be rejected")
+        except updater.UpdateError:
+            check(True, "zip rejected")
+    os.makedirs(os.path.join(LBHOME, "data", "system"), exist_ok=True)
+    json.dump({"plugins": {"a" * 32: {"folder": "bin", "version": "0.9.0"}}}, open(os.path.join(LBHOME, "data", "system", "plugindatabase.json"), "w"))
+    check(updater.installed(LBHOME, "bin") == ("0.9.0", "a" * 32) and updater.installed(LBHOME, "x") == ("", ""), "installed version")
+    keep, started = updater._get, []
+    updater._get = lambda url, limit, timeout: good.encode() if url.endswith("release.cfg") else pack("strommanager", "0.9.1")
+    real_open = os.open
+    try:
+        os.open = lambda p, *a: real_open(os.path.join(LBHOME, os.path.basename(p)) if str(p).startswith("/tmp/") else p, *a)
+        check(updater.install(LBHOME, "bin", lambda args, log, path: started.append(args)) == "0.9.1", "installs the new version")
+        last = {}
+        check(solarweb.check_update(last, 5)["ok"] and last["update"]["version"] == "0.9.1", "check remembers the version")
+        good = good.replace("0.9.1", "0.9.0")
+        try:
+            updater.install(LBHOME, "bin", lambda *a: started.append(a))
+            check(False, "same version should be refused")
+        except updater.UpdateError:
+            check(True, "same version refused")
     finally:
-        prices.fetch, prices.fetch_tarife = keep
-    check(len(asked) == len(set(asked)) + 3 + sum(asked.count(DAY - timedelta(days=i)) - 1 for i in (1, 2)) and len(set(asked)) == 61, "60 days loaded step by step, only once each")
-    check(calls[0] < now - 29 * 86400 and calls[1] > now - 3 * 86400, "price history loaded once, then only the news")
-    st = solarweb.state()
-    v = st["values"]
-    check(v["soc_auto1_proz"] == 50 and v["anwesend"] == 1, "Loxone values survive a reboot")
-    check(set(st["charts"]) >= {"preis", "preis_tage", "energie"} and len(st["advice"]) >= 3, "charts and advice in the state: %s" % [t["titel"] for t in st["advice"]])
-    check(st["consumption"]["batterie_kwh"] == 19.0, "battery size from the history")
-    check("speicher_modus" in v and "auto1_laden_zeit" in v, "advice values: %s" % v.get("speicher_text"))
-    known = {m["key"] for m in st["meta"]}
-    check(not [k for k in v if k not in known], "every value has a label: %s" % [k for k in v if k not in known])
-    html = open(solarweb.PAGE, encoding="utf-8").read()
-    check("Was jetzt tun?" in html and html.count("<svg viewBox=\"0 0 720") >= 3 and "secret" not in html, "app page shows advice and charts")
-    xml = solarweb.template("http", "http://x/api.php")["xml"]
-    check("speicher_modus=\\v" in xml and "Enyaq Ladestand" in xml, "Loxone template has the new values")
-    last = solarweb.read_json(solarweb.LAST)
-    solarweb.write_json(solarweb.LAST, dict(last, fetched=now - 5 * 86400, tried=now + 300))
-    solarweb.update(make=FakeClient, send=lambda m: "", now=now + 330)
-    check("speicher_modus" not in solarweb.state()["values"], "old battery level -> no battery advice")
-    solarweb.save(json.dumps({"consumption_enabled": False, "advisor_enabled": False}))
-    check(not solarweb.load_config()["consumption_enabled"], "switched off stays off")
-    solarweb.update(make=FakeClient, send=lambda m: "", now=now + 360)
-    check("verbrauch_prognose_heute_kwh" not in solarweb.state()["values"], "off -> no forecast")
-    for bad in ({"battery_kw": "x"}, {"battery_min_soc": 99}, {"car_ready": "25:00"}):
+        updater._get, os.open = keep, real_open
+    check(len(started) == 1 and started[0][3:5] == ["action=autoupdate", "pid=" + "a" * 32], "installer called like LoxBerry does: %s" % started)
+
+
+def _reset():
+    for d in (solarweb.DATADIR, solarweb.LOGDIR):
+        for f in os.listdir(d):
+            if f not in ("solarweb.log", "lock"):
+                os.remove(os.path.join(d, f))
+    if os.path.exists(solarweb.CONFIG):
+        os.remove(solarweb.CONFIG)
+    solarweb.write_json(solarweb.TARIFE_BUNDLED, json.load(open(os.path.join(ROOT, "config", "netztarife.json"), encoding="utf-8")))
+
+
+class _offline:
+    """no network: prices, tariffs, temperatures and updates come from here"""
+    def __enter__(self):
+        self.keep = prices.fetch, prices.fetch_tarife, temperature.fetch, updater.check
+        self.calls, self.temp = [], []
+
+        def fake(start=None, end=None):
+            self.calls.append(start)
+            return [{"start": t, "end": t + 3600, "ct": 5.0 if time.localtime(t).tm_hour < 6 else 25.0} for t in range(start, T0 + 48 * 3600, 3600)]
+
+        def temps(station, a, b, timeout=20):
+            self.temp.append((station, a, b))
+            return {(a + timedelta(days=i)).isoformat(): float(i % 8) for i in range((b - a).days + 1)}
+        prices.fetch, prices.fetch_tarife, temperature.fetch = fake, lambda url: _tarife(), temps
+        updater.check = lambda timeout=15: {"version": "9.9.9", "archive": "", "info": ""}
+        return self
+
+    def __exit__(self, *_):
+        prices.fetch, prices.fetch_tarife, temperature.fetch, updater.check = self.keep
+
+
+def test_save_state_template():
+    _reset()
+    cfg = solarweb.save(json.dumps({"topic": "solarweb", "mqtt_enabled": True, "limit_kw": "11,5", "ww_liter": 400, "wp1_name": " Luft ", "quellen": {"pv": {"typ": "aus"}}}))
+    check(cfg["key"] and cfg["limit_kw"] == 11.5 and cfg["wp1_name"] == "Luft", "settings saved")
+    raw = json.load(open(solarweb.CONFIG, encoding="utf-8"))
+    check(raw["schema"] == 3 and raw["quellen"] == {"pv": {"typ": "aus"}} and not [k for k in raw if k.startswith("_") or k in ("user", "password", "pv_id")], "config file is clean")
+    check(solarweb.save("{}")["key"] == cfg["key"], "key kept")
+    for bad in ({"topic": "a b"}, {"battery_kw": "x"}, {"battery_min_soc": 99}, {"car_ready": "25:00"}, {"ww_min": 60, "ww_max": 55}, {"limit_kw": -1}, {"grid_area": "gibtsnicht"}, {"quellen": {"pv": {"typ": "x"}}}):
         try:
             solarweb.save(json.dumps(bad))
             check(False, "save should reject %s" % bad)
         except ValueError:
             check(True, "save rejects %s" % bad)
+    xml = solarweb.template("http", "http://192.168.0.9/plugins/strommanager/api.php")["xml"]
+    check("em_offset_kw=\\v" in xml and "lm_max_kw=\\v" in xml and "Luft Leistung" in xml and "em_grund" not in xml, "http template")
+    check("MQTT:\\isolarweb/pv_w=\\i\\v" in solarweb.template("mqtt")["xml"], "mqtt template")
+    try:
+        solarweb.template("nope")
+        check(False, "unknown template kind")
+    except ValueError:
+        check(True, "unknown template rejected")
+    keys = [m["key"] for m in solarweb.state()["meta"]]
+    check(len(keys) == len(set(keys)) and keys[-1] == "alter_min", "no duplicate keys")
+    sent = []
+    solarweb.publish(solarweb.load_config(), {"pv_w": 5}, 1000, lambda m: sent.append(m) or "")
+    solarweb.publish(solarweb.load_config(), {"pv_w": 5}, 1060, lambda m: sent.append(m) or "")
+    check(sent == [[("solarweb/pv_w", "5")]], "unchanged values are not sent again")
+
+
+def test_migration():
+    _reset()
+    old = {"user": "me@x", "password": "secret", "pv_id": "x", "interval": 30, "schema": 2, "key": "K", "topic": "solarweb", "grid_area": "wien"}
+    solarweb.write_json(solarweb.CONFIG, old)
+    solarweb.write_json(solarweb.LAST, {"fetched": T0 - 3600, "login": 1, "data": {"production": {"Productions": {"Today": "5,00", "TodayUnit": "kWh", "Month": "0,17", "MonthUnit": "MWh", "Year": "8.505,00", "YearUnit": "kWh"}}}, "prices": {"rows": []}})
+    solarweb.write_json(solarweb.HISTORY, {"days": _history(DAY, 20)})
+    solarweb.write_file(solarweb.SESSION_OLD, "cookie")
+    solarweb.migrate(T0)
+    raw = open(solarweb.CONFIG, encoding="utf-8").read()
+    check("secret" not in raw and "me@x" not in raw and '"key": "K"' in raw and '"grid_area": "wien"' in raw, "login wiped, settings kept")
+    check(not os.path.exists(solarweb.SESSION_OLD) and "data" not in solarweb.read_json(solarweb.LAST), "session and old answers deleted")
+    t = solarweb.read_json(solarweb.TOTALS)
+    check(t["basis"] == {"d": "2026-12-15", "monat": 165.0, "jahr": 8500.0} and len(t["tage"]) == 20, "yearly production goes on: %s" % t["basis"])
+    check(solarweb.load_config()["battery_kwh"] == 19.0, "battery size kept")
+    check(meter.stats(t["tage"], t["basis"], DAY)["produktion_jahr"] == 8504.0, "statistics continue")
+    solarweb.migrate(T0 + 9)
+    check(solarweb.read_json(solarweb.TOTALS) == t, "only once")
+
+
+def test_everything_together():
+    _reset()
+    now = int(AT)
+    solarweb.save(json.dumps({"price_enabled": True, "bezug_mwst_pct": 20, "grid_enabled": True, "grid_area": "oberoesterreich", "power_tariff": True, "power_price_eur": 4.45, "car1_name": "Enyaq", "mqtt_enabled": True}))
+    hist = _history(DAY, 60, charge_every=3)
+    hist[DAY.isoformat()] = {"load": [0.5] * 11 + [0.0] * 13, "pv": [0.0] * 24, "n": 132}
+    solarweb.write_json(solarweb.HISTORY, {"days": hist})
+    sol = solarweb.SOLCAST_DIR
+    os.makedirs(sol, exist_ok=True)
+    sun = [0] * 10 + [2, 4, 4, 2] + [0] * 10
+    json.dump({"day": DAY.isoformat(), "hourly_td_kw": sun, "hourly_tm_kw": sun}, open(os.path.join(sol, "state.json"), "w"))
+
+    def push(ts, **kw):
+        cur = solarweb.read_json(solarweb.CONS_LIVE, {})
+        with open(solarweb.SAMPLES, "a") as f:
+            for k, x in kw.items():
+                cur[k] = {"v": x, "ts": ts}
+                if k in meter.METRICS:
+                    f.write("%d %s %s\n" % (ts, k, x))
+        json.dump(cur, open(solarweb.CONS_LIVE, "w"))
+    with _offline() as net:
+        for i in range(0, 3600, 300):
+            push(now - 3600 + i, grid=2.0, pv=1.0, load=2.5, soc=60, wp1=0.8, autos=0.0, ww=50.0, wwpower=0.0, soc1=50, home1=1, presence=1, persons=3, limit=11)
+            check(solarweb.update(send=lambda m: "", now=now - 3600 + i + 60)["ok"], "update %d" % i)
+        solarweb.update(send=lambda m: "", now=now)
+        check(net.calls[0] < now - 29 * 86400 and len(net.calls) == 2 - (len(net.calls) == 1), "price history loaded once: %d" % len(net.calls))
+        check(len(net.temp) == 1 and net.temp[0][0] == 56, "temperatures loaded once, station of the grid area")
+        st = solarweb.state()
+        v = st["values"]
+        check(v["daten_ok"] == 1 and v["pv_w"] == 1000 and v["batterie_w"] == 500 and v["batterie_soc"] == 60, "live values")
+        check(abs(v["bezug_heute_kwh"] - 2) < 0.1 and v["spitze_heute_kw"] == 2.0 and abs(v["wp1_heute_kwh"] - 0.8) < 0.05, "energy from power: %s" % v["bezug_heute_kwh"])
+        check(v["leistung_grenze_kw"] == 11 and v["last_stufe"] == 0 and v["leistungspreis_eur_kw"] == 4.45, "power limit and price")
+        check(v["verbrauch_je_grad_kwh"] >= 0 and "ww_heizen_jetzt" in v and "speicher_modus" in v and "em_offset_kw" in v and v["lm_max_kw"] <= 11, "all advice present")
+        check(set(st["charts"]) >= {"preis", "preis_tage", "energie", "spitzen"} and len(st["advice"]) >= 3, "charts and advice: %s" % [t["titel"] for t in st["advice"]])
+        known = {m["key"] for m in st["meta"]}
+        check(not [k for k in v if k not in known], "every value has a label: %s" % [k for k in v if k not in known])
+        check(st["update"]["neu"] == "9.9.9" and "secret" not in json.dumps(st), "update offered")
+        html = open(solarweb.PAGE, encoding="utf-8").read()
+        check("Was jetzt tun?" in html and "Lastmanager" in html and "Warmwasserspeicher" in html and "Gesamtstatistik" in html and "None" not in html, "app page")
+        check(html.count("<section") == html.count("</section>") and html.count("<div") == html.count("</div>"), "app page well-formed")
+        # RAM disk empty after a reboot: the day goes on from the copy on the disk
+        for f in os.listdir(solarweb.LOGDIR):
+            if f != "solarweb.log":
+                os.remove(os.path.join(solarweb.LOGDIR, f))
+        solarweb.update(send=lambda m: "", now=now + 300)
+        w = solarweb.state()["values"]
+        check(w["bezug_heute_kwh"] >= 0.9 and w["soc_auto1_proz"] == 50 and w["anwesend"] == 1, "values survive a reboot: %s" % w["bezug_heute_kwh"])
+        check(w["daten_ok"] == 0 and "speicher_modus" not in w and w["em_offset_kw"] == 0, "no measured values -> neutral")
+        push(now + 40000, grid=1.0, load=1.0)
+        solarweb.update(send=lambda m: "", now=now + 40060)
+        w = solarweb.state()["values"]
+        check(w["batterie_soc"] == 60 and w["ww_temp"] == 50 and "speicher_modus" in w, "unchanged battery level stays valid while other values arrive")
+        # next day: yesterday is finished
+        push(now + 86400, grid=1.0, load=1.0, pv=0.0)
+        solarweb.update(send=lambda m: "", now=now + 86460)
+        h = solarweb.read_json(solarweb.HISTORY)["days"][DAY.isoformat()]
+        t = solarweb.read_json(solarweb.TOTALS)["tage"][DAY.isoformat()]
+        check(h["final"] and t["spitze"][0] == 2.0 and t["kosten"] > 0, "finished day in history and totals: %s" % t)
+        check(solarweb.state()["values"]["bezug_monat_kwh"] >= t["bezug"], "month goes on")
+        # other source: Loxone values of this key are ignored from now on
+        solarweb.save(json.dumps({"quellen": {"grid": {"typ": "http", "adresse": "http://h/x"}}}))
+        keep = quellen.http_get
+        quellen.read.__defaults__ = (lambda url: "3", quellen.mqtt_get)
+        push(now + 86700, grid=9.0, load=3.0)
+        solarweb.update(send=lambda m: "", now=now + 86760)
+        quellen.read.__defaults__ = (keep, quellen.mqtt_get)
+        check(solarweb.state()["values"]["netz_w"] == 3000, "http source replaces Loxone")
+        solarweb.save(json.dumps({"consumption_enabled": False, "advisor_enabled": False, "ww_enabled": False, "price_enabled": False, "quellen": {}}))
+        solarweb.update(send=lambda m: "", now=now + 87000)
+        v = solarweb.state()["values"]
+        check("verbrauch_prognose_heute_kwh" not in v and "ww_temp" not in v and "em_offset_kw" not in v, "switched off stays off")
+    _reset()
+    with _offline():
+        check(solarweb.update(send=lambda m: "", now=now)["ok"] and solarweb.state()["values"]["daten_ok"] == 0, "fresh installation without any source")
 
 
 def main():

@@ -1,5 +1,5 @@
 <?php
-// JSON endpoint for the Solarweb web frontend
+// JSON endpoint for the web frontend
 require_once "common.php";
 ini_set('display_errors', '0');
 
@@ -33,6 +33,12 @@ case 'refresh':
 
 case 'update_tarife':
     out(sw_run('update-tarife', array(), null, 60));
+
+case 'update_check':
+    out(sw_run('update-check', array(), null, 60));
+
+case 'update_install':
+    out(sw_run('update-install', array(), null, 150));
 
 case 'log':
     $txt = (string)@file_get_contents(SW_LOG, false, null, max(0, (int)@filesize(SW_LOG) - 40000));
