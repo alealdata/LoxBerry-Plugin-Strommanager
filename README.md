@@ -28,8 +28,9 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 | E-Autos | `soc1`, `home1`, `soc2`, `home2`, `autos` Ladeleistung |
 | Anwesenheit | `presence`, `persons` |
 
-- **Loxone** (empfohlen): Ein Virtueller Ausgang schickt den Wert bei jeder Änderung an die angezeigte Adresse.
-- **MQTT** und **HTTP:** Das Plugin liest alle 5 Minuten, wahlweise ein Feld aus einer JSON-Antwort. Bei MQTT muss der Wert „retained" sein. Für die Viertelstunden-Spitzen ist das ungenauer als Loxone.
+- **Loxone-Baustein auswählen** (am einfachsten): Das Plugin liest die Struktur deines Miniservers und bietet alle Bausteine samt Ausgängen zur Auswahl an, passende werden vorgeschlagen. Gelesen wird jede Minute mit dem Zugang, der in LoxBerry eingetragen ist; in Loxone Config ist nichts zu ändern. Sichtbar sind Bausteine, die dieser Benutzer in der Loxone-App sehen darf. Wärmepumpen, Autos und Personen lassen sich aus mehreren Bausteinen addieren.
+- **Loxone per Virtuellem Ausgang:** Ein Virtueller Ausgang schickt den Wert bei jeder Änderung an die angezeigte Adresse. Am genauesten für die Viertelstunden-Spitzen.
+- **MQTT** und **HTTP:** Das Plugin liest alle 5 Minuten, wahlweise ein Feld aus einer JSON-Antwort. Bei MQTT muss der Wert „retained" sein. Für die Viertelstunden-Spitzen ist das zu ungenau.
 - **Plugin Stellantis:** Ladestand und Standort von Opel, Peugeot, Citroën, Fiat.
 - Leistungen in **kW**; für Watt den Faktor `0,001` eintragen.
 
@@ -104,9 +105,9 @@ Aus Gesamtpreis/Börse, PV-Überschuss (aktuelle Einspeisung) und den Auto-SOC l
 
 Einstellbar sind die Günstig-Schwelle (ct/kWh Gesamtpreis), die PV-Überschuss-Schwelle (W Einspeisung) und das SOC-Ziel (%). Empfohlen wird nur, solange ein Auto unter dem SOC-Ziel liegt (oder kein SOC bekannt ist). PV-Überschuss hat Vorrang vor günstigem Netzstrom.
 
-## Plugin-Update
+## Updates
 
-Die Übersicht prüft täglich, ob es eine neue Version gibt, und installiert sie auf Knopfdruck. Geladen wird nur das Release-Archiv dieses Repositorys; installiert wird über die LoxBerry-Pluginverwaltung.
+Neue Versionen meldet und installiert die **LoxBerry-Pluginverwaltung**; dort lässt sich auch das automatische Update einstellen. Einstellungen und Historie bleiben erhalten.
 
 ## Voraussetzungen
 

@@ -1,5 +1,6 @@
 """Quellen der Messwerte: woher Netz, PV, Speicher, Warmwasser, Wärmepumpen, Autos und Anwesenheit kommen.
 
+baustein    Baustein aus der Struktur des Miniservers, jede Minute gelesen (siehe loxone.py)
 loxone      ein Virtueller Ausgang schickt den Wert an api.php?ingest=<key> (sofort bei Änderung, am genauesten)
 mqtt        Topic am MQTT-Broker des LoxBerry, alle 5 Minuten gelesen (der Wert sollte "retained" sein)
 http        Adresse im Heimnetz, die eine Zahl oder JSON liefert (z. B. Shelly), alle 5 Minuten gelesen
@@ -13,7 +14,9 @@ import re
 import time
 import urllib.request
 
-TYPES = ("loxone", "mqtt", "http", "stellantis", "aus")
+import loxone
+
+TYPES = ("baustein", "loxone", "mqtt", "http", "stellantis", "aus")
 # key, device, label, unit, smallest and largest plausible value
 KEYS = [
     ("grid", "Netz", "Netzleistung (+ Bezug, − Lieferung)", "kW", -500, 500),
@@ -38,6 +41,8 @@ STANDARD = {"soc2": "stellantis", "home2": "stellantis", "wp2": "aus"}
 DEFAULTS = {"quellen": {}, "wp1_name": "Wärmepumpe", "wp2_name": "Wärmepumpe 2"}
 HTTP_TIMEOUT = 4
 MQTT_WAIT = 3.0
+MAX_TEILE = 12
+EINZELN = ("grid", "limit", "load", "soc", "ww", "soc1", "soc2", "home1", "home2", "presence")     # adding up makes no sense
 
 
 def typ(cfg, key):
@@ -63,6 +68,16 @@ def clean(raw):
         t, adr, feld = str(e.get("typ") or ""), str(e.get("adresse") or "").strip(), str(e.get("feld") or "").strip()
         if t not in TYPES or (t == "stellantis" and key not in STANDARD):
             raise ValueError("%s, %s: unbekannte Quelle" % (dev, label))
+        teile = []
+        for p in (e.get("teile") or []) if t == "baustein" and isinstance(e.get("teile"), list) else []:
+            if isinstance(p, dict) and p.get("uuid"):
+                if not loxone.UUID.match(str(p["uuid"])) or not re.match(r"^\d{1,3}$", str(p.get("ms"))):
+                    raise ValueError("%s, %s: Baustein ungültig" % (dev, label))
+                teile.append({"ms": str(p["ms"]), "uuid": str(p["uuid"]), "aus": str(p.get("aus") or "")[:40], "name": str(p.get("name") or "")[:120]})
+        if t == "baustein" and not teile:
+            raise ValueError("%s, %s: bitte einen Loxone-Baustein auswählen" % (dev, label))
+        if len(teile) > (1 if key in EINZELN else MAX_TEILE):
+            raise ValueError("%s, %s: zu viele Bausteine" % (dev, label))
         try:
             faktor = float(str(e.get("faktor") if e.get("faktor") not in (None, "") else 1).replace(",", "."))
         except ValueError:
@@ -71,9 +86,12 @@ def clean(raw):
             raise ValueError("%s, %s: Adresse mit http:// beginnen, ohne Benutzer und Passwort" % (dev, label))
         if t == "mqtt" and (not adr or re.search(r"[#+\s]", adr)):
             raise ValueError("%s, %s: ein genaues MQTT-Topic angeben (ohne # und +)" % (dev, label))
-        if t in ("http", "mqtt"):
+        if t in ("http", "mqtt", "baustein"):
             if not faktor or abs(faktor) > 1e6:
                 raise ValueError("%s, %s: Faktor ungültig" % (dev, label))
+            if teile:
+                out[key] = {"typ": t, "teile": teile, "faktor": faktor}
+                continue
             out[key] = {"typ": t, "adresse": adr[:300], "feld": feld[:100], "faktor": faktor}
         elif t != STANDARD.get(key, "loxone"):
             out[key] = {"typ": t}
@@ -140,6 +158,29 @@ def mqtt_get(topics, d):
     return got
 
 
+def check(key, x):
+    """plausible value or ValueError"""
+    lo, hi = next(k[4:6] for k in KEYS if k[0] == key)
+    if key in ("home1", "home2", "presence"):
+        x = float(x > 0)
+    if not lo <= x <= hi:
+        raise ValueError("Wert %g ist nicht plausibel – Faktor prüfen (Watt: 0,001)" % x)
+    return x
+
+
+def read_blocks(cfg, servers, getter=loxone.outputs):
+    """-> ({key: value}, {key: error text}, login refused?) for all sources of the type "baustein" """
+    jobs = {k: e for k, e in (cfg.get("quellen") or {}).items() if k in NAMES and e.get("typ") == "baustein"}
+    raw, errors, denied = loxone.read(servers, jobs, getter)
+    values = {}
+    for k, x in raw.items():
+        try:
+            values[k] = check(k, x)
+        except ValueError as e:
+            errors[k] = str(e)
+    return values, errors, denied
+
+
 def read(cfg, details, http=http_get, mqtt=mqtt_get):
     """-> ({key: value}, {key: error text}) for all mqtt/http sources"""
     jobs = {k: e for k, e in (cfg.get("quellen") or {}).items() if k in NAMES and e.get("typ") in ("http", "mqtt")}
@@ -161,16 +202,13 @@ def read(cfg, details, http=http_get, mqtt=mqtt_get):
         except Exception as e:  # noqa: BLE001
             for t in topics:
                 texts[("mqtt", t)] = ConnectionError("MQTT-Broker nicht erreichbar (%s)" % type(e).__name__)
-    span = {k[0]: k[4:6] for k in KEYS}
     for k, e in jobs.items():
         raw = texts[(e["typ"], e["adresse"])]
         try:
             if isinstance(raw, Exception):
                 raise raw
             x = extract(raw, e.get("feld") or "") * float(e.get("faktor") or 1)
-            if not span[k][0] <= x <= span[k][1]:
-                raise ValueError("Wert %g ist nicht plausibel – Faktor prüfen (Watt: 0,001)" % x)
-            values[k] = x
+            values[k] = check(k, x)
         except (ValueError, ConnectionError) as err:
             errors[k] = str(err)
     return values, errors

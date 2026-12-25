@@ -1,0 +1,11 @@
+#!/bin/bash
+# Every minute: read the Loxone blocks chosen in the settings (does nothing when there are none)
+if [ -z "$LBHOMEDIR" ]; then
+    [ -r /etc/environment ] && . /etc/environment
+fi
+if [ -z "$LBHOMEDIR" ]; then
+    LBHOMEDIR="$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)"
+fi
+export LBHOMEDIR
+PYTHONUTF8=1 python3 "$LBHOMEDIR/bin/plugins/strommanager/solarweb.py" sample >/dev/null 2>&1
+exit 0

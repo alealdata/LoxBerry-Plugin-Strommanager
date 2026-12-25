@@ -3,7 +3,7 @@
 (function () {
   var root = document.getElementById("sw-root");
   var toastEl = document.getElementById("sw-toast");
-  var STATE = null, dirty = null;
+  var STATE = null, dirty = null, STRUCT = null;
 
   function toast(msg, bad) {
     toastEl.textContent = msg;
@@ -36,7 +36,7 @@
   // -------------------------------------------------------------- Übersicht
   function overview() {
     var wrap = document.createDocumentFragment();
-    var now = STATE.now, cfg = STATE.config, cs = STATE.consumption || {}, U = STATE.update || {};
+    var now = STATE.now, cfg = STATE.config, cs = STATE.consumption || {};
     var box, cls, msg;
     if (!cs.gesehen) {
       cls = "warn"; msg = "<b>Noch keine Messwerte.</b> Im Reiter <b>Einstellungen</b> unter „Geräte und Quellen“ festlegen, woher Netz, PV und Speicher kommen.";
@@ -50,7 +50,6 @@
     wrap.appendChild(box);
 
     if (STATE.mqtt_error) wrap.appendChild(el('<div class="sw-state warn">MQTT: ' + esc(STATE.mqtt_error) + "</div>"));
-    if (U.neu) wrap.appendChild(updateBox(U));
     Object.keys(cs.quellenfehler || {}).forEach(function (k) {
       var q = (STATE.quellen || []).filter(function (x) { return x.key === k; })[0] || { geraet: "Quelle", label: k };
       wrap.appendChild(el('<div class="sw-state warn">' + esc(q.geraet + ", " + q.label + ": " + cs.quellenfehler[k]) + "</div>"));
@@ -169,35 +168,7 @@
         .catch(function (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = "Jetzt aktualisieren"; });
     });
     wrap.appendChild(all);
-    if (!U.neu) wrap.appendChild(updateBox(U));
     return wrap;
-  }
-
-  // Online-Update: der LoxBerry-Installer ersetzt das Plugin, danach meldet sich die neue Version
-  function updateBox(U) {
-    var b = el('<div class="sw-card"><h3>Plugin-Update</h3><p>' + (U.neu ? "<b>Version " + esc(U.neu) + " ist verfügbar.</b> Installiert ist " + esc(U.installiert || "?") + "." : "Version " + esc(U.installiert || "?") + " ist installiert" + (U.geprueft && !U.fehler ? " und aktuell." : "."))
-      + (U.info && U.neu ? ' <a href="' + esc(U.info) + '" target="_blank" rel="noopener">Was ist neu?</a>' : "") + '</p><p class="sw-muted">Zuletzt geprüft: ' + ago(U.geprueft, STATE.now) + (U.fehler ? ' <span class="sw-err">(' + esc(U.fehler) + ")</span>" : "")
-      + ". Einstellungen und Historie bleiben beim Update erhalten.</p><div class=\"sw-btns\">" + (U.neu ? '<button type="button" class="sw-btn sw-big" data-u="install">Jetzt aktualisieren</button>' : "") + '<button type="button" class="sw-btn" data-u="check">Nach Update suchen</button></div></div>');
-    b.querySelector('[data-u="check"]').addEventListener("click", function (e) {
-      e.target.disabled = true;
-      api("update_check").then(load).then(function () { toast(STATE.update.neu ? "Version " + STATE.update.neu + " ist verfügbar" : "Das Plugin ist aktuell"); }).catch(function (x) { toast(x.message, true); e.target.disabled = false; });
-    });
-    var go = b.querySelector('[data-u="install"]');
-    if (go) go.addEventListener("click", function () {
-      b.querySelectorAll("button").forEach(function (x) { x.disabled = true; });
-      go.textContent = "Lade herunter …";
-      api("update_install").then(function (r) {
-        go.textContent = "Installiere Version " + r.version + " …";
-        var end = Date.now() + 240000;
-        (function poll() {
-          setTimeout(function () {
-            api("state").then(function (d) { if (d.update.installiert === r.version) { window.location.reload(); } else { throw new Error(); } })
-              .catch(function () { if (Date.now() < end) poll(); else { toast("Das Update dauert ungewöhnlich lange. Bitte das Plugin-Protokoll in der LoxBerry-Pluginverwaltung ansehen.", true); go.textContent = "Nicht bestätigt"; } });
-          }, 5000);
-        })();
-      }).catch(function (x) { toast(x.message, true); b.querySelectorAll("button").forEach(function (y) { y.disabled = false; }); go.textContent = "Jetzt aktualisieren"; });
-    });
-    return b;
   }
 
   function updateTarife(ev) {
@@ -220,7 +191,7 @@
     var HINT = { grid: "Energieflussmonitor „Gpwr“", load: "Energieflussmonitor „Cpwr“", pv: "Energieflussmonitor „Ppwr“", limit: "derselbe Wert, der am Lastmanager „MaxP“ anliegt; geht nur, wenn unten keine eigene Grenze eingetragen ist",
       ww: "Fühler im Warmwasserspeicher", wwpower: "Zähler der Warmwasser-Wärmepumpe bzw. E-Patrone", wp1: "Zähler der Wärmepumpe", autos: "Wallbox Manager „Cp“; trennt Autoladen genau vom Hausverbrauch", presence: "Baustein „Präsenz Zentral“" };
     function srcRow(q) {
-      var e = (c.quellen || {})[q.key] || {}, L = live[q.key], opts = [["loxone", "Loxone"], ["mqtt", "MQTT-Topic"], ["http", "HTTP-Adresse (z. B. Shelly)"]];
+      var e = (c.quellen || {})[q.key] || {}, L = live[q.key], opts = [["baustein", "Loxone: Baustein auswählen"], ["loxone", "Loxone: Virtueller Ausgang"], ["mqtt", "MQTT-Topic"], ["http", "HTTP-Adresse (z. B. Shelly)"]];
       if (q.plugin) opts.unshift(["stellantis", "Plugin Stellantis"]);
       opts.push(["aus", "nicht verwenden"]);
       var u = API_BASE + "?key=" + encodeURIComponent(c.key || "") + "&ingest=" + q.key + "&value=" + (q.unit === "kW" ? "<v.2>" : q.unit ? "<v.1>" : "<v>");
@@ -228,8 +199,68 @@
       return '<div class="sw-src" data-src="' + q.key + '"><div class="sw-srchead"><b>' + esc(q.label) + '</b><select class="sw-input" aria-label="Quelle für ' + esc(q.geraet + ", " + q.label) + '" data-q="typ">'
         + opts.map(function (o) { return '<option value="' + o[0] + '"' + (q.typ === o[0] ? " selected" : "") + ">" + esc(o[1]) + "</option>"; }).join("") + '</select><span class="sw-muted">' + state + "</span></div>"
         + '<div data-for="loxone" class="sw-link"><code>' + esc(u) + '</code><button type="button" class="sw-btn" data-copy="' + esc(u) + '">Kopieren</button></div>' + (HINT[q.key] ? '<div data-for="loxone" class="sw-muted">' + HINT[q.key] + "</div>" : "")
+        + '<div data-for="baustein" class="sw-parts"></div>' + (q.summe ? '<button type="button" class="sw-btn" data-for="baustein" data-add>+ Baustein dazuzählen</button>' : "")
         + '<div data-for="mqtt http" class="sw-srcadr">' + field("Topic oder Adresse", '<input class="sw-input" data-q="adresse" value="' + esc(e.adresse || "") + '">') + field("Feld bei JSON", '<input class="sw-input" data-q="feld" value="' + esc(e.feld || "") + '" placeholder="z. B. emeters.0.power">')
-        + field("Faktor", '<input class="sw-input" data-q="faktor" value="' + esc(e.faktor == null ? "" : e.faktor) + '" placeholder="1">') + "</div></div>";
+        + "</div>" + '<div data-for="baustein mqtt http" class="sw-factor">' + field("Faktor", '<input class="sw-input" data-q="faktor" value="' + esc(e.faktor == null ? "" : e.faktor) + '" placeholder="1">') + "</div></div>";
+    }
+    // Bausteine aus der Struktur des Miniservers
+    var PREF = { grid: ["Gpwr", "Pf"], pv: ["Ppwr", "Pf"], load: ["Cpwr", "Pf"], soc: ["Slvl"], wwpower: ["Pf"], wp1: ["Pf"], wp2: ["Pf"], autos: ["Cp", "Pf"], presence: ["P"] };
+    var names = {}, byId = {};
+    function setStructure(d) {
+      STRUCT = d; names = {}; byId = {};
+      var dl = form.querySelector("#sw-blocks"), html = "", several = Object.keys(d.ms || {}).length > 1;
+      d.controls.forEach(function (x) {
+        var n = x.n + " · " + (x.r || "ohne Raum") + " · " + x.t + (several ? " · " + d.ms[x.ms] : "");
+        while (names[n]) n += " ′";
+        names[n] = x; x.label = n; byId[x.ms + "/" + x.u] = x;
+        html += '<option value="' + esc(n) + '"></option>';
+      });
+      dl.innerHTML = html;
+      form.querySelector("#sw-structinfo").textContent = d.controls.length + " Bausteine vom Miniserver, gelesen " + ago(d.ts, Date.now() / 1000) + ".";
+      form.querySelector("#sw-suggest").disabled = !Object.keys(d.vorschlag || {}).length;
+      form.querySelectorAll(".sw-part").forEach(function (p) { var x = byId[p.getAttribute("data-ms") + "/" + p.getAttribute("data-uuid")]; if (x) p.querySelector("[data-p=name]").value = x.label; });
+    }
+    function fetchStructure(refresh) {
+      return api("structure", { refresh: refresh ? 1 : 0 }).then(setStructure).catch(function (e) { form.querySelector("#sw-structinfo").innerHTML = '<span class="sw-err">' + esc(e.message) + "</span>"; throw e; });
+    }
+    function loadOutputs(p, key, want) {
+      var ms = p.getAttribute("data-ms"), uuid = p.getAttribute("data-uuid"), s = p.querySelector("[data-p=aus]"), info = p.querySelector(".sw-muted");
+      if (!uuid) return;
+      info.textContent = "lese Ausgänge …";
+      api("outputs", { ms: ms, uuid: uuid }).then(function (d) {
+        if (p.getAttribute("data-uuid") !== uuid) return;
+        var have = d.ausgaenge.map(function (o) { return o.n; });
+        if (want == null) want = (PREF[key] || []).filter(function (n) { return have.indexOf(n) >= 0; })[0] || "";
+        s.innerHTML = d.ausgaenge.map(function (o) { return '<option value="' + esc(o.n) + '">' + esc(o.n || "Hauptwert") + " = " + fnum(o.v, 2) + "</option>"; }).join("");
+        if (have.indexOf(want) < 0) s.insertAdjacentHTML("beforeend", '<option value="' + esc(want) + '">' + esc(want || "Hauptwert") + " (kein Wert)</option>");
+        s.value = want; info.textContent = "";
+      }).catch(function (e) { info.innerHTML = '<span class="sw-err">' + esc(e.message) + "</span>"; });
+    }
+    function addPart(row, part) {
+      var key = row.getAttribute("data-src"), box = row.querySelector(".sw-parts");
+      var p = el('<div class="sw-part"><input class="sw-input" list="sw-blocks" data-p="name" placeholder="Baustein suchen: Name, Raum oder Typ" aria-label="Loxone-Baustein"><select class="sw-input" data-p="aus" aria-label="Ausgang"><option value="">Ausgang</option></select><button type="button" class="sw-btn" aria-label="Baustein entfernen">×</button><span class="sw-muted"></span></div>');
+      function pick(ms, uuid) { p.setAttribute("data-ms", ms); p.setAttribute("data-uuid", uuid); }
+      pick(part ? part.ms : "", part ? part.uuid : "");
+      if (part) {
+        p.querySelector("[data-p=name]").value = (byId[part.ms + "/" + part.uuid] || {}).label || part.name || part.uuid;
+        p.querySelector("[data-p=aus]").innerHTML = '<option value="' + esc(part.aus || "") + '">' + esc(part.aus || "Hauptwert") + "</option>";
+      }
+      p.querySelector("[data-p=name]").addEventListener("change", function (e) {
+        var x = names[e.target.value];
+        pick(x ? x.ms : "", x ? x.u : "");
+        p.querySelector(".sw-muted").innerHTML = x || !e.target.value ? "" : '<span class="sw-err">Bitte einen Eintrag aus der Liste wählen.</span>';
+        if (x) loadOutputs(p, key, null);
+      });
+      p.querySelector("[data-p=aus]").addEventListener("focus", function () { if (this.options.length < 2) loadOutputs(p, key, this.value); });
+      p.querySelector("button").addEventListener("click", function () { p.remove(); if (!box.children.length) addPart(row); mark(); });
+      box.appendChild(p);
+      return p;
+    }
+    function useBlock(row, part) {
+      row.querySelector('[data-q="typ"]').value = "baustein";
+      row.querySelector(".sw-parts").innerHTML = "";
+      loadOutputs(addPart(row, part), row.getAttribute("data-src"), part.aus);
+      sync(row);
     }
     function sync(row) {
       var t = row.querySelector('[data-q="typ"]').value;
@@ -244,11 +275,31 @@
       "E-Autos": '<div class="sw-form">' + tf("car1_name", "Name Auto 1") + nf("car1_kwh", "Akku Auto 1 (kWh)", 0.1) + tf("car2_name", "Name Auto 2", "Mit Stellantis-Plugin automatisch.") + nf("car2_kwh", "Akku Auto 2 (kWh)", 0.1) + nf("recommend_soc_target", "Ladeziel (%)", 5) + nf("car_kw", "Ladeleistung der Wallbox (kW)", 0.1) + tf("car_ready", "Fertig bis (HH:MM)") + "</div>",
       Anwesenheit: ""
     };
-    var form = el('<div class="sw-card"><h3>Geräte und Quellen</h3><p class="sw-muted">Für jeden Wert wählen, woher er kommt. Loxone schickt ihn über einen <b>Virtuellen Ausgang</b> an die gezeigte Adresse (genau, sofort bei Änderung). MQTT und HTTP liest das Plugin alle 5 Minuten; für die Viertelstunden-Spitzen ist Loxone deshalb besser. Leistungen in kW: bei Geräten, die Watt liefern, den Faktor 0,001 eintragen, ein Minus dreht das Vorzeichen.</p></div>');
+    var form = el('<div class="sw-card"><h3>Geräte und Quellen</h3><p class="sw-muted">Für jeden Wert wählen, woher er kommt. <b>Baustein auswählen</b> liest das Plugin jede Minute direkt vom Miniserver, in Loxone Config ist dafür nichts zu ändern. Ein <b>Virtueller Ausgang</b> schickt den Wert sofort bei Änderung. MQTT und HTTP liest das Plugin alle 5 Minuten. Leistungen in kW: bei Geräten, die Watt liefern, den Faktor 0,001 eintragen, ein Minus dreht das Vorzeichen.</p>'
+      + '<div class="sw-btns"><button type="button" class="sw-btn sw-big" id="sw-suggest" disabled>Vorschläge aus Loxone übernehmen</button><button type="button" class="sw-btn" id="sw-struct">Struktur neu einlesen</button></div><p class="sw-muted" id="sw-structinfo">Lese die Struktur vom Miniserver …</p><datalist id="sw-blocks"></datalist></div>');
     ["Netz", "PV", "Speicher", "Warmwasser", "Wärmepumpen", "E-Autos", "Anwesenheit"].forEach(function (d, i) {
       form.appendChild(el('<details class="sw-dev"' + (i < 2 ? " open" : "") + "><summary>" + esc(d) + "</summary>" + src.filter(function (q) { return q.geraet === d; }).map(srcRow).join("") + EXTRA[d] + "</details>"));
     });
-    form.querySelectorAll(".sw-src").forEach(function (r) { sync(r); r.querySelector("select").addEventListener("change", function () { sync(r); }); });
+    form.querySelectorAll(".sw-src").forEach(function (r) {
+      var parts = ((c.quellen || {})[r.getAttribute("data-src")] || {}).teile || [];
+      if (parts.length) parts.forEach(function (p) { addPart(r, p); }); else addPart(r);
+      sync(r);
+      r.querySelector('[data-q="typ"]').addEventListener("change", function () { sync(r); });
+      var add = r.querySelector("[data-add]");
+      if (add) add.addEventListener("click", function () { addPart(r); mark(); });
+    });
+    form.querySelector("#sw-struct").addEventListener("click", function (e) { e.target.disabled = true; fetchStructure(true).then(function () { toast("Struktur gelesen"); }, function (x) { toast(x.message, true); }).then(function () { e.target.disabled = false; }); });
+    form.querySelector("#sw-suggest").addEventListener("click", function () {
+      var v = STRUCT.vorschlag, keys = Object.keys(v).filter(function (k) {      // eine eigene Auswahl bleibt
+        var r = form.querySelector('[data-src="' + k + '"]');
+        return !(r.querySelector('[data-q="typ"]').value === "baustein" && r.querySelector(".sw-part").getAttribute("data-uuid"));
+      });
+      if (!keys.length) { toast("Alle Vorschläge sind schon übernommen."); return; }
+      keys.forEach(function (k) { useBlock(form.querySelector('[data-src="' + k + '"]'), { ms: v[k].ms, uuid: v[k].u, aus: v[k].aus }); });
+      form.querySelectorAll("details").forEach(function (d) { d.open = true; });
+      mark(); toast(keys.length + " Bausteine vorgeschlagen. Bitte prüfen und speichern.");
+    });
+    if (STRUCT) setStructure(STRUCT); else fetchStructure(false).catch(function () {});
 
     var mq = el('<div class="sw-card"><h3>MQTT</h3><div class="sw-form">'
       + field("", '<label class="sw-check"><input type="checkbox" id="f-mqtt"' + (c.mqtt_enabled ? " checked" : "") + "> Werte an das LoxBerry-MQTT-Gateway senden</label>")
@@ -384,6 +435,10 @@
       cfg.quellen = {};
       form.querySelectorAll(".sw-src").forEach(function (r) {
         var q = {}; r.querySelectorAll("[data-q]").forEach(function (x) { q[x.getAttribute("data-q")] = x.value.trim(); });
+        q.teile = [];
+        r.querySelectorAll(".sw-part").forEach(function (p) {
+          if (p.getAttribute("data-uuid")) q.teile.push({ ms: p.getAttribute("data-ms"), uuid: p.getAttribute("data-uuid"), aus: p.querySelector("[data-p=aus]").value, name: p.querySelector("[data-p=name]").value });
+        });
         cfg.quellen[r.getAttribute("data-src")] = q;
       });
       function rf(sel, d) { var x = parseFloat(String(rc.querySelector(sel).value).replace(",", ".")); return isNaN(x) ? d : x; }

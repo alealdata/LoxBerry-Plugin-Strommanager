@@ -6,8 +6,9 @@
   solarweb.py save            settings as JSON on stdin
   solarweb.py state           settings, values and status
   solarweb.py update-tarife   look for new grid tariffs
-  solarweb.py update-check    look for a new plugin version
-  solarweb.py update-install  install the new plugin version in the background
+  solarweb.py sample          read the blocks chosen in Loxone (every minute)
+  solarweb.py structure       blocks of the Miniserver to choose from (--refresh=1 reads them again)
+  solarweb.py outputs         current outputs of one block (--ms= --uuid=)
   solarweb.py template --kind=http|mqtt [--base=URL]   Loxone template
 Every command prints one JSON line. (File name and MQTT topic are historic: the plugin started as a reader for Solar.web.)
 """
@@ -29,6 +30,7 @@ import charts  # noqa: E402
 import consumption  # noqa: E402
 import heizung  # noqa: E402
 import lastmanager  # noqa: E402
+import loxone  # noqa: E402
 import meter  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
@@ -37,7 +39,6 @@ import quellen  # noqa: E402
 import recommend  # noqa: E402
 import steuerung  # noqa: E402
 import temperature  # noqa: E402
-import updater  # noqa: E402
 import vehicles  # noqa: E402
 import warmwasser  # noqa: E402
 import weather  # noqa: E402
@@ -62,6 +63,9 @@ VALUES = os.path.join(LOGDIR, "values.json")
 CONS_LIVE = os.path.join(LOGDIR, "consumption_in.json")     # latest presence/load from Loxone (api.php writes it)
 SAMPLES = os.path.join(LOGDIR, "samples.txt")               # every grid/pv/load value from Loxone (api.php appends)
 SOURCES = os.path.join(LOGDIR, "quellen.json")               # last values and errors of the MQTT and HTTP sources
+BLOCKS = os.path.join(LOGDIR, "bausteine.json")              # last values and errors of the blocks read from the Miniserver
+BLOCK_SAMPLES = os.path.join(LOGDIR, "bausteine.txt")        # their grid/pv/load values, one line each
+STRUCTURE = os.path.join(DATADIR, "struktur.json")           # blocks of the Miniserver to choose from
 METER = os.path.join(LOGDIR, "meter.json")                  # today in progress (RAM), copied to the disk now and then
 METER_KEEP = os.path.join(DATADIR, "meter.json")
 TOTALS = os.path.join(DATADIR, "totals.json")               # sums per day, kept for years
@@ -104,8 +108,6 @@ TOTAL_DAYS = 1100
 FRESH_S = 20 * 60                    # Loxone repeats its values; older = connection lost
 METER_KEEP_EVERY = 1800
 TEMP_EVERY = 6 * 3600
-UPDATE_EVERY = 86400
-INSTALL_BLOCK_S = 300
 FAST = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "autos")     # change all the time: not worth a write to the disk
 TARIFE_EVERY = 7 * 86400
 PRICE_FLOATS = ("bezug_aufschlag_ct", "bezug_mwst_pct", "lieferung_faktor", "lieferung_aufschlag_ct")
@@ -428,17 +430,21 @@ def migrate(now):
     LOG.info("Umgestellt: Zählerwerte kommen jetzt aus Loxone, der Solar.web-Zugang wurde gelöscht")
 
 
-def take_samples(cfg):
-    """Move the file away first, so that api.php can go on writing"""
-    work = SAMPLES + ".work"
+def take_file(path):
+    """Move the file away first, so that api.php and the minute job can go on writing. -> text"""
+    work = path + ".work"
     try:
         if not os.path.exists(work):                    # a left-over of an interrupted run comes first
-            os.replace(SAMPLES, work)
+            os.replace(path, work)
         with open(work, encoding="utf-8", errors="replace") as f:
-            text = f.read()
+            return f.read()
     except OSError:
-        return []
-    return [s for s in meter.parse(text) if quellen.from_loxone(cfg, s[1])]
+        return ""
+
+
+def take_samples(cfg):
+    return ([x for x in meter.parse(take_file(SAMPLES)) if quellen.from_loxone(cfg, x[1])]
+            + [x for x in meter.parse(take_file(BLOCK_SAMPLES)) if quellen.typ(cfg, x[1]) == "baustein"])
 
 
 def read_meter(cfg, last, now, extra=()):
@@ -465,8 +471,9 @@ def read_meter(cfg, last, now, extra=()):
     write_json(METER, store)
     if over or now - (b.get("ts") or 0) >= METER_KEEP_EVERY:
         write_json(METER_KEEP, store, 0o600)
-    if os.path.exists(SAMPLES + ".work"):
-        os.remove(SAMPLES + ".work")
+    for path in (SAMPLES + ".work", BLOCK_SAMPLES + ".work"):
+        if os.path.exists(path):
+            os.remove(path)
     if today in store["days"]:
         history[today] = meter.rounded(store["days"][today])
         tot = dict(tot, **{today: meter.totals(history[today], today, cost)})
@@ -504,27 +511,6 @@ def read_temperatures(cfg, last, hourly, minmax, now, force=False):
     return temperature.days(store, minmax, now)
 
 
-def check_update(last, now):
-    last["update_checked"] = now
-    try:
-        rel = updater.check()
-        last["update"], last["update_error"] = {"version": rel["version"], "info": rel["info"]}, ""
-        return {"ok": True}
-    except updater.UpdateError as e:
-        last["update_error"] = str(e)
-        LOG.warning("%s", e)
-        return {"ok": False, "error": str(e)}
-
-
-def install_update(last, now):
-    if 0 <= now - (last.get("update_started") or 0) < INSTALL_BLOCK_S:
-        raise updater.UpdateError("Das Update läuft bereits")
-    v = updater.install(LBHOME, FOLDER)
-    last["update_started"] = now
-    LOG.info("Update auf %s gestartet", v)
-    return {"ok": True, "version": v}
-
-
 def battery_size(cfg, days):
     """Configured size, otherwise estimated from the discharges in the history (None while unknown)."""
     if cfg.get("battery_kwh"):
@@ -532,6 +518,51 @@ def battery_size(cfg, days):
     parts = [e["batt"] for e in days.values() if len(e.get("batt") or []) == 2]
     kwh, proz = sum(p[0] for p in parts), sum(p[1] for p in parts)
     return round(kwh / proz * 100, 1) if proz >= 50 and kwh > 0 else None
+
+
+def servers():
+    return loxone.miniservers(read_json(GENERAL_JSON, {}))
+
+
+def sample(cfg, now, force=False):
+    """Read the chosen blocks, at most once a minute. After a refused login wait, otherwise the Miniserver locks out the LoxBerry."""
+    if not any(e.get("typ") == "baustein" for e in (cfg.get("quellen") or {}).values()):
+        return
+    old = read_json(BLOCKS, {}) or {}
+    if not force and (0 <= now - (old.get("ts") or 0) < 45 or (old.get("pause") or 0) > now):
+        return
+    vals, errs, denied = quellen.read_blocks(cfg, servers())
+    store = dict(old.get("values") or {}, **{k: {"v": round(x, 4), "ts": now} for k, x in vals.items()})
+    refused = (old.get("refused") or 0) + 1 if denied else 0
+    write_json(BLOCKS, {"ts": now, "values": store, "errors": errs, "refused": refused, "pause": now + loxone.PAUSE_S[min(refused, 2) - 1] if denied else 0})
+    if errs != (old.get("errors") or {}):
+        for k, e in errs.items():
+            LOG.warning("Loxone-Baustein %s: %s", k, e)
+    lines = "".join("%d %s %s\n" % (now, k, round(x, 4)) for k, x in vals.items() if k in meter.METRICS)
+    if lines and not (os.path.exists(BLOCK_SAMPLES) and os.path.getsize(BLOCK_SAMPLES) > 2 * 1024 * 1024):
+        with open(BLOCK_SAMPLES, "a", encoding="utf-8") as f:
+            f.write(lines)
+
+
+def structure(refresh=False):
+    """Blocks to choose from, with proposals. Kept on disk; read again on request."""
+    book = read_json(STRUCTURE, {}) or {}
+    if refresh or not book.get("controls"):
+        found, ms = [], servers()
+        if not ms:
+            raise loxone.LoxoneError("In LoxBerry ist kein Miniserver eingetragen")
+        for nr, m in ms.items():
+            found += loxone.parse_structure(loxone.get(m, "/data/LoxAPP3.json", 25), nr)
+        book = {"ts": int(time.time()), "controls": found, "ms": {nr: m["name"] for nr, m in ms.items()}}
+        write_json(STRUCTURE, book, 0o600)
+    return {"ok": True, "ts": book["ts"], "ms": book["ms"], "controls": book["controls"], "vorschlag": loxone.suggest(book["controls"], load_config())}
+
+
+def block_outputs(nr, uuid):
+    ms = servers().get(nr)
+    if not ms:
+        raise loxone.LoxoneError("Miniserver nicht gefunden")
+    return {"ok": True, "ausgaenge": [{"n": n, "v": x} for n, x in loxone.outputs(ms, uuid)]}
 
 
 def read_sources(cfg, now):
@@ -551,6 +582,8 @@ def live_values(cfg, now):
     new = dict(keep)
     sent = {k: e for k, e in consumption.read_json(CONS_LIVE).items() if quellen.from_loxone(cfg, k)}
     sent.update((read_json(SOURCES, {}) or {}).get("values") or {})
+    sent = {k: e for k, e in sent.items() if quellen.typ(cfg, k) != "baustein"}
+    sent.update({k: e for k, e in ((read_json(BLOCKS, {}) or {}).get("values") or {}).items() if quellen.typ(cfg, k) == "baustein"})
     for k, e in sent.items():
         if isinstance(e, dict) and (e.get("ts") or 0) >= ((new.get(k) or {}).get("ts") or 0):
             new[k] = e
@@ -592,7 +625,7 @@ def evaluate(cfg, last, values, now, force=False):
     grid_now = held("grid")
     pv_now = held("pv")
     # Loxone sends on change only: an empty or full battery keeps its level for days. Valid while other values arrive.
-    slow = lambda k: held(k, 3 * 86400 if grid_now is not None and quellen.typ(cfg, k) == "loxone" else 3600)  # noqa: E731
+    slow = lambda k: held(k, 3 * 86400 if grid_now is not None and quellen.typ(cfg, k) in ("loxone", "stellantis") else 3600)  # noqa: E731
     if pv_now is None and vehicles.held(live, "pv", now, meter.HOLD_NULL_S) == 0:
         pv_now = 0.0                                     # Loxone does not repeat a zero
     values.update(meter.live(grid_now, pv_now, held("load"), slow("soc")))
@@ -682,7 +715,7 @@ def evaluate(cfg, last, values, now, force=False):
         values.update(steuerung.compute(cfg, values, limit, plan, hours, pv_plan, now))
     if status is not None:
         status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast), station=cfg.get("grid_area") in temperature.STATIONS)
-    return pics, ltips + tips, dict(status or {}, gesehen=seen, eingaenge=live, quellenfehler=(read_json(SOURCES, {}) or {}).get("errors") or {}, grenze_loxone=held("limit", 90 * 86400))
+    return pics, ltips + tips, dict(status or {}, gesehen=seen, eingaenge=live, quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
 
 
 def mqtt_details():
@@ -756,8 +789,7 @@ def update(force=False, send=mqtt_send, now=None):
             fetch_prices(last, now)
         if cfg.get("grid_enabled") and not 0 <= now - (last.get("tarife_checked") or 0) < TARIFE_EVERY:
             check_tarife(last, now)
-        if not 0 <= now - (last.get("update_checked") or 0) < UPDATE_EVERY:
-            check_update(last, now)
+        sample(cfg, now, force)
         values = {}
         if cfg.get("price_enabled"):
             grid = prices.resolve_grid(load_tarife(), cfg, datetime.datetime.fromtimestamp(now))
@@ -788,18 +820,14 @@ def tarife_info():
 
 def state():
     cfg, last, st = load_config(), read_json(LAST, {}) or {}, read_json(VALUES, {}) or {}
-    version = updater.installed(LBHOME, FOLDER)[0]
-    new = last.get("update") or {}
     return {"ok": True, "config": cfg, "values": st.get("values") or {}, "mqtt_error": st.get("mqtt_error") or "",
             "meta": [{"key": k, "label": la, "unit": u, "num": n} for k, la, u, n in value_defs(cfg)],
             "prices_error": (last.get("prices_error") or "") if cfg.get("price_enabled") else "", "temp_error": last.get("temp_error") or "",
             "charts": st.get("charts") or {}, "advice": st.get("advice") or [],
             "tarife": dict(tarife_info(), geprueft=last.get("tarife_checked"), fehler=last.get("tarife_error") or ""), "grid": prices.resolve_grid(load_tarife(), cfg),
             "consumption": st.get("consumption"),
-            "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis"}
+            "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis", "summe": k not in quellen.EINZELN}
                         for k, d, la, u, _, _ in quellen.KEYS],
-            "update": {"installiert": version, "neu": new.get("version") if (updater.ver(new.get("version")) or ()) > (updater.ver(version) or ()) else "",
-                       "info": new.get("info") or "", "geprueft": last.get("update_checked"), "fehler": last.get("update_error") or ""},
             "ts": st.get("ts") or 0, "now": int(time.time())}
 
 
@@ -855,16 +883,18 @@ def main():
                 last = read_json(LAST, {}) or {}
                 r = check_tarife(last, int(time.time()))
                 write_json(LAST, last, 0o600)
-        elif action in ("update-check", "update-install"):
-            with Lock():
-                last, now = read_json(LAST, {}) or {}, int(time.time())
-                r = check_update(last, now) if action == "update-check" else install_update(last, now)
-                write_json(LAST, last, 0o600)
+        elif action == "sample":
+            sample(load_config(), int(time.time()))
+            r = {"ok": True}
+        elif action == "structure":
+            r = structure(args.get("refresh") == "1")
+        elif action == "outputs":
+            r = block_outputs(args.get("ms", ""), args.get("uuid", ""))
         else:
             r = {"ok": False, "error": "Unbekannter Befehl"}
     except ValueError as e:
         r = {"ok": False, "error": str(e)}
-    except (prices.PriceError, updater.UpdateError) as e:
+    except (prices.PriceError, loxone.LoxoneError) as e:
         r = {"ok": False, "error": str(e)}
     except Exception as e:  # noqa: BLE001
         LOG.exception("Unerwarteter Fehler")

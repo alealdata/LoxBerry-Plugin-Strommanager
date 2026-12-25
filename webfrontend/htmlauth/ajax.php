@@ -34,11 +34,14 @@ case 'refresh':
 case 'update_tarife':
     out(sw_run('update-tarife', array(), null, 60));
 
-case 'update_check':
-    out(sw_run('update-check', array(), null, 60));
+case 'structure':
+    out(sw_run('structure', empty($in['refresh']) ? array() : array('refresh' => 1), null, 60));
 
-case 'update_install':
-    out(sw_run('update-install', array(), null, 150));
+case 'outputs':
+    $ms = isset($in['ms']) ? (string)$in['ms'] : '';
+    $uuid = isset($in['uuid']) ? (string)$in['uuid'] : '';
+    if (!preg_match('/^\d{1,3}$/', $ms) || !preg_match('/^[0-9a-f-]{30,40}$/', $uuid)) fail('Baustein ungültig');
+    out(sw_run('outputs', array('ms' => $ms, 'uuid' => $uuid), null, 20));
 
 case 'log':
     $txt = (string)@file_get_contents(SW_LOG, false, null, max(0, (int)@filesize(SW_LOG) - 40000));

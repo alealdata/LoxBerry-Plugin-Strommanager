@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Tests for the Strommanager plugin. Run:  python tests/test_solarweb.py   (no network)"""
-import io
 import json
 import os
 import re
 import sys
 import tempfile
 import time
-import zipfile
 from datetime import date, datetime as D, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,6 +21,7 @@ import advisor  # noqa: E402
 import charts  # noqa: E402
 import heizung  # noqa: E402
 import lastmanager  # noqa: E402
+import loxone  # noqa: E402
 import meter  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
@@ -30,7 +29,6 @@ import pv  # noqa: E402
 import quellen  # noqa: E402
 import steuerung  # noqa: E402
 import temperature  # noqa: E402
-import updater  # noqa: E402
 import vehicles  # noqa: E402
 import warmwasser  # noqa: E402
 import weather  # noqa: E402
@@ -400,6 +398,8 @@ def test_cron_folder():
     cron = open(os.path.join(ROOT, "cron", "cron.05min"), encoding="utf-8").read()
     folder = re.search(r"(?m)^FOLDER=(\S+)", open(os.path.join(ROOT, "plugin.cfg"), encoding="utf-8").read()).group(1)
     check(re.findall(r"/bin/plugins/([^/]+)/", cron) == [folder], "cron job calls the plugin's own folder")
+    minute = open(os.path.join(ROOT, "cron", "cron.01min"), encoding="utf-8").read()
+    check(re.findall(r"/bin/plugins/([^/]+)/", minute) == [folder] and "solarweb.py\" sample" in minute, "minute job too")
 
 
 def test_pv():
@@ -655,50 +655,109 @@ def test_quellen():
     check(stored == set(meter.METRICS), "api.php keeps exactly the power values")
 
 
-def test_updater():
-    good = "[AUTOUPDATE]\nVERSION=0.9.1\nARCHIVEURL=" + updater.ARCHIVE_PREFIX + "v0.9.1/x.zip\nINFOURL=https://evil.example/x\n"
-    r = updater.parse_release(good)
-    check(r["version"] == "0.9.1" and r["info"] == "", "release.cfg read, foreign link dropped")
-    for bad in (good.replace("https://github.com/alealdata", "https://github.com/other"), good.replace("0.9.1\n", "neu\n", 1), "x"):
-        try:
-            updater.parse_release(bad)
-            check(False, "release.cfg should be rejected")
-        except updater.UpdateError:
-            check(True, "release.cfg rejected")
-    check(updater.ver("v0.10.0") > updater.ver("0.9.9") and updater.ver("x") is None, "versions compared as numbers")
+def _uid(i):
+    return "%08x-0001-0002-ffffff5c1ece11f5" % i
 
-    def pack(name, version):
-        b = io.BytesIO()
-        with zipfile.ZipFile(b, "w") as z:
-            z.writestr("plugin.cfg", "[PLUGIN]\nNAME=%s\nVERSION=%s\n" % (name, version))
-        return b.getvalue()
-    updater.check_zip(pack("strommanager", "0.9.1"), "0.9.1")
-    for raw in (pack("anderes", "0.9.1"), pack("strommanager", "0.9.0"), b"PK kaputt"):
+
+def test_loxone():
+    ms = loxone.miniservers({"Miniserver": {"1": {"Name": "Haus", "Ipaddress": "10.0.0.3", "Port": "80", "Admin_raw": "u", "Pass_raw": "p"}, "2": {"Name": ""},
+                                            "3": {"Ipaddress": "x", "Porthttps": "443", "Preferhttps": "1", "Admin": "a%40b", "Pass": "q"}}})
+    check(set(ms) == {"1", "3"} and ms["1"]["base"] == "http://10.0.0.3:80" and ms["3"]["base"] == "https://x:443" and ms["3"]["auth"] == "Basic YUBiOnE=", "Miniserver settings of LoxBerry")
+    raw = '<?xml version="1.0"?><LL control="dev/sps/io/x/all" value="0.981" Code="200"><output name="Gpwr" nr="1"  value="0.981"/><output name="Q↓" nr="2"  value="0"/><output name="API" nr="3"  value=""/><SpecialState uuid="u" value="5"/></LL>'
+    check(loxone.parse_all(raw) == [("", 0.981), ("Gpwr", 0.981), ("Q↓", 0.0)], "outputs with names")
+    check(loxone.parse_all('<LL control="c" value="49.1°" Code="200"></LL>') == [("", 49.1)] and loxone.parse_all('<LL value="Fehler" Code="200"></LL>') == [], "unit cut off, text skipped")
+    for bad in ('<LL control="c" value="0" Code="404"/>', "<html>"):
         try:
-            updater.check_zip(raw, "0.9.1")
-            check(False, "zip should be rejected")
-        except updater.UpdateError:
-            check(True, "zip rejected")
-    os.makedirs(os.path.join(LBHOME, "data", "system"), exist_ok=True)
-    json.dump({"plugins": {"a" * 32: {"folder": "bin", "version": "0.9.0"}}}, open(os.path.join(LBHOME, "data", "system", "plugindatabase.json"), "w"))
-    check(updater.installed(LBHOME, "bin") == ("0.9.0", "a" * 32) and updater.installed(LBHOME, "x") == ("", ""), "installed version")
-    keep, started = updater._get, []
-    updater._get = lambda url, limit, timeout: good.encode() if url.endswith("release.cfg") else pack("strommanager", "0.9.1")
-    real_open = os.open
+            loxone.parse_all(bad)
+            check(False, "bad answer")
+        except loxone.LoxoneError:
+            check(True, "bad answer")
+    rows = [("EFM", "Fluss", {"actualFormat": "%.3fkW"}), ("Meter", "Akku", {"type": "storage"}), ("Meter", "Heizung", {"type": "unidirectional"}), ("Meter", "Warmwasser", {"type": "unidirectional"}),
+            ("InfoOnlyAnalog", "Warmwasserspeicher", {"format": "%.1f°"}), ("ValueSelector", "max. Bezugsleistung", {"format": "%.0fkW"}), ("WallboxManager", "WB", {}), ("CentralPresence", "Präsenz", {}),
+            ("InfoOnlyAnalog", "Ziel-Ladezustand Enyaq", {"format": "%.1f%%"}), ("InfoOnlyAnalog", "Batterie-Ladezustand Enyaq", {"format": "%.0f%%"}), ("TextState", "Anwesenheit Enyaq", None), ("Pushbutton", "Taster", {})]
+    struct = json.dumps({"rooms": {"r": {"name": "Technik"}}, "controls": {_uid(i): {"name": n, "type": t, "room": "r", "details": d} for i, (t, n, d) in enumerate(rows)}})
+    ctl = loxone.parse_structure(struct, 1)
+    check(len(ctl) == 11 and ctl[0]["r"] == "Technik" and not [c for c in ctl if c["n"] == "Taster"], "structure read, blocks without a value left out")
+    s = {k: (int(x["u"][:8], 16), x["aus"]) for k, x in loxone.suggest(ctl, {"car1_name": "Enyaq", "car2_name": "Auto 2"}).items()}
+    check(s == {"grid": (0, "Gpwr"), "pv": (0, "Ppwr"), "load": (0, "Cpwr"), "soc": (1, "Slvl"), "wp1": (2, "Pf"), "wwpower": (3, "Pf"), "ww": (4, ""), "limit": (5, ""), "autos": (6, "Cp"),
+                "presence": (7, "P"), "soc1": (9, ""), "home1": (10, "")}, "proposals: %s" % s)
     try:
-        os.open = lambda p, *a: real_open(os.path.join(LBHOME, os.path.basename(p)) if str(p).startswith("/tmp/") else p, *a)
-        check(updater.install(LBHOME, "bin", lambda args, log, path: started.append(args)) == "0.9.1", "installs the new version")
-        last = {}
-        check(solarweb.check_update(last, 5)["ok"] and last["update"]["version"] == "0.9.1", "check remembers the version")
-        good = good.replace("0.9.1", "0.9.0")
+        loxone.parse_structure("<html>", 1)
+        check(False, "bad structure")
+    except loxone.LoxoneError:
+        check(True, "bad structure")
+    part = lambda i, aus="": {"ms": "1", "uuid": _uid(i), "aus": aus}  # noqa: E731
+    q = quellen.clean({"grid": {"typ": "baustein", "teile": [part(0, "Gpwr")]}, "pv": {"typ": "baustein", "teile": [part(0, "Ppwr")]}, "persons": {"typ": "baustein", "teile": [part(1), part(2), {}]},
+                       "wp1": {"typ": "baustein", "teile": [part(3)], "faktor": "0,001"}, "home1": {"typ": "baustein", "teile": [part(4)]}, "limit": {"typ": "baustein", "teile": [part(5)]}})
+    check(len(q["persons"]["teile"]) == 2 and q["wp1"]["faktor"] == 0.001, "several blocks and a factor")
+    for bad in ({"grid": {"typ": "baustein", "teile": []}}, {"grid": {"typ": "baustein", "teile": [part(1), part(2)]}}, {"pv": {"typ": "baustein", "teile": [{"ms": "1", "uuid": "../x"}]}}):
         try:
-            updater.install(LBHOME, "bin", lambda *a: started.append(a))
-            check(False, "same version should be refused")
-        except updater.UpdateError:
-            check(True, "same version refused")
+            quellen.clean(bad)
+            check(False, "should reject %s" % bad)
+        except ValueError:
+            check(True, "block rejected")
+    asked, answers = [], {0: [("", 1.5), ("Gpwr", 1.5), ("Ppwr", 3.0)], 1: [("", 1.0)], 2: [("", 1.0)], 3: [("", 2100.0)], 4: [("", 2.0)], 5: []}
+
+    def getter(m, uid):
+        asked.append(uid)
+        return answers[int(uid[:8], 16)]
+    v, e, denied = quellen.read_blocks({"quellen": q}, ms, getter)
+    check(v == {"grid": 1.5, "pv": 3.0, "persons": 2.0, "wp1": 2.1, "home1": 1.0} and "Hauptwert" in e["limit"] and not denied, "values: %s %s" % (v, e))
+    check(len(asked) == 6, "each block is asked once")
+
+    def refuse(m, uid):
+        asked.append(uid)
+        raise loxone.Denied("nein")
+    del asked[:]
+    v, e, denied = quellen.read_blocks({"quellen": q}, ms, refuse)
+    check(not v and denied and len(asked) == 1 and len(e) == 6, "refused login: only one attempt")
+
+
+def test_loxone_sampling():
+    _reset()
+    solarweb.write_json(solarweb.GENERAL_JSON, {"Miniserver": {"1": {"Name": "Haus", "Ipaddress": "10.0.0.3", "Port": "80", "Admin_raw": "u", "Pass_raw": "geheim"}}})
+    part = lambda aus: [{"ms": "1", "uuid": _uid(0), "aus": aus, "name": "Fluss"}]  # noqa: E731
+    solarweb.save(json.dumps({"quellen": {k: {"typ": "baustein", "teile": part(a)} for k, a in (("grid", "Gpwr"), ("load", "Cpwr"), ("pv", "Ppwr"))}}))
+    keep, asked, deny = quellen.read_blocks.__defaults__, [], []
+
+    def getter(m, uid):
+        asked.append(uid)
+        if deny:
+            raise loxone.Denied("nein")
+        return [("Gpwr", 2.0), ("Cpwr", 3.0), ("Ppwr", 1.0)]
+    quellen.read_blocks.__defaults__ = (getter,)
+    try:
+        now = int(AT)
+        with open(solarweb.SAMPLES, "w") as f:           # an old virtual output still sends: must not count twice
+            f.write("%d grid 50\n" % (now - 600))
+        with _offline():
+            for i in range(15):
+                solarweb.sample(solarweb.load_config(), now - 900 + i * 60)
+            solarweb.sample(solarweb.load_config(), now - 900 + 14 * 60 + 10)
+            check(len(asked) == 15, "at most one request per minute")
+            solarweb.update(send=lambda m: "", now=now)
+            v = solarweb.state()["values"]
+            check(v["netz_w"] == 2000 and v["verbrauch_w"] == 3000 and v["daten_ok"] == 1 and abs(v["bezug_heute_kwh"] - 0.5) < 0.05, "energy from the blocks: %s" % v["bezug_heute_kwh"])
+            deny.append(1)
+            del asked[:]
+            for i in range(1, 20):
+                solarweb.sample(solarweb.load_config(), now + i * 60)
+            check(len(asked) == 3, "refused login: again after 2 minutes, then every 15 minutes (%d)" % len(asked))
+            solarweb.update(send=lambda m: "", now=now + 19 * 60)
+            st = solarweb.state()
+            check("grid" in st["consumption"]["quellenfehler"] and "geheim" not in json.dumps(st), "error shown, no password in the state")
     finally:
-        updater._get, os.open = keep, real_open
-    check(len(started) == 1 and started[0][3:5] == ["action=autoupdate", "pid=" + "a" * 32], "installer called like LoxBerry does: %s" % started)
+        quellen.read_blocks.__defaults__ = keep
+    real = loxone.get
+    try:
+        loxone.get = lambda m, path, timeout=8: json.dumps({"controls": {_uid(0): {"name": "Fluss", "type": "EFM"}}})
+        r = solarweb.structure()
+        check(r["vorschlag"]["grid"]["aus"] == "Gpwr" and "geheim" not in json.dumps(r) and "geheim" not in open(solarweb.STRUCTURE).read(), "structure for the settings page")
+        loxone.get = None
+        check(solarweb.structure()["controls"] == r["controls"], "kept on disk")
+    finally:
+        loxone.get = real
+        os.remove(solarweb.GENERAL_JSON)
 
 
 def _reset():
@@ -714,7 +773,7 @@ def _reset():
 class _offline:
     """no network: prices, tariffs, temperatures and updates come from here"""
     def __enter__(self):
-        self.keep = prices.fetch, prices.fetch_tarife, temperature.fetch, updater.check
+        self.keep = prices.fetch, prices.fetch_tarife, temperature.fetch
         self.calls, self.temp = [], []
 
         def fake(start=None, end=None):
@@ -725,11 +784,10 @@ class _offline:
             self.temp.append((station, a, b))
             return {(a + timedelta(days=i)).isoformat(): float(i % 8) for i in range((b - a).days + 1)}
         prices.fetch, prices.fetch_tarife, temperature.fetch = fake, lambda url: _tarife(), temps
-        updater.check = lambda timeout=15: {"version": "9.9.9", "archive": "", "info": ""}
         return self
 
     def __exit__(self, *_):
-        prices.fetch, prices.fetch_tarife, temperature.fetch, updater.check = self.keep
+        prices.fetch, prices.fetch_tarife, temperature.fetch = self.keep
 
 
 def test_save_state_template():
@@ -816,7 +874,7 @@ def test_everything_together():
         check(set(st["charts"]) >= {"preis", "preis_tage", "energie", "spitzen"} and len(st["advice"]) >= 3, "charts and advice: %s" % [t["titel"] for t in st["advice"]])
         known = {m["key"] for m in st["meta"]}
         check(not [k for k in v if k not in known], "every value has a label: %s" % [k for k in v if k not in known])
-        check(st["update"]["neu"] == "9.9.9" and "secret" not in json.dumps(st), "update offered")
+        check("secret" not in json.dumps(st), "nothing secret in the state")
         html = open(solarweb.PAGE, encoding="utf-8").read()
         check("Was jetzt tun?" in html and "Lastmanager" in html and "Warmwasserspeicher" in html and "Gesamtstatistik" in html and "None" not in html, "app page")
         check(html.count("<section") == html.count("</section>") and html.count("<div") == html.count("</div>"), "app page well-formed")
