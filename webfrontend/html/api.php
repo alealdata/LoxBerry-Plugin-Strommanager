@@ -21,10 +21,12 @@ if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET
 // Loxone pushes live presence/load here for the consumption forecast:
 //   api.php?key=<key>&ingest=presence&value=1
 //   api.php?key=<key>&ingest=load&value=2.34     (gesamte Hauslast in kW)
-//   api.php?key=<key>&ingest=persons&value=2     (optional)
+//   api.php?key=<key>&ingest=persons&value=2     (Anzahl Personen, optional)
+//   api.php?key=<key>&ingest=soc1&value=71       (Ladestand Auto 1 in %; soc2 = Auto 2)
+//   api.php?key=<key>&ingest=home1&value=1       (Auto 1 zuhause; home2 = Auto 2)
 if (isset($_GET['ingest'])) {
     $metric = (string)$_GET['ingest'];
-    if (!in_array($metric, array('presence', 'load', 'persons', 'soc1', 'soc2'), true)) sw_deny(400, 'Unbekannte Groesse');
+    if (!in_array($metric, array('presence', 'load', 'persons', 'soc1', 'soc2', 'home1', 'home2'), true)) sw_deny(400, 'Unbekannte Groesse');
     $raw = isset($_GET['value']) ? str_replace(',', '.', (string)$_GET['value']) : '';
     if (!is_numeric($raw)) sw_deny(400, 'Zahl erwartet');
     $file = LBPLOGDIR . '/consumption_in.json';

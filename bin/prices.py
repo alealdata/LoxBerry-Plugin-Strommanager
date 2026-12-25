@@ -11,9 +11,9 @@ import urllib.error
 import urllib.request
 
 URL = "https://api.awattar.at/v1/marketdata"
-USER_AGENT = "LoxBerry-Plugin-Strommanager/0.4"
+USER_AGENT = "LoxBerry-Plugin-Strommanager/0.8"
 TIMEOUT = 30
-STALE_AFTER = 6 * 3600          # a current hour must exist; the day-ahead list is published once a day
+HISTORY_DAYS = 31
 MAX_WINDOWS = 8
 
 DEFAULTS = {
@@ -44,6 +44,7 @@ PRICE_VALUES = [
 GRID_VALUES = [
     ("gesamt_ct", "Gesamtpreis Bezug (inkl. USt)", "ct/kWh", True),
     ("netzkosten_ct", "Netzkosten (Nutzung + Verlust)", "ct/kWh", True),
+    ("netztarif_nieder", "Netz-Niedertarif aktiv (1/0)", "", True),
     ("abgaben_ct", "Steuern & Abgaben (ohne USt)", "ct/kWh", True),
     ("fixkosten_monat_eur", "Fixkosten pro Monat (inkl. USt)", "€", True),
 ]
@@ -73,8 +74,16 @@ def parse(raw):
         raise PriceError("Börsenpreise: unerwartetes Format") from None
 
 
-def fetch(timeout=TIMEOUT):
-    req = urllib.request.Request(URL, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+def merge(old, new, now):
+    """Keep the price history: new rows replace old ones, older than HISTORY_DAYS is dropped."""
+    rows = {r["start"]: r for r in list(old or []) + list(new or []) if r["start"] >= now - HISTORY_DAYS * 86400}
+    return [rows[k] for k in sorted(rows)]
+
+
+def fetch(start=None, end=None, timeout=TIMEOUT):
+    """start/end in seconds; without them the API only returns the hours from now on"""
+    url = URL + ("?start=%d&end=%d" % (start * 1000, end * 1000) if start and end else "")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read(1024 * 1024)
@@ -113,6 +122,10 @@ def fetch_tarife(url, timeout=TIMEOUT):
         raise PriceError("Tarif-Update: kein gültiges JSON") from None
     if not isinstance(data, dict) or not isinstance(data.get("gebiete"), dict) or not data["gebiete"]:
         raise PriceError("Tarif-Update: unerwarteter Inhalt") from None
+    for table in [data] + [e for e in data.get("ab") or [] if isinstance(e, dict)]:
+        for area in (table.get("gebiete") or {}).values():
+            if not isinstance(area, dict) or not 0 < _f(area.get("netznutzung_ct"), -1) < 60:
+                raise PriceError("Tarif-Update: unplausible Werte, nicht übernommen") from None
     return data
 
 
@@ -173,11 +186,40 @@ def _f(x, d):
         return d
 
 
-def resolve_grid(tarife, cfg):
-    """Effective grid/levy components for the configured area, with user overrides. None if off/unknown."""
+def tarife_at(tarife, day):
+    """Tariff table valid on `day` (date): the base table overlaid by the newest dated entry in "ab"."""
+    tarife = tarife or {}
+    best = None
+    for e in tarife.get("ab") or []:
+        if isinstance(e, dict) and str(e.get("gueltig_ab", "9999")) <= day.isoformat() and (
+                best is None or e["gueltig_ab"] > best["gueltig_ab"]):
+            best = e
+    if best is None:
+        return tarife
+    out = {k: v for k, v in tarife.items() if k != "ab"}
+    out.update({k: v for k, v in best.items() if k != "gebiete"})
+    out["gebiete"] = {k: dict(v or {}, **((best.get("gebiete") or {}).get(k) or {})) for k, v in (tarife.get("gebiete") or {}).items()}
+    return out
+
+
+def low_tariff(tarife, dt):
+    """Name of the reduced grid tariff (SNAP/WiNAP) that is valid at dt, else ''."""
+    for z in tarife.get("zeittarife") or []:
+        a, b = int(z.get("von_monat", 1)), int(z.get("bis_monat", 12))
+        frm, to = parse_hm(z.get("von")), parse_hm(z.get("bis"))
+        month_ok = a <= dt.month <= b if a <= b else (dt.month >= a or dt.month <= b)
+        if (month_ok and frm is not None and to is not None and dt.date().isoformat() >= str(z.get("gueltig_ab", ""))
+                and in_window(dt.hour * 60 + dt.minute, frm, to)):
+            return str(z.get("name") or "Niedertarif")
+    return ""
+
+
+def resolve_grid(tarife, cfg, dt=None):
+    """Grid/levy components for the configured area at dt (default: now), with user overrides. None if off/unknown."""
     if not cfg.get("grid_enabled"):
         return None
-    tarife = tarife or {}
+    dt = dt or datetime.datetime.now()
+    tarife = tarife_at(tarife, dt.date())
     area = (tarife.get("gebiete") or {}).get(cfg.get("grid_area"))
     if not area:
         return None
@@ -185,20 +227,42 @@ def resolve_grid(tarife, cfg):
     fx = tarife.get("fixkosten") or {}
     g = {
         "name": area.get("name", cfg.get("grid_area")),
-        "netznutzung_ct": _f(area.get("netznutzung_ct"), 0.0),
+        "stand": str(tarife.get("stand", "")),
+        "hinweis": " ".join(x for x in (tarife.get("hinweis") if tarife.get("gueltig_ab") else "", area.get("hinweis")) if x),
         "netzverlust_ct": _f(area.get("netzverlust_ct", tarife.get("netzverlust_default_ct")), 0.0),
-        "elektrizitaetsabgabe_ct": _f(ab.get("elektrizitaetsabgabe_ct"), 0.0),
-        "oekostrom_foerderbeitrag_ct": _f(ab.get("oekostrom_foerderbeitrag_ct"), 0.0),
-        "gebrauchsabgabe_ct": _f(ab.get("gebrauchsabgabe_ct"), 0.0),
-        "messentgelt_monat_eur": _f(fx.get("messentgelt_monat_eur"), 0.0),
-        "grundpauschale_jahr_eur": _f(fx.get("grundpauschale_jahr_eur"), 0.0),
-        "oekostrompauschale_jahr_eur": _f(fx.get("oekostrompauschale_jahr_eur"), 0.0),
+        "niedertarif": "",
     }
+    for k in GRID_CT_FIELDS:
+        if k != "netzverlust_ct":
+            g[k] = _f((area if k == "netznutzung_ct" else ab).get(k), 0.0)
+    for k in GRID_FIX_FIELDS:
+        g[k] = _f(fx.get(k), 0.0)
     ov = cfg.get("grid_override") or {}
     for k in GRID_CT_FIELDS + GRID_FIX_FIELDS:
         if k in ov and ov[k] not in (None, ""):
             g[k] = _f(ov[k], g[k])
+    low = low_tariff(tarife, dt) if cfg.get("grid_snap", True) and ov.get("netznutzung_ct") in (None, "") else ""
+    if low and area.get("netznutzung_snap_ct") is not None:
+        g["netznutzung_ct"], g["niedertarif"] = _f(area["netznutzung_snap_ct"], g["netznutzung_ct"]), low
     return g
+
+
+def gesamt_price(spot_ct, m, grid):
+    return round((spot_ct + m["bezug_aufschlag_ct"] + sum(grid[k] for k in GRID_CT_FIELDS)) * (1 + m["bezug_mwst_pct"] / 100.0), 2)
+
+
+def series(rows, cfg, tarife, start):
+    """Hourly prices from `start` on: [{"ts", "boerse", "bezug", "lieferung"}]; bezug includes grid and levies when configured."""
+    out = []
+    for r in rows or []:
+        if r["start"] < start:
+            continue
+        dt = datetime.datetime.fromtimestamp(r["start"])
+        m, _ = markups_for(cfg, dt)
+        grid = resolve_grid(tarife, cfg, dt)
+        out.append({"ts": r["start"], "boerse": r["ct"], "lieferung": lieferung_price(r["ct"], m),
+                    "bezug": gesamt_price(r["ct"], m, grid) if grid else bezug_price(r["ct"], m)})
+    return out
 
 
 def bezug_price(spot_ct, m):
@@ -217,16 +281,15 @@ def compute(rows, cfg, now, grid=None):
     if not rows:
         return {}
     cur = next((r for r in rows if r["start"] <= now < r["end"]), None)
-    if cur is None or now - rows[0]["start"] > STALE_AFTER + 24 * 3600:
+    if cur is None:
         return {}
     m, fenster = markups_for(cfg, datetime.datetime.fromtimestamp(cur["start"]))
     v = {"boerse_ct": cur["ct"], "bezug_ct": bezug_price(cur["ct"], m),
          "lieferung_ct": lieferung_price(cur["ct"], m), "tarif_fenster": fenster}
     if grid:
         fac = 1 + m["bezug_mwst_pct"] / 100.0
-        net_sum = (cur["ct"] + m["bezug_aufschlag_ct"] + grid["netznutzung_ct"] + grid["netzverlust_ct"]
-                   + grid["elektrizitaetsabgabe_ct"] + grid["oekostrom_foerderbeitrag_ct"] + grid["gebrauchsabgabe_ct"])
-        v["gesamt_ct"] = round(net_sum * fac, 2)
+        v["gesamt_ct"] = gesamt_price(cur["ct"], m, grid)
+        v["netztarif_nieder"] = 1 if grid.get("niedertarif") else 0
         v["netzkosten_ct"] = round(grid["netznutzung_ct"] + grid["netzverlust_ct"], 3)
         v["abgaben_ct"] = round(grid["elektrizitaetsabgabe_ct"] + grid["oekostrom_foerderbeitrag_ct"] + grid["gebrauchsabgabe_ct"], 3)
         v["fixkosten_monat_eur"] = round((grid["messentgelt_monat_eur"]

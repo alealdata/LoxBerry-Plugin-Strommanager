@@ -9,6 +9,7 @@
   solarweb.py login-test    asks for the login on the terminal and tests it; saves nothing (also works on a PC)
 Every command except login-test prints one JSON line.
 """
+import datetime
 import json
 import logging
 import logging.handlers
@@ -21,11 +22,15 @@ import time
 sys.dont_write_bytecode = True
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BINDIR)
+import advisor  # noqa: E402
+import charts  # noqa: E402
 import client as sw  # noqa: E402
 import consumption  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
+import pv  # noqa: E402
 import recommend  # noqa: E402
+import vehicles  # noqa: E402
 import weather  # noqa: E402
 
 try:
@@ -46,8 +51,13 @@ COOKIES = os.path.join(DATADIR, "session.txt")
 LAST = os.path.join(DATADIR, "last.json")                   # last answer of Solarweb + status of the login
 VALUES = os.path.join(LOGDIR, "values.json")
 CONS_LIVE = os.path.join(LOGDIR, "consumption_in.json")     # latest presence/load from Loxone (api.php writes it)
-CONS_HIST = os.path.join(DATADIR, "consumption.jsonl")      # rolling samples for the forecast
-CONS_DAYS = os.path.join(DATADIR, "consumption_days.json")  # per-day forecast vs. actual (accuracy)
+LIVE_KEEP = os.path.join(DATADIR, "live.json")              # last value of each Loxone input (survives a reboot)
+HISTORY = os.path.join(DATADIR, "history.json")             # hourly consumption/production per day from Solarweb
+PRESENCE = os.path.join(DATADIR, "presence.json")           # hourly presence of persons and cars
+FORECASTS = os.path.join(DATADIR, "forecasts.json")         # first forecast of each day (consumption, Fronius PV)
+SOLCAST_DIR = os.path.join(LBHOME, "data", "plugins", "pvsolcast_ng")
+STELLANTIS_STATE = os.path.join(LBHOME, "log", "plugins", "stellantis", "state.json")
+STELLANTIS_TRIPS = os.path.join(LBHOME, "data", "plugins", "stellantis", "logbook.jsonl")
 PAGE = os.path.join(LOGDIR, "wetter.html")
 PUBLISHED = os.path.join(LOGDIR, "published.json")
 GENERAL_JSON = os.path.join(LBHOME, "config", "system", "general.json")
@@ -59,8 +69,17 @@ DEFAULTS["price_windows"] = []
 DEFAULTS["grid_enabled"] = False
 DEFAULTS["grid_area"] = ""
 DEFAULTS["grid_override"] = {}
-DEFAULTS["consumption_enabled"] = False
+DEFAULTS["grid_snap"] = True
+DEFAULTS["consumption_enabled"] = True
+DEFAULTS["solcast_enabled"] = True
+DEFAULTS["schema"] = 0
 DEFAULTS.update(recommend.DEFAULTS)
+DEFAULTS.update(vehicles.DEFAULTS)
+DEFAULTS.update(advisor.DEFAULTS)
+SCHEMA = 2
+HISTORY_DAYS = 60
+HISTORY_PER_RUN = 20                 # days loaded from Solarweb in one run, so that the first start stays gentle
+TARIFE_EVERY = 7 * 86400
 PRICE_FLOATS = ("bezug_aufschlag_ct", "bezug_mwst_pct", "lieferung_faktor", "lieferung_aufschlag_ct")
 GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 MAX_LOGIN_ERRORS = 3                 # unclear errors while logging in, then wait for the user
@@ -94,15 +113,19 @@ def load_config():
     cfg = dict(DEFAULTS)
     if isinstance(raw, dict):
         cfg.update({k: raw[k] for k in DEFAULTS if k in raw})
+    if cfg["schema"] < SCHEMA:           # 0.8: the forecast needs no learning phase any more and the advice builds on it
+        cfg.update(schema=SCHEMA, consumption_enabled=True, recommend_enabled=True)
     return cfg
 
 
 def load_tarife():
-    for p in (TARIFE_DATA, TARIFE_BUNDLED):
+    """The newer one of the shipped and the downloaded table (the downloaded one wins when equal)."""
+    best = {}
+    for p in (TARIFE_BUNDLED, TARIFE_DATA):
         t = read_json(p, None)
-        if isinstance(t, dict) and isinstance(t.get("gebiete"), dict):
-            return t
-    return {}
+        if isinstance(t, dict) and isinstance(t.get("gebiete"), dict) and (t.get("version") or 0) >= (best.get("version") or 0):
+            best = t
+    return best
 
 
 def price_defs(cfg):
@@ -115,25 +138,49 @@ def price_defs(cfg):
     return defs
 
 
-def consumption_defs(cfg):
-    return list(consumption.CONSUMPTION_VALUES) if cfg.get("consumption_enabled") else []
-
-
-def recommend_defs(cfg):
-    return list(recommend.RECOMMEND_VALUES) if cfg.get("recommend_enabled") else []
+def car_names(cfg):
+    return vehicles.compute({}, vehicles.read_stellantis(STELLANTIS_STATE, time.time()), cfg, 0)[1]
 
 
 def extra_defs(cfg):
-    """Everything appended to the weather/energy defs: prices, grid, consumption forecast, charge hint."""
-    return price_defs(cfg) + consumption_defs(cfg) + recommend_defs(cfg)
+    """Everything appended to the weather/energy defs: prices, grid, forecasts, cars, advice."""
+    names = car_names(cfg)
+    out = price_defs(cfg) + list(pv.PV_VALUES)
+    if cfg.get("solcast_enabled") and os.path.exists(os.path.join(SOLCAST_DIR, "state.json")):
+        out += pv.SOLCAST_VALUES
+    if cfg.get("consumption_enabled"):
+        out += consumption.CONSUMPTION_VALUES
+    out += vehicles.defs(names)
+    if cfg.get("advisor_enabled"):
+        out += advisor.defs(names)
+    if cfg.get("recommend_enabled"):
+        out += recommend.RECOMMEND_VALUES
+    return out
 
 
 def update_tarife():
     data = prices.fetch_tarife(TARIFE_URL)
-    os.makedirs(DATADIR, exist_ok=True)
-    write_json(TARIFE_DATA, data)
-    LOG.info("Netztarife aktualisiert (Stand %s, %d Gebiete)", data.get("stand", "?"), len(data.get("gebiete") or {}))
-    return {"ok": True, "stand": data.get("stand", ""), "gebiete": len(data.get("gebiete") or {})}
+    before = load_tarife()
+    if (data.get("version") or 0) < (before.get("version") or 0):
+        LOG.info("Netztarife geprüft: die vorhandene Tabelle ist neuer")
+        data = before
+    elif data != before:
+        write_json(TARIFE_DATA, data)
+        LOG.info("Netztarife aktualisiert (Tabelle %s)", data.get("version", "?"))
+    return {"ok": True, "neu": data != before, "stand": prices.tarife_at(data, datetime.date.today()).get("stand", ""), "gebiete": len(data.get("gebiete") or {})}
+
+
+def check_tarife(last, now):
+    """Weekly look for a new tariff table; remembers when and with which result."""
+    last["tarife_checked"] = now
+    try:
+        r = update_tarife()
+        last["tarife_error"] = ""
+        return r
+    except prices.PriceError as e:
+        last["tarife_error"] = str(e)
+        LOG.warning("%s", e)
+        return {"ok": False, "error": str(e)}
 
 
 def setup_log():
@@ -253,8 +300,25 @@ def save(text):
         cfg["grid_override"] = clean_grid_override(new["grid_override"])
     if "consumption_enabled" in new:
         cfg["consumption_enabled"] = bool(new["consumption_enabled"])
-    if "recommend_enabled" in new:
-        cfg["recommend_enabled"] = bool(new["recommend_enabled"])
+    for k in ("recommend_enabled", "advisor_enabled", "solcast_enabled", "grid_snap", "battery_grid_charge"):
+        if k in new:
+            cfg[k] = bool(new[k])
+    for k, (lo, hi) in dict(advisor.FLOATS, **{f: (0, 200) for f in vehicles.FLOATS}).items():
+        if k in new:
+            try:
+                x = float(str(new[k]).replace(",", "."))
+            except (TypeError, ValueError):
+                raise ValueError("Feld „%s“: Zahl erwartet" % k) from None
+            if not lo <= x <= hi:
+                raise ValueError("Feld „%s“: %g bis %g" % (k, lo, hi))
+            cfg[k] = round(x, 2)
+    for k in ("car1_name", "car2_name"):
+        if k in new:
+            cfg[k] = str(new[k] or "").strip()[:30] or vehicles.DEFAULTS[k]
+    if "car_ready" in new:
+        if prices.parse_hm(new["car_ready"]) is None:
+            raise ValueError("Autos fertig bis: Uhrzeit als HH:MM angeben")
+        cfg["car_ready"] = str(new["car_ready"]).strip()
     for k in recommend.FLOATS:
         if k in new:
             try:
@@ -279,6 +343,10 @@ def save(text):
 
 # ------------------------------------------------------------------ fetch and publish
 
+def day_start(now):
+    return int(time.mktime(datetime.date.fromtimestamp(now).timetuple()))
+
+
 def due(cfg, last, now):
     if not (cfg["user"] and cfg["password"] and cfg["pv_id"]) or last.get("blocked"):
         return False
@@ -296,7 +364,11 @@ def prices_due(cfg, last, now):
 def fetch_prices(last, now):
     last["prices_tried"] = now
     try:
-        last["prices"] = {"rows": prices.fetch()}
+        old = (last.get("prices") or {}).get("rows") or []
+        midnight = day_start(now)
+        full = not old or old[0]["start"] > now - (prices.HISTORY_DAYS - 3) * 86400
+        new = prices.fetch(midnight - (prices.HISTORY_DAYS - 1 if full else 1) * 86400, midnight + 3 * 86400)
+        last["prices"] = {"rows": prices.merge(old, new, now)}
         last["prices_fetched"], last["prices_error"] = now, ""
         LOG.info("Börsenpreise geladen")
     except prices.PriceError as e:
@@ -332,6 +404,132 @@ def fetch(cfg, last, now, make=sw.Client):
         ok = False
     write_json(LAST, last, 0o600)
     return ok
+
+
+def load_day_history(cfg, now, make):
+    """Hourly consumption/production from Solarweb: today again, missing days step by step (newest first)."""
+    c = make(COOKIES)
+    if not hasattr(c, "day_chart"):
+        return
+    days = (read_json(HISTORY, {}) or {}).get("days") or {}
+    today = datetime.date.fromtimestamp(now)
+    wanted, loaded = [today], 0
+    for i in range(1, HISTORY_DAYS + 1):
+        d = today - datetime.timedelta(days=i)
+        e = days.get(d.isoformat())
+        if e is None or (i <= 2 and not e.get("final")):
+            wanted.append(d)
+    try:
+        for d in wanted[:HISTORY_PER_RUN]:
+            e = c.day_chart(cfg["pv_id"], d)
+            e["final"] = d < today - datetime.timedelta(days=1) or (d < today and e["n"] >= 280)
+            days[d.isoformat()] = e
+            loaded += 1
+    except sw.SolarwebError as e:
+        LOG.warning("Verbrauchshistorie: %s", e)
+    if loaded:
+        oldest = (today - datetime.timedelta(days=HISTORY_DAYS + 5)).isoformat()
+        write_json(HISTORY, {"days": {k: v for k, v in sorted(days.items()) if k >= oldest}}, 0o600)
+        if loaded > 1:
+            LOG.info("Verbrauchshistorie: %d Tage geladen, %d fehlen noch", loaded, max(0, len(wanted) - loaded))
+
+
+def battery_size(cfg, days):
+    """Configured size, otherwise estimated from the discharges in the history (None while unknown)."""
+    if cfg.get("battery_kwh"):
+        return cfg["battery_kwh"]
+    parts = [e["batt"] for e in days.values() if len(e.get("batt") or []) == 2]
+    kwh, proz = sum(p[0] for p in parts), sum(p[1] for p in parts)
+    return round(kwh / proz * 100, 1) if proz >= 50 and kwh > 0 else None
+
+
+def live_values(now):
+    """Newest value of each Loxone input; kept on disk because Loxone only sends changes."""
+    keep = read_json(LIVE_KEEP, {}) or {}
+    new = dict(keep)
+    for k, e in consumption.read_json(CONS_LIVE).items():
+        if isinstance(e, dict) and (e.get("ts") or 0) >= ((new.get(k) or {}).get("ts") or 0):
+            new[k] = e
+    if any(new[k].get("v") != (keep.get(k) or {}).get("v") or new[k].get("ts", 0) - (keep.get(k) or {}).get("ts", 0) > 86400 for k in new if k != "load"):
+        write_json(LIVE_KEEP, new, 0o600)
+    return new
+
+
+def presence_history(days, state, now):
+    """Remember the presence once per hour and add the car trips of the Stellantis plugin."""
+    store = read_json(PRESENCE, {}) or {}
+    dt = datetime.datetime.fromtimestamp(now)
+    today = dt.date().isoformat()
+    changed = False
+    for f, s in state.items():
+        if s is None:
+            continue
+        row = store.setdefault(today, {}).setdefault(f, [None] * 24)
+        if row[dt.hour] is None:
+            row[dt.hour], changed = int(bool(s)), True
+    if changed:
+        write_json(PRESENCE, {k: store[k] for k in sorted(store)[-HISTORY_DAYS:]}, 0o600)
+    out = {d: dict(f) for d, f in store.items()}
+    trips = vehicles.read_trips(STELLANTIS_TRIPS)
+    if trips:
+        for d in days:
+            t0 = time.mktime(datetime.date.fromisoformat(d).timetuple())
+            out.setdefault(d, {})["auto2"] = [vehicles.home_at(trips, t0 + h * 3600 + 1800) for h in range(24)]
+    return out
+
+
+def evaluate(cfg, last, values, now):
+    """Forecasts, cars and advice. Extends `values`; -> (charts, advice, status)"""
+    t0, today = day_start(now), datetime.date.fromtimestamp(now)
+    days = (read_json(HISTORY, {}) or {}).get("days") or {}
+    kept = read_json(FORECASTS, {}) or {}
+    before = json.dumps(kept, sort_keys=True)
+    # PV
+    solcast = pv.read_solcast(SOLCAST_DIR, today) if cfg.get("solcast_enabled") else {}
+    fronius = (values.get("ertrag_heute"), values.get("ertrag_morgen"))
+    past = kept.setdefault("fronius", {})
+    pv.remember(past, today, fronius[0])
+    actual = {d: sum(e["pv"]) for d, e in days.items() if d < today.isoformat() and (e.get("n") or 0) >= consumption.MIN_POINTS}
+    pvals, pv_hours = pv.compute(solcast, fronius, past, actual, now)
+    values.update(pvals)
+    # cars and consumption
+    live = live_values(now)
+    cars, names = vehicles.compute(live, vehicles.read_stellantis(STELLANTIS_STATE, now), cfg, now)
+    values.update(cars)
+    hours, status = None, None
+    if cfg.get("consumption_enabled"):
+        inp = {"load": vehicles.held(live, "load", now, consumption.FRESH_LOAD_S), "presence": vehicles.held(live, "presence", now),
+               "persons": vehicles.held(live, "persons", now)}
+        pres = inp["presence"] if inp["presence"] is not None else (None if inp["persons"] is None else inp["persons"] > 0)
+        ph = presence_history(days, {"anwesend": pres, "auto1": cars.get("auto1_zuhause"), "auto2": cars.get("auto2_zuhause")}, now)
+        cvals, hours, status = consumption.compute(days, ph, kept.setdefault("verbrauch", {}), inp, cars, now)
+        values.update(cvals)
+        if "pv_prognose_morgen_kwh" in values and "verbrauch_prognose_morgen_kwh" in values:
+            values["bilanz_morgen_kwh"] = round(values["pv_prognose_morgen_kwh"] - values["verbrauch_prognose_morgen_kwh"], 1)
+    if json.dumps(kept, sort_keys=True) != before:
+        write_json(FORECASTS, kept)
+    # prices, charts and advice
+    pics, tips, tarife = {}, [], load_tarife()
+    total = bool(prices.resolve_grid(tarife, cfg))
+    rows = ((last.get("prices") or {}).get("rows") or []) if cfg.get("price_enabled") else []
+    series = prices.series(rows, cfg, tarife, 0)
+    if series:
+        pics["preis"] = charts.price_chart([r for r in series if r["ts"] >= t0 - 86400], total, now)
+        pics["preis_tage"] = charts.price_days_chart(series, total, now)
+    done = (days.get(today.isoformat()) or {}).get("pv")
+    if pv_hours and done:                                # hours that are over: what was really produced
+        h = datetime.datetime.fromtimestamp(now).hour
+        pv_hours = done[:h] + pv_hours[h:]
+    if pv_hours or hours:
+        pics["energie"] = charts.energy_chart(t0, pv_hours, hours and hours["load"], now)
+    size = battery_size(cfg, days)
+    if cfg.get("advisor_enabled") and series and hours:
+        plan = advisor.build_hours([r for r in series if r["ts"] >= t0], pv_hours, hours["base"], t0, now)
+        avals, tips = advisor.compute(plan, values.get("batterie_soc") if values.get("daten_ok") else None, size, cars, names, cfg, now)
+        values.update(avals)
+    if status is not None:
+        status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast))
+    return pics, tips, status
 
 
 def mqtt_details():
@@ -402,30 +600,35 @@ def update(force=False, make=sw.Client, send=mqtt_send, now=None):
         ok = True
         if force or due(cfg, last, now):
             ok = fetch(cfg, last, now, make)
+            if ok and cfg.get("consumption_enabled"):
+                load_day_history(cfg, now, make)
         if force or prices_due(cfg, last, now):
             fetch_prices(last, now)
             write_json(LAST, last, 0o600)
+        if cfg.get("grid_enabled") and not 0 <= now - (last.get("tarife_checked") or 0) < TARIFE_EVERY:
+            check_tarife(last, now)
+            write_json(LAST, last, 0o600)
         values = weather.compute(last.get("data"), last.get("fetched") or 0, now)
         if cfg.get("price_enabled"):
-            grid = prices.resolve_grid(load_tarife(), cfg)
+            grid = prices.resolve_grid(load_tarife(), cfg, datetime.datetime.fromtimestamp(now))
             values.update(prices.compute(((last.get("prices") or {}).get("rows")) or [], cfg, now, grid))
-        cstatus = None
-        if cfg.get("consumption_enabled"):
-            cvalues, cstatus = consumption.update(CONS_LIVE, CONS_HIST, now, CONS_DAYS)
-            values.update(cvalues)
+        pics, tips, cstatus = evaluate(cfg, last, values, now)
         if cfg.get("recommend_enabled"):
             values.update(recommend.compute(values, cfg))
         err = publish(cfg, values, now, send)
-        write_json(VALUES, {"ts": now, "fetched": last.get("fetched") or 0, "values": values, "mqtt_error": err, "consumption": cstatus})
+        write_json(VALUES, {"ts": now, "fetched": last.get("fetched") or 0, "values": values, "mqtt_error": err, "consumption": cstatus,
+                            "charts": pics, "advice": tips})
         labels = {k: la for k, la, u, n in weather.value_defs(last.get("data"), extra_defs(cfg))}
-        write_file(PAGE, page.render(values, last.get("fetched") or 0, now, last.get("error") or "", labels))
+        write_file(PAGE, page.render(values, last.get("fetched") or 0, now, last.get("error") or "", labels, pics, tips))
     return {"ok": ok, "error": "" if ok else last.get("error")}
 
 
 def tarife_info():
-    t = load_tarife()
+    raw = load_tarife()
+    t = prices.tarife_at(raw, datetime.date.today())
     g = t.get("gebiete") or {}
-    return {"stand": t.get("stand", ""), "quelle": t.get("quelle", ""),
+    coming = sorted(str(e.get("gueltig_ab")) for e in raw.get("ab") or [] if str(e.get("gueltig_ab")) > datetime.date.today().isoformat())
+    return {"stand": t.get("stand", ""), "naechste": coming[0] if coming else "", "quelle": t.get("quelle", ""),
             "gebiete": [{"id": k, "name": (v or {}).get("name", k), "netznutzung_ct": (v or {}).get("netznutzung_ct")}
                         for k, v in sorted(g.items(), key=lambda kv: (kv[1] or {}).get("netznutzung_ct", 0))],
             "netzverlust_default_ct": t.get("netzverlust_default_ct"),
@@ -439,7 +642,8 @@ def state():
             "meta": [{"key": k, "label": la, "unit": u, "num": n} for k, la, u, n
                      in weather.value_defs(last.get("data"), extra_defs(cfg))],
             "prices_error": (last.get("prices_error") or "") if cfg.get("price_enabled") else "",
-            "tarife": tarife_info(), "grid": prices.resolve_grid(load_tarife(), cfg),
+            "charts": st.get("charts") or {}, "advice": st.get("advice") or [],
+            "tarife": dict(tarife_info(), geprueft=last.get("tarife_checked"), fehler=last.get("tarife_error") or ""), "grid": prices.resolve_grid(load_tarife(), cfg),
             "consumption": st.get("consumption") if cfg.get("consumption_enabled") else None,
             "status": {k: last.get(k) for k in ("tried", "fetched", "login", "error", "blocked")}, "now": int(time.time())}
 
@@ -517,7 +721,10 @@ def main():
         elif action == "template":
             r = template(args.get("kind", ""), args.get("base", ""))
         elif action == "update-tarife":
-            r = update_tarife()
+            with Lock():
+                last = read_json(LAST, {}) or {}
+                r = check_tarife(last, int(time.time()))
+                write_json(LAST, last, 0o600)
         else:
             r = {"ok": False, "error": "Unbekannter Befehl"}
     except ValueError as e:

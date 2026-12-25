@@ -5,22 +5,28 @@ Uses saved real Solar.web answers (tests/fixtures). No network, no real login.
 """
 import json
 import os
+import re
 import sys
 import tempfile
 import time
+from datetime import date, datetime as D, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
 # a self-contained LoxBerry home so solarweb.py's module paths point into a temp dir
 LBHOME = tempfile.mkdtemp(prefix="lb_sw_")
 os.environ["LBHOMEDIR"] = LBHOME
-for sub in ("config/plugins/solarweb", "data/plugins/solarweb", "log/plugins/solarweb", "config/system"):
+for sub in ("config/plugins/bin", "data/plugins/bin", "log/plugins/bin", "config/system"):
     os.makedirs(os.path.join(LBHOME, sub), exist_ok=True)
 sys.path.insert(0, os.path.join(ROOT, "bin"))
 
+import advisor  # noqa: E402
+import charts  # noqa: E402
 import client as sw  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
+import pv  # noqa: E402
+import vehicles  # noqa: E402
 import weather  # noqa: E402
 import solarweb  # noqa: E402
 
@@ -223,7 +229,7 @@ def test_fetch():
     c = Stub([("u", "application/json", json.dumps({"data": WEATHER})),
               ("u", "application/json", json.dumps({"data": PRODUCTION})),
               ("u", "application/json", json.dumps(COMPARE))])
-    out = c.fetch("7c6c8541-e86a-4288-aca8-a338016021f0", "u", "pw")
+    out = c.fetch("aaaabbbb-2222-4333-8444-ccccddddeeee", "u", "pw")
     check(out["weather"]["Current"]["Image"] == "cloud_rain", "fetch weather")
     check(out["production"]["Productions"]["Today"] == "12,95", "fetch production")
     check(out["compare"]["P_PV"] == 452.9, "fetch compare (no envelope)")
@@ -242,9 +248,9 @@ def test_fetch_not_logged_in():
 # ---------------------------------------------------------------- save / template / state
 
 def test_save():
-    cfg = solarweb.save(json.dumps({"pv_id": "https://www.solarweb.com/PvSystems/PvSystem?pvSystemId=7C6C8541-E86A-4288-ACA8-A338016021F0&x=1",
+    cfg = solarweb.save(json.dumps({"pv_id": "https://www.solarweb.com/PvSystems/PvSystem?pvSystemId=AAAABBBB-2222-4333-8444-CCCCDDDDEEEE&x=1",
                                     "user": " me@x ", "password": "secret", "interval": 5, "topic": "solarweb", "mqtt_enabled": True}))
-    check(cfg["pv_id"] == "7c6c8541-e86a-4288-aca8-a338016021f0", "pv_id extracted + lowercased")
+    check(cfg["pv_id"] == "aaaabbbb-2222-4333-8444-ccccddddeeee", "pv_id extracted + lowercased")
     check(cfg["user"] == "me@x", "user trimmed")
     check(cfg["interval"] == 15, "interval clamped to 15")
     check(cfg["key"], "api key generated")
@@ -289,7 +295,7 @@ def test_state():
 
 
 def test_publish_and_update():
-    solarweb.save(json.dumps({"pv_id": "pvSystemId=7c6c8541-e86a-4288-aca8-a338016021f0",
+    solarweb.save(json.dumps({"pv_id": "pvSystemId=aaaabbbb-2222-4333-8444-ccccddddeeee",
                               "user": "me@x", "password": "secret", "topic": "solarweb", "mqtt_enabled": True}))
     sent = {"msgs": None}
 
@@ -366,11 +372,11 @@ def test_prices_compute():
 
 def test_prices_integration():
     now = _rows()[0]["start"] + 1800
-    solarweb.save(json.dumps({"pv_id": "pvSystemId=7c6c8541-e86a-4288-aca8-a338016021f0", "user": "me@x", "password": "secret",
+    solarweb.save(json.dumps({"pv_id": "pvSystemId=aaaabbbb-2222-4333-8444-ccccddddeeee", "user": "me@x", "password": "secret",
                               "price_enabled": True, "bezug_aufschlag_ct": 10, "bezug_mwst_pct": 20}))
     json.dump({"data": DATA}, open(solarweb.LAST, "w", encoding="utf-8"))
     orig = prices.fetch
-    prices.fetch = lambda timeout=30: _rows()
+    prices.fetch = lambda start=None, end=None: _rows()
     try:
         class FakeClient:
             def __init__(self, cookie_file=None):
@@ -456,8 +462,18 @@ def test_bundled_tarife_valid():
     p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "netztarife.json")
     t = json.load(open(p, encoding="utf-8"))
     check(isinstance(t.get("gebiete"), dict) and "wien" in t["gebiete"], "bundled netztarife.json valid")
-    g = prices.resolve_grid(t, {"grid_enabled": True, "grid_area": "wien"})
-    check(g and g["netznutzung_ct"] == 6.98, "bundled resolves Wien")
+    on = {"grid_enabled": True, "grid_area": "wien"}
+    check(prices.resolve_grid(t, on, D(2026, 12, 31, 23))["netznutzung_ct"] == 6.98, "bundled resolves Wien 2026")
+    ooe = dict(on, grid_area="oberoesterreich")
+    g = prices.resolve_grid(t, ooe, D(2027, 1, 1))
+    check((g["netznutzung_ct"], g["netzverlust_ct"], g["elektrizitaetsabgabe_ct"], g["messentgelt_monat_eur"], g["grundpauschale_jahr_eur"]) == (6.42, 0.559, 1.5, 0.0, 82.8), "2027 values start on 1 January")
+    for when, low in ((D(2027, 3, 31, 12), 0), (D(2027, 4, 1, 10), 1), (D(2027, 4, 1, 16), 0), (D(2027, 9, 30, 15), 1), (D(2027, 2, 1, 2), 0),
+                      (D(2027, 10, 1, 2), 1), (D(2027, 12, 31, 23), 1), (D(2028, 1, 1, 5), 0), (D(2028, 1, 1, 4), 1)):
+        g = prices.resolve_grid(t, ooe, when)
+        check(g["netznutzung_ct"] == (5.14 if low else 6.42) and bool(g["niedertarif"]) == bool(low), "low tariff at %s" % when)
+    check(prices.resolve_grid(t, dict(ooe, grid_snap=False), D(2027, 5, 1, 12))["netznutzung_ct"] == 6.42, "low tariff can be switched off")
+    check(prices.resolve_grid(t, dict(ooe, grid_override={"netznutzung_ct": 7}), D(2027, 5, 1, 12))["netznutzung_ct"] == 7, "own value beats low tariff")
+    check(all(set(e["gebiete"]) == set(t["gebiete"]) for e in t["ab"]), "every area has the new values")
 
 
 def test_resolve_grid():
@@ -503,12 +519,12 @@ def test_grid_integration():
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "netztarife.json")
     shutil.copy(src, solarweb.TARIFE_BUNDLED)
     now = _rows()[0]["start"] + 1800
-    solarweb.save(json.dumps({"pv_id": "pvSystemId=7c6c8541-e86a-4288-aca8-a338016021f0", "user": "me@x", "password": "secret",
+    solarweb.save(json.dumps({"pv_id": "pvSystemId=aaaabbbb-2222-4333-8444-ccccddddeeee", "user": "me@x", "password": "secret",
                               "price_enabled": True, "bezug_aufschlag_ct": 3, "bezug_mwst_pct": 20,
                               "grid_enabled": True, "grid_area": "wien"}))
     json.dump({"data": DATA}, open(solarweb.LAST, "w", encoding="utf-8"))
     orig = prices.fetch
-    prices.fetch = lambda timeout=30: _rows()
+    prices.fetch = lambda start=None, end=None: _rows()
     try:
         class FakeClient:
             def __init__(self, cookie_file=None):
@@ -555,104 +571,290 @@ def test_recommend():
     check(r["laden_empfehlung"] == 1, "no SOC known -> assume need")
 
 
-def _cons_rows(now, days, per_hour=1):
-    """Synthetic samples: present 07-09 and 17-23 (higher load), absent otherwise."""
-    rows = []
-    for day in range(days):
-        base = now - day * 86400
-        bl = time.localtime(base)
-        for h in range(24):
-            for i in range(per_hour):
-                ts = int(base - (bl.tm_hour - h) * 3600 - bl.tm_min * 60 - i * (3600 // per_hour))
-                present = 1 if (7 <= h < 9 or 17 <= h < 23) else 0
-                load = 0.3 if not present else (1.5 if h < 12 else 2.2)
-                rows.append({"ts": ts, "h": h, "wd": time.localtime(ts).tm_wday, "load": load, "pres": present})
-    return rows
+def _history(end, n, base=1.0, charge_every=0):
+    """n complete days before `end`; charge_every=k: every k-th day 11 kWh at 13 h and 14 h"""
+    out = {}
+    for i in range(1, n + 1):
+        load = [base * (2 if 17 <= h < 22 else 0.5) for h in range(24)]
+        if charge_every and i % charge_every == 0:
+            load[13] = load[14] = 11.0
+        out[(end - timedelta(days=i)).isoformat()] = {"load": load, "pv": [0.0] * 10 + [1.0] * 4 + [0.0] * 10, "n": 288, "batt": [1.9, 10], "final": True}
+    return out
 
 
-def _write_hist(path, rows):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
+DAY = date(2026, 12, 16)                                   # a Wednesday
+AT = D(2026, 12, 16, 12, 0).timestamp()
 
 
-def test_consumption_module():
-    import time as _t
+def test_consumption_model():
+    days = consumption.usable(_history(DAY, 28, charge_every=2), DAY.isoformat())
+    m = consumption.build_model(days)
+    check(m["days"] == 28 and abs(m["level"] - 21.0) < 2.2, "base level without charging: %s" % m["level"])
+    check(abs(m["charge"] - 9.0) < 0.01, "charging split off: 2 x (11-2) every other day")
+    check(abs(sum(m["charge_shape"][13:15]) - 1) < 1e-9, "charging happens at 13/14 h")
+    rising = _history(DAY, 28)
+    for i in range(1, 6):
+        d = rising[(DAY - timedelta(days=i)).isoformat()]
+        d["load"] = [x * 2 for x in d["load"]]
+    check(consumption.build_model(consumption.usable(rising, DAY.isoformat()))["level"] > 27, "level follows the last days")
+    check(len(consumption.usable(dict(_history(DAY, 3), **{"2026-12-01": {"load": [1] * 24, "n": 20}}), DAY.isoformat())) == 3, "incomplete days ignored")
+
+
+def test_consumption_presence():
+    hist, pres = _history(DAY, 28), {}
+    for k, d in hist.items():
+        away = date.fromisoformat(k).day % 2 == 0
+        pres[k] = {"anwesend": [0 if away else 1] * 24}
+        d["load"] = [x * (0.7 if away else 1.3) for x in d["load"]]
+    m = consumption.build_model(consumption.usable(hist, DAY.isoformat()), pres)
+    e = m["effects"]["anwesend"]["faktor"]
+    check(e[1] > 1.15 and e[0] < 0.85, "presence effect learned: %s" % e)
+    away, home = (sum(consumption.base_hours(m, DAY.isoformat(), {"anwesend": x}, 12)) for x in (False, True))
+    check(home > away, "somebody at home -> higher forecast")
+    check("auto1" not in m["effects"], "no effect without data")
+
+
+def test_consumption_compute():
+    hist, stored = _history(DAY, 28, charge_every=2), {}
+    hist[DAY.isoformat()] = {"load": [0.5] * 12 + [0.0] * 12, "pv": [0.0] * 24, "n": 144}
+    v, h, st = consumption.compute(hist, {}, stored, {"load": 1.5, "presence": 1.0, "persons": 3.0}, {}, AT)
+    check(v["verbrauch_heute_kwh"] == 6.0 and len(h["load"]) == 48, "consumed so far from Solar.web: %s" % v["verbrauch_heute_kwh"])
+    check(abs(v["verbrauch_prognose_heute_kwh"] - sum(h["load"][:24])) < 0.1, "chart and total agree")
+    check(abs(v["verbrauch_prognose_heute_kwh"] - v["verbrauch_heute_kwh"] - v["verbrauch_prognose_rest_kwh"]) < 0.02, "so far + rest = total")
+    check(abs(v["verbrauch_prognose_morgen_kwh"] - 30) < 2.5, "tomorrow = base + usual charging")
+    check((v["anwesend"], v["personen"], v["verbrauch_jetzt_kw"], v["verbrauch_lernphase"]) == (1, 3, 1.5, 0), "live values passed on")
+    check(stored[DAY.isoformat()] == v["verbrauch_prognose_heute_kwh"], "today's first forecast kept")
+    full, _, _ = consumption.compute(hist, {}, {}, {}, {"auto1_bedarf_kwh": 0.0, "auto2_bedarf_kwh": 20.0, "auto2_zuhause": 0}, AT)
+    check(full["verbrauch_prognose_morgen_kwh"] < v["verbrauch_prognose_morgen_kwh"] - 8, "cars full or away -> no charging expected")
+    v, h, st = consumption.compute(_history(DAY, 2), {}, {}, {}, {}, AT)
+    check(h is None and st["lernphase"] and "verbrauch_prognose_heute_kwh" not in v, "too little history -> no forecast")
+    check(consumption.compute({}, {}, {}, {}, {}, AT)[1] is None, "empty history is fine")
+    v, _, _ = consumption.compute(_history(DAY, 28), {}, {(DAY - timedelta(days=1)).isoformat(): 31.5}, {}, {}, AT)
+    check(v["verbrauch_gestern_kwh"] == 19.5 and v["verbrauch_gestern_prognose_kwh"] == 31.5, "yesterday: real and forecast")
+    check(v["verbrauch_prognose_treffer"] < 100, "stored forecast counts in the score")
+
+
+def test_pv():
     d = tempfile.mkdtemp()
-    hist, live = os.path.join(d, "h.jsonl"), os.path.join(d, "live.json")
-    now = int(_t.time())
-    # stale load -> no sample taken
-    json.dump({"load": {"v": 2.0, "ts": now - 3600}}, open(live, "w"))
-    check(consumption.sample(live, hist, now) is None, "stale live load is not sampled")
-    # fresh load -> one sample appended
-    json.dump({"presence": {"v": 1, "ts": now}, "load": {"v": 2.0, "ts": now}}, open(live, "w"))
-    check(consumption.sample(live, hist, now) is not None, "fresh live load is sampled")
-    check(len(consumption.load_history(hist)) == 1, "sample appended to history")
-    # retention trims old rows
-    _write_hist(hist, [{"ts": now - 200 * 86400, "load": 1}, {"ts": now, "load": 1}])
-    consumption.sample(live, hist, now)
-    check(all(r["ts"] >= now - consumption.RETAIN_DAYS * 86400 for r in consumption.load_history(hist)), "old samples trimmed")
-    # learning + forecast with enough days
-    _write_hist(hist, _cons_rows(now, 14))
-    json.dump({"presence": {"v": 1, "ts": now}, "load": {"v": 2.0, "ts": now}}, open(live, "w"))
-    vals, st = consumption.update(live, hist, now)
-    check(st["days"] >= 10 and st["lernphase"] is False, "14 days -> learned, no Lernphase")
-    check(vals.get("verbrauch_prognose_heute_kwh") and vals["verbrauch_prognose_heute_kwh"] > 0, "forecast heute present")
-    check("verbrauch_prognose_morgen_kwh" in vals and "verbrauch_prognose_rest_kwh" in vals, "forecast morgen+rest present")
-    check(vals.get("anwesend") == 1 and vals.get("verbrauch_jetzt_kw") == 2.0, "live presence+load exposed")
-    json.dump({"load": {"v": 2.0, "ts": now}, "soc1": {"v": 77, "ts": now}}, open(live, "w"))
-    vals3, _ = consumption.update(live, hist, now)
-    check(vals3.get("soc_auto1_proz") == 77.0 and "soc_auto2_proz" not in vals3, "car SOC passthrough exposed")
-    m = consumption.build_model(_cons_rows(now, 14))
-    check(consumption._expected(m, "wd", 18, present=1) > consumption._expected(m, "wd", 3, present=0), "evening-present load > night-absent load")
-    # cold start: too few days -> Lernphase, no forecast
-    _write_hist(hist, _cons_rows(now, 2))
-    vals2, st2 = consumption.update(live, hist, now)
-    check(st2["lernphase"] is True and "verbrauch_prognose_heute_kwh" not in vals2, "cold start: Lernphase, no forecast")
-    check(vals2.get("verbrauch_lernphase") == 1, "lernphase value set")
+    hours = [0] * 9 + [1, 2, 3, 2, 1, 1] + [0] * 9
+    json.dump({"day": DAY.isoformat(), "hourly_td_kw": hours, "hourly_tm_kw": [x * 2 for x in hours], "hourly_td_kw_p10": hours, "hourly_td_kw_p90": hours},
+              open(os.path.join(d, "state.json"), "w"))
+    y, b = (DAY - timedelta(days=1)).isoformat(), (DAY - timedelta(days=2)).isoformat()
+    json.dump({"days": {y: {"sum": {"forecast_kwh": 20}}, b: {"sum": {"forecast_kwh": 20}}, "x": {}}}, open(os.path.join(d, "history.json"), "w"))
+    s = pv.read_solcast(d, DAY)
+    check(sum(s["today"]) == 10 and s["past"] == {y: 20.0, b: 20.0}, "solcast read")
+    v, h = pv.compute(s, (30.0, 40.0), {}, {y: 2.0, b: 2.0}, AT)
+    check(v["pv_korrektur_proz"] == 10 and v["pv_prognose_heute_kwh"] == 1.0 and v["pv_prognose_morgen_kwh"] == 2.0, "snow: corrected, raw Fronius ignored: %s" % v)
+    check(v["solcast_heute_kwh"] == 10 and abs(sum(h[:24]) - 1) < 1e-9 and abs(v["pv_prognose_rest_kwh"] - 0.4) < 1e-9, "raw value kept, hours scaled, rest from noon")
+    v, _ = pv.compute(s, (30.0, 40.0), {y: 40.0}, {y: 20.0, b: 20.0}, AT)
+    check(v["pv_prognose_heute_kwh"] == 12.5, "both corrected -> mean of 10 and 15")
+    v, h = pv.compute({}, (30.0, None), {}, {}, AT)
+    check(v == {"pv_prognose_heute_kwh": 30.0} and h is None, "only Fronius")
+    check(pv.compute({}, (None, None), {}, {}, AT) == ({}, None), "nothing known")
+    n = pv.read_solcast(d, DAY + timedelta(days=1))
+    check(sum(n["today"]) == 20 and n["tomorrow"] is None, "after midnight yesterday's 'tomorrow' is today")
+    check(pv.read_solcast(d, DAY + timedelta(days=2)) == {} and pv.read_solcast(d + "/x", DAY) == {}, "outdated or missing -> nothing")
 
 
-def test_consumption_accuracy():
+def test_vehicles():
     d = tempfile.mkdtemp()
-    days = os.path.join(d, "days.json")
-    now = int(time.time())
-    y, b = consumption._date_str(now - 86400), consumption._date_str(now - 2 * 86400)
-    json.dump({y: {"f": 20.0, "a": 22.0}, b: {"f": 18.0, "a": 18.0}}, open(days, "w"))
-    model = consumption.build_model(_cons_rows(now, 14))
-    out = consumption.accuracy(days, model, [], now)                 # rows empty -> keep stored actuals
-    check(out.get("verbrauch_prognose_treffer") == 95.5, "accuracy score over completed days (MAPE 4.5%%)")
-    check(out.get("verbrauch_gestern_kwh") == 22.0 and out.get("verbrauch_gestern_prognose_kwh") == 20.0, "yesterday actual+forecast exposed")
-    store = consumption.load_days(days)
-    check(consumption._date_str(now) in store and "f" in store[consumption._date_str(now)], "today's forecast captured once")
-    check(consumption.day_total(model, "wd") > 0, "day_total positive")
+    f, t = os.path.join(d, "s.json"), os.path.join(d, "l.jsonl")
+    car = {"battery": 60, "battery_capacity": 50, "autonomy": 180, "charging": False, "at_home": 1, "updated": AT - 3600}
+    json.dump({"vehicles": [{"vin": "P", "name": "Benziner"}, {"vin": "V", "name": "OpelCombo", "label": None}], "values": {"P": {"battery": None}, "V": car}}, open(f, "w"))
+    st = vehicles.read_stellantis(f, AT)
+    check(st["name"] == "OpelCombo" and st["soc"] == 60, "electric car found")
+    live = {"soc1": {"v": 71, "ts": AT - 2 * 86400}, "home1": {"v": 0, "ts": AT - 2 * 86400}}
+    v, names = vehicles.compute(live, st, {"car1_name": "Enyaq", "car1_kwh": 77, "car2_name": "Auto 2", "recommend_soc_target": 80}, AT)
+    check(names == {1: "Enyaq", 2: "OpelCombo"} and v["soc_auto1_proz"] == 71 and v["auto1_zuhause"] == 0, "values sent on change stay valid")
+    check(v["auto2_bedarf_kwh"] == 11.1 and v["auto2_reichweite_km"] == 180 and v["auto2_laedt"] == 0, "need of car 2: %s" % v)
+    check("soc_auto1_proz" not in vehicles.compute({"soc1": {"v": 71, "ts": AT - 9 * 86400}}, {}, {}, AT)[0], "a week old -> unknown")
+    check(vehicles.read_stellantis(f, AT + 30 * 86400) == {} and vehicles.read_stellantis(f + "x", AT) == {}, "old or missing file")
+    with open(t, "w") as o:
+        o.write(json.dumps({"start_ts": 100, "end_ts": 200, "end_place": "Arbeit"}) + "\nkaputt\n" + json.dumps({"start_ts": 300, "end_ts": 400, "end_place": "Zuhause"}) + "\n")
+    tr = vehicles.read_trips(t)
+    check([vehicles.home_at(tr, x) for x in (50, 150, 250, 350, 450)] == [None, 0, 0, 0, 1], "presence from the logbook")
 
 
-def test_consumption_integration():
-    now = int(time.time())
-    solarweb.save(json.dumps({"pv_id": "pvSystemId=7c6c8541-e86a-4288-aca8-a338016021f0", "user": "me@x",
-                              "password": "secret", "consumption_enabled": True}))
-    _write_hist(solarweb.CONS_HIST, _cons_rows(now, 14))
-    os.makedirs(os.path.dirname(solarweb.CONS_LIVE), exist_ok=True)
-    json.dump({"presence": {"v": 1, "ts": now}, "load": {"v": 2.0, "ts": now}}, open(solarweb.CONS_LIVE, "w"))
-    json.dump({"data": DATA}, open(solarweb.LAST, "w", encoding="utf-8"))
+def _hours(prices_, pv_=0.0, load=1.0, feed=5.0):
+    t0 = int(D(2026, 12, 16, 0).timestamp())
+    return [{"ts": t0 + i * 3600, "part": 1.0, "bezug": float(p), "lieferung": feed, "pv": pv_[i] if isinstance(pv_, list) else pv_, "load": load} for i, p in enumerate(prices_)]
+
+
+def test_advisor_battery():
+    n = D(2026, 12, 16, 0).timestamp()
+    cfg = dict(advisor.DEFAULTS)
+    cheap_night = _hours([10] * 6 + [50] * 12)
+    v, tips = advisor.compute(_hours([10] * 3 + [50] * 12), 20, 12.5, {}, {}, cfg, n)
+    check(v["speicher_modus"] == 2 and v["speicher_netzladen_kwh"] > 9 and v["speicher_vorteil_ct"] > 200, "empty battery, cheap night -> charge from the grid: %s" % v)
+    check(advisor.compute(cheap_night, 20, 12.5, {}, {}, dict(cfg, battery_grid_charge=False), n)[0]["speicher_modus"] == 0, "grid charging forbidden")
+    v, _ = advisor.compute(_hours([20] * 5 + [60] * 10), 60, 12.5, {}, {}, dict(cfg, battery_grid_charge=False), n)
+    check(v["speicher_modus"] == 1, "expensive hours to come -> hold: %s" % v)
+    v, _ = advisor.compute(_hours([30] * 15), 60, 12.5, {}, {}, cfg, n)
+    check(v["speicher_modus"] == 0 and v["speicher_vorteil_ct"] == 0, "flat price -> normal operation")
+    v, _ = advisor.compute(_hours([30, 31] * 8), 20, 12.5, {}, {}, cfg, n)
+    check(v["speicher_modus"] == 0, "tiny difference is not worth the wear")
+    plan, gain = advisor.plan_battery(cheap_night, 0, 10, 5, 3)
+    check(all(-1e-6 <= p["soc"] <= 10 + 1e-6 and p["charge"] <= 5 + 1e-6 and p["discharge"] <= 1 + 1e-6 for p in plan), "limits kept, no export from the battery")
+    check(advisor.plan_battery(_hours([25, 40, 10, 60, 30, 20] * 4, [0, 2, 3, 0, 0, 0] * 4), 3, 10, 5, 3)[1] > 0, "plan beats normal operation")
+    check("speicher_modus" not in advisor.compute(cheap_night, None, 12.5, {}, {}, cfg, n)[0], "no battery level -> no battery advice")
+    check(advisor.compute(cheap_night[:2], 50, 12.5, {}, {}, cfg, n) == ({}, []), "too few prices")
+
+
+def test_advisor_cars():
+    n = D(2026, 12, 16, 0).timestamp()
+    cfg, names = dict(advisor.DEFAULTS), {1: "Enyaq", 2: "Combo"}
+    h = _hours([30, 10, 12, 40, 40, 40, 40, 5, 5, 5])
+    v, tips = advisor.compute(h, None, None, {"auto1_bedarf_kwh": 20.0, "auto1_zuhause": 1, "auto2_bedarf_kwh": 20.0, "auto2_zuhause": 0, "soc_auto2_proz": 40}, names, cfg, n)
+    check(v["auto1_laden_zeit"] == "01:00–03:00" and v["auto1_laden_jetzt"] == 0 and v["auto1_laden_ct"] == 10.9, "cheapest hours before 07:00: %s" % v)
+    check(v["auto2_laden_zeit"] == "unterwegs" and v["auto2_laden_jetzt"] == 0, "car away")
+    v, tips = advisor.compute(_hours([10] * 4), None, None, {"auto1_bedarf_kwh": 80.0}, names, cfg, n)
+    check(v["auto1_laden_jetzt"] == 1 and any("fehlen noch" in t["text"] for t in tips), "not enough time -> said so")
+    sun = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 12, 0]
+    v, _ = advisor.compute(_hours([30] * 13, sun), None, None, {"auto1_bedarf_kwh": 20.0}, names, dict(cfg, car_ready="13:00"), n)
+    check(v["auto1_laden_zeit"] == "10:00–12:00" and v["geraete_zeit"] == "10:00–12:00", "own solar surplus is cheapest: %s" % v)
+    _, tips = advisor.compute(_hours([30] * 13, sun, feed=-2.0), None, None, {}, names, cfg, n)
+    check(any(t["art"] == "einspeisung" for t in tips), "negative feed-in price -> hint")
+    r = recommend.compute({"gesamt_ct": 5, "auto1_laden_jetzt": 0, "soc_auto1_proz": 40}, dict(recommend.DEFAULTS, recommend_enabled=True))
+    check(r["laden_jetzt"] == 0, "charging plan beats the fixed threshold")
+    r = recommend.compute({"einspeisung_w": 5000, "soc_auto1_proz": 40, "auto1_zuhause": 0}, dict(recommend.DEFAULTS, recommend_enabled=True))
+    check(r["laden_jetzt"] == 0 and "zuhause" in r["laden_grund"], "no car at home -> no signal")
+
+
+def test_build_hours():
+    t0 = int(D(2026, 12, 16, 0).timestamp())
+    ser = [{"ts": t0 + i * 3600, "bezug": 1, "lieferung": 1} for i in range(48) if i != 30]
+    h = advisor.build_hours(ser, None, [1.0] * 48, t0, t0 + 12.5 * 3600)
+    check(h[0]["ts"] == t0 + 12 * 3600 and h[0]["part"] == 0.5 and len(h) == 18, "starts in the current hour, stops at a gap")
+
+
+def test_charts():
+    t0 = int(D(2026, 12, 16, 0).timestamp())
+    ser = [{"ts": t0 + i * 3600, "bezug": 30 - i, "lieferung": 5 - i, "boerse": 1} for i in range(48)]
+    c = charts.price_chart(ser, True, AT)
+    check(c.count('class="hit"') == 48 and 'class="now"' in c and "NaN" not in c and "Bezug gesamt" in c, "price chart")
+    check(charts.price_days_chart(ser, True, AT).count('class="hit"') == 2, "daily means")
+    check(charts.price_chart([], True, AT) == "" and charts.energy_chart(t0, None, None, AT) == "", "no data -> no chart")
+    check(charts.energy_chart(t0, [0.0] * 24 + [None] * 24, [1.0] * 48, AT).count('class="hit"') == 48, "gap in one line is fine")
+
+
+def test_day_chart():
+    base = int(D(2026, 12, 16, 0).timestamp()) * 1000
+    pts = [[base + i * 300000, 1200.0] for i in range(288)]
+    body = json.dumps({"settings": {"series": [{"id": "FromGenToConsumer", "data": pts[120:180]}, {"id": "FromGridToConsumer", "data": pts}, {"id": "FromGen", "data": pts[120:180]},
+                       {"id": "FromBattToConsumer", "data": pts}, {"id": "StateOfChargeAggregated", "data": [[p[0], 100 - i * 0.1] for i, p in enumerate(pts)]}, {"name": "x"}]}})
+    c = sw.Client()
+    c.request = lambda url, fields=None: (url, "application/json", body)
+    d = c.day_chart("x", DAY)
+    check(d["n"] == 288 and d["load"][0] == 2.4 and d["load"][12] == 3.6 and d["pv"][12] == 1.2 and d["pv"][0] == 0, "5-minute points -> hours")
+    check(abs(d["batt"][0] / d["batt"][1] * 100 - 100) < 1, "battery size from the discharge")
+    for text, exc in (("<html>login", sw.NotLoggedIn), ('{"x":1}', sw.SolarwebError)):
+        c.request = lambda url, fields=None, text=text: (url, "text/html", text)
+        try:
+            c.day_chart("x", DAY)
+            check(False, "day_chart should fail")
+        except exc:
+            check(True, "day_chart error")
+
+
+def test_tarife_update():
+    solarweb.write_json(solarweb.TARIFE_BUNDLED, json.load(open(os.path.join(ROOT, "config", "netztarife.json"), encoding="utf-8")))
+    bundled = solarweb.load_tarife()
+    orig = prices.fetch_tarife
+    try:
+        prices.fetch_tarife = lambda url: _tarife()
+        r = solarweb.update_tarife()
+        check(r["ok"] and not r["neu"] and solarweb.load_tarife() == bundled, "older online table never replaces the shipped one")
+        newer = dict(bundled, version=99)
+        prices.fetch_tarife = lambda url: newer
+        r = solarweb.update_tarife()
+        check(r["neu"] and solarweb.load_tarife()["version"] == 99, "newer online table is used")
+        check(not solarweb.update_tarife()["neu"], "second time nothing new")
+
+        def broken(url):
+            raise prices.PriceError("kaputt")
+        prices.fetch_tarife = broken
+        last = {}
+        check(not solarweb.check_tarife(last, 5)["ok"] and last == {"tarife_checked": 5, "tarife_error": "kaputt"}, "failed update is remembered, table stays")
+        check(solarweb.load_tarife()["version"] == 99, "table survives a failed update")
+    finally:
+        prices.fetch_tarife = orig
+        os.remove(solarweb.TARIFE_DATA)
+
+
+def test_cron_folder():
+    cron = open(os.path.join(ROOT, "cron", "cron.05min"), encoding="utf-8").read()
+    folder = re.search(r"(?m)^FOLDER=(\S+)", open(os.path.join(ROOT, "plugin.cfg"), encoding="utf-8").read()).group(1)
+    check(re.findall(r"/bin/plugins/([^/]+)/", cron) == [folder], "cron job calls the plugin's own folder")
+
+
+def test_everything_together():
+    now = int(AT)
+    solarweb.write_json(solarweb.TARIFE_BUNDLED, json.load(open(os.path.join(ROOT, "config", "netztarife.json"), encoding="utf-8")))
+    solarweb.save(json.dumps({"pv_id": "pvSystemId=aaaabbbb-2222-4333-8444-ccccddddeeee", "user": "me@x", "password": "secret", "price_enabled": True,
+                              "bezug_mwst_pct": 20, "grid_enabled": True, "grid_area": "oberoesterreich", "car1_name": "Enyaq", "battery_kwh": 0}))
+    check(solarweb.load_config()["consumption_enabled"] and solarweb.load_config()["advisor_enabled"], "forecast and advice are on by default")
+    for f in (solarweb.LAST, solarweb.HISTORY, solarweb.FORECASTS, solarweb.PRESENCE):
+        if os.path.exists(f):
+            os.remove(f)
+    hist, asked = _history(DAY, 90, charge_every=3), []
+    hist[DAY.isoformat()] = {"load": [0.5] * 12 + [0.0] * 12, "pv": [0.0] * 24, "n": 144, "batt": [0, 0]}
+    data = json.loads(json.dumps(DATA))
 
     class FakeClient:
         def __init__(self, cookie_file=None):
             self.logged_in_now = False
 
         def fetch(self, pv_id, user, password):
-            return DATA
-    solarweb.update(force=True, make=FakeClient, send=lambda m: "", now=now)
-    vals = json.load(open(solarweb.VALUES, encoding="utf-8"))["values"]
-    check("verbrauch_prognose_heute_kwh" in vals, "update computes consumption forecast")
+            return data
+
+        def day_chart(self, pv_id, day):
+            asked.append(day)
+            return dict(hist[day.isoformat()])
+    t0 = int(D(2026, 12, 16).timestamp())
+    calls = []
+
+    def fake_prices(start=None, end=None):
+        calls.append(start)
+        return [{"start": t, "end": t + 3600, "ct": 5.0 if time.localtime(t).tm_hour < 6 else 25.0} for t in range(start, t0 + 48 * 3600, 3600)]
+    os.makedirs(solarweb.LOGDIR, exist_ok=True)
+    json.dump({"soc1": {"v": 50, "ts": now}, "presence": {"v": 1, "ts": now}}, open(solarweb.CONS_LIVE, "w"))
+    keep = prices.fetch, prices.fetch_tarife
+    prices.fetch, prices.fetch_tarife = fake_prices, lambda url: _tarife()
+    try:
+        for i in range(4):
+            check(solarweb.update(force=True, make=FakeClient, send=lambda m: "", now=now + i * 60)["ok"], "update %d" % i)
+        os.remove(solarweb.CONS_LIVE)                       # RAM disk is empty after a reboot
+        solarweb.update(make=FakeClient, send=lambda m: "", now=now + 300)
+    finally:
+        prices.fetch, prices.fetch_tarife = keep
+    check(len(asked) == len(set(asked)) + 3 + sum(asked.count(DAY - timedelta(days=i)) - 1 for i in (1, 2)) and len(set(asked)) == 61, "60 days loaded step by step, only once each")
+    check(calls[0] < now - 29 * 86400 and calls[1] > now - 3 * 86400, "price history loaded once, then only the news")
     st = solarweb.state()
-    check(any(m["key"] == "verbrauch_prognose_heute_kwh" for m in st["meta"]), "state meta includes forecast")
-    check(st.get("consumption") and st["consumption"]["days"] >= 10, "state exposes consumption status")
-    tpl = solarweb.template("http", "http://x/api.php")
-    check("verbrauch_prognose_heute_kwh=\\v" in tpl["xml"], "template includes forecast value")
-    solarweb.save(json.dumps({"consumption_enabled": False}))
-    check(not solarweb.load_config()["consumption_enabled"], "consumption disabled for later tests")
+    v = st["values"]
+    check(v["soc_auto1_proz"] == 50 and v["anwesend"] == 1, "Loxone values survive a reboot")
+    check(set(st["charts"]) >= {"preis", "preis_tage", "energie"} and len(st["advice"]) >= 3, "charts and advice in the state: %s" % [t["titel"] for t in st["advice"]])
+    check(st["consumption"]["batterie_kwh"] == 19.0, "battery size from the history")
+    check("speicher_modus" in v and "auto1_laden_zeit" in v, "advice values: %s" % v.get("speicher_text"))
+    known = {m["key"] for m in st["meta"]}
+    check(not [k for k in v if k not in known], "every value has a label: %s" % [k for k in v if k not in known])
+    html = open(solarweb.PAGE, encoding="utf-8").read()
+    check("Was jetzt tun?" in html and html.count("<svg viewBox=\"0 0 720") >= 3 and "secret" not in html, "app page shows advice and charts")
+    xml = solarweb.template("http", "http://x/api.php")["xml"]
+    check("speicher_modus=\\v" in xml and "Enyaq Ladestand" in xml, "Loxone template has the new values")
+    last = solarweb.read_json(solarweb.LAST)
+    solarweb.write_json(solarweb.LAST, dict(last, fetched=now - 5 * 86400, tried=now + 300))
+    solarweb.update(make=FakeClient, send=lambda m: "", now=now + 330)
+    check("speicher_modus" not in solarweb.state()["values"], "old battery level -> no battery advice")
+    solarweb.save(json.dumps({"consumption_enabled": False, "advisor_enabled": False}))
+    check(not solarweb.load_config()["consumption_enabled"], "switched off stays off")
+    solarweb.update(make=FakeClient, send=lambda m: "", now=now + 360)
+    check("verbrauch_prognose_heute_kwh" not in solarweb.state()["values"], "off -> no forecast")
+    for bad in ({"battery_kw": "x"}, {"battery_min_soc": 99}, {"car_ready": "25:00"}):
+        try:
+            solarweb.save(json.dumps(bad))
+            check(False, "save should reject %s" % bad)
+        except ValueError:
+            check(True, "save rejects %s" % bad)
 
 
 def main():

@@ -7,5 +7,5 @@ if [ -z "$LBHOMEDIR" ]; then
     LBHOMEDIR="$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)"
 fi
 export LBHOMEDIR
-PYTHONUTF8=1 python3 "$LBHOMEDIR/bin/plugins/solarweb/solarweb.py" cron >/dev/null 2>&1
+PYTHONUTF8=1 python3 "$LBHOMEDIR/bin/plugins/strommanager/solarweb.py" cron >/dev/null 2>&1
 exit 0

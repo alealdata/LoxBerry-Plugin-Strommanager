@@ -35,7 +35,11 @@ Bei **Miniserver Generation 2 ab Loxone Config 16** prüft der Miniserver beim A
 **Netzkosten & Gesamtpreis** (optional)
 - Wählst du dein **Netzgebiet/Netzbetreiber**, rechnet das Plugin Netzentgelt, Netzverlust und Abgaben (Elektrizitätsabgabe, Ökostrom-Förderbeitrag, Gebrauchsabgabe) auf den Energiepreis und gibt den **Gesamtpreis** `gesamt_ct` (inkl. 20 % USt) aus, dazu `netzkosten_ct`, `abgaben_ct` und die monatlichen `fixkosten_monat_eur` (Messentgelt, Grund- und Ökostrompauschale).
 - Formel: `gesamt = (Börse + Energie-Aufschlag + Netznutzung + Netzverlust + Abgaben) × (1 + MwSt)`.
-- Die Netztarife kommen aus einer mitgelieferten Tabelle (Werte der E-Control-Systemnutzungsentgelte, Stand 2026) und lassen sich pro Feld überschreiben. Mit **„Tarife aktualisieren"** holt das Plugin eine neue Tabelle online nach (ohne Plugin-Update); CLI: `solarweb.py update-tarife`. Bitte die Werte mit deiner Netzabrechnung abgleichen.
+- Die Netzpreise kommen aus einer mitgelieferten Tabelle (E-Control, Netzebene 7) und lassen sich pro Feld überschreiben. Enthalten sind **2026** und **2027** (SNE-T-V 2027); die Umstellung passiert automatisch am 1.1.2027. Der zeitabhängige **Niedertarif** (Sommer 10–16 Uhr, ab Oktober 2027 Winter 23–5 Uhr) wird berücksichtigt.
+- **Aktualisierung:** Das Plugin prüft wöchentlich, ob in diesem Repository eine neuere Tabelle liegt; „Netzpreise aktualisieren" prüft sofort. Direkt bei der E-Control gibt es keine maschinenlesbare Quelle, neue Verordnungen werden deshalb hier eingepflegt.
+- Annahme 2027: Erneuerbaren-Förderbeitrag und -Förderpauschale sind ausgesetzt (Nationalratsbeschluss Dezember 2026). Bitte mit der Netzabrechnung abgleichen.
+
+**Preisverlauf:** Diagramme für gestern bis morgen (je Stunde) und die letzten 30 Tage (Tagesmittel), Bezug gesamt und Lieferung.
 
 ## Einrichtung
 
@@ -45,20 +49,29 @@ Bei **Miniserver Generation 2 ab Loxone Config 16** prüft der Miniserver beim A
    - Vorlage für Virtuelle Eingänge herunterladen und in Loxone Config importieren (HTTP- oder UDP/MQTT-Variante), oder
    - die **Wetterseite** als Weblink in der App einbinden (Link aus dem Reiter kopieren und in Loxone Config als Weblink-Baustein / „Web Page" auf eine Visualisierungsseite legen).
 
-## Verbrauchsprognose (Anwesenheit)
+## PV-Prognose
 
-Optional lernt das Plugin den Hausverbrauch aus der **Anwesenheit** und sagt ihn voraus – als Basis fürs Lastmanagement zusammen mit PV-Prognose und Preisen.
+Ist das Plugin **PV Solcast NG** installiert, wird dessen Prognose (Stundenwerte, P10/P90) mit der von Fronius zusammengeführt. Beide werden mit dem Verhältnis Ist/Prognose der letzten zwei Tage korrigiert (`pv_korrektur_proz`), damit z. B. Schnee auf den Modulen nicht zu falschen Erwartungen führt.
 
-- Im Reiter **Einstellungen** „Hausverbrauch aus Anwesenheit lernen" aktivieren.
-- Loxone sendet zwei Werte per **Virtuellem Ausgang** (Senden bei Änderung) an das Plugin:
-  - Anwesenheit 0/1: `…/api.php?key=<key>&ingest=presence&value=<v>` (vom CentralPresence)
-  - Hauslast kW: `…/api.php?key=<key>&ingest=load&value=<v>` (Energieflussmonitor, Ausgang *Cpwr*)
-- Das Plugin zeichnet alle 5 Minuten eine Stichprobe auf (rollierende Historie in `data/plugins/strommanager/consumption.jsonl`, ca. 70 Tage) und lernt ein **Stundenprofil je Tagestyp** (Werktag/Wochenende), getrennt für „jemand da" / „niemand da" plus die Anwesenheitswahrscheinlichkeit je Stunde.
-- Ausgegebene Werte: Hauslast jetzt, Verbrauch heute bisher, Prognose Rest heute / heute gesamt / morgen, gelernte Tage, Lernphase. Die Prognose braucht ein paar Tage Daten (bis dahin „Lernphase").
-- **Prognose-Abgleich:** Das Plugin merkt sich je Tag die Modell-Prognose fürs Tagesganze und vergleicht sie mit dem tatsächlichen Verbrauch (`data/plugins/strommanager/consumption_days.json`). Daraus ergeben sich *Prognose-Treffer* (% = 100 − mittlerer prozentualer Fehler über abgeschlossene Tage), *mittlere Abweichung* (kWh) sowie *gestern* (tatsächlich vs. Prognose).
-- **Auto-Ladestand (SOC):** Zusätzlich lassen sich bis zu zwei Fahrzeug-SOC an das Plugin senden (`…&ingest=soc1&value=<v>` bzw. `soc2`), z. B. vom E-Auto-Addon. Sie werden als *Ladestand Auto 1/2* (%) ausgegeben (App-Seite + Loxone-Wert) – Basis für die Ladeempfehlung.
+## Verbrauchstrend
 
-## Ladeempfehlung
+- Der Stundenverbrauch der letzten 60 Tage kommt aus **Solar.web** (schrittweise beim Abruf geladen, `history.json`). Eine Lernphase entfällt.
+- Autoladen wird vom Grundverbrauch getrennt. Der Grundverbrauch folgt den letzten Tagen (Kälte, Ferien), das Autoladen dem üblichen Umfang, höchstens aber dem Bedarf der Autos zuhause.
+- **Anwesenheit** von Personen und Autos: Das Plugin lernt, um wieviel der Verbrauch dabei abweicht. Loxone sendet sie per Virtuellem Ausgang (Adressen im Reiter Einstellungen): `presence`, `persons`, `load`, `soc1`, `home1`, `soc2`, `home2`.
+- Die Treffsicherheit steht in der Übersicht. Einzelne Ladevorgänge lassen sich nur grob vorhersagen.
+
+## Autos
+
+Auto 1 kommt aus Loxone (`soc1`, `home1`). Auto 2 liest das Plugin direkt aus dem **Stellantis**-Plugin (Ladestand, Reichweite, Akku, zuhause, lädt), ersatzweise aus Loxone.
+
+## Handlungsempfehlungen
+
+- **Speicher** (`speicher_modus`): `0` Normalbetrieb, `1` halten, `2` aus dem Netz laden. Dafür wird für alle Stunden mit bekanntem Preis der günstigste Fahrplan berechnet und mit dem Normalbetrieb verglichen; unter 10 ct Vorteil bleibt es beim Normalbetrieb. Kapazität wird aus der Historie ermittelt, Reserve, Leistung und Abnutzung sind einstellbar.
+- **Autos** (`auto1_laden_jetzt`, `auto2_laden_jetzt`, `…_laden_zeit`): günstigste Stunden bis zur eingestellten Uhrzeit, eigener PV-Überschuss zählt mit dem Lieferpreis.
+- **Geräte** (`geraete_jetzt`, `geraete_zeit`): günstigstes 2-Stunden-Fenster.
+- Hinweis bei negativem Lieferpreis. Das Plugin schaltet nichts selbst.
+
+## Ladesignal
 
 Aus Gesamtpreis/Börse, PV-Überschuss (aktuelle Einspeisung) und den Auto-SOC leitet das Plugin ein einfaches Signal fürs Lastmanagement ab:
 
@@ -84,7 +97,7 @@ Einstellbar sind die Günstig-Schwelle (ct/kWh Gesamtpreis), die PV-Überschuss-
 ## Entwicklung / Tests
 
 Die Logik steckt in `bin/` (reines Python 3, Standardbibliothek; MQTT über `paho`):
-`client.py` (Login & Abruf), `weather.py` (Werteberechnung), `prices.py` (Börsenpreise), `page.py` (App-Seite), `solarweb.py` (CLI/Cron).
+`client.py` (Login & Abruf), `weather.py` (Werteberechnung), `prices.py` (Börsen- und Netzpreise), `pv.py`, `consumption.py`, `vehicles.py`, `advisor.py` (Empfehlungen), `charts.py` (Diagramme), `page.py` (App-Seite), `solarweb.py` (CLI/Cron).
 
 ```
 python tests/test_solarweb.py

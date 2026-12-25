@@ -3,6 +3,8 @@ import datetime
 import re
 from html import escape
 
+import charts
+
 WD = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
 SUN = '<circle cx="24" cy="24" r="8"/><path d="M24 6v5M24 37v5M6 24h5M37 24h5M11.3 11.3l3.5 3.5M33.2 33.2l3.5 3.5M36.7 11.3l-3.5 3.5M14.8 33.2l-3.5 3.5"/>'
@@ -18,8 +20,8 @@ SHAPES = {
 }
 
 CSS = """
-:root{--bg:#0b1433;--surface:#121d45;--surface-2:#0f1a3e;--line:#22306a;--ink:#eef1ff;--muted:#a9b3d9;--pv:#f7e463;--pv-text:#f7e463;--forecast:#2a3a7a;--import:#ff7a5e;--battery:#8c9bff;--rain:#8c9bff}
-:root[data-theme=light]{--bg:#f4f6fc;--surface:#fff;--surface-2:#eef1fa;--line:#d3d9ee;--ink:#0b1433;--muted:#4a5480;--pv-text:#7a6400;--forecast:#c4cbea;--import:#c2331a;--battery:#3b4fd8;--rain:#3b4fd8}
+:root{--bg:#0b1433;--surface:#121d45;--surface-2:#0f1a3e;--line:#22306a;--ink:#eef1ff;--muted:#a9b3d9;--pv:#f7e463;--pv-text:#f7e463;--forecast:#2a3a7a;--import:#ff7a5e;--battery:#8c9bff;--rain:#8c9bff;--export:#2fbf9b;--ch-ink:#a9b3d9;--ch-grid:#22306a}
+:root[data-theme=light]{--bg:#f4f6fc;--surface:#fff;--surface-2:#eef1fa;--line:#d3d9ee;--ink:#0b1433;--muted:#4a5480;--pv-text:#7a6400;--forecast:#c4cbea;--import:#c2331a;--battery:#3b4fd8;--rain:#3b4fd8;--export:#0e7c82;--ch-ink:#4a5480;--ch-grid:#d3d9ee}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 "Red Hat Text",system-ui,"Segoe UI",Roboto,sans-serif}
 main{max-width:1240px;margin:0 auto;padding:16px}
 h1,h2,.fig,.xl{font-family:"Red Hat Display",system-ui,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
@@ -52,10 +54,12 @@ footer{color:var(--muted);font-size:13px;margin:16px 4px}
 .chip{display:flex;align-items:center;gap:8px;background:var(--surface-2);border-radius:999px;padding:6px 14px;font-size:14px}
 .cdot{width:9px;height:9px;border-radius:50%;flex:none}.con{background:var(--export)}.coff{background:var(--off,#5a6cb8)}
 .chip b{font-family:"Red Hat Display";font-variant-numeric:tabular-nums}
+.pch{--ch-a:var(--import);--ch-b:var(--export)}.ech{--ch-a:var(--pv-text);--ch-b:var(--battery)}h3{font-size:16px;margin:20px 0 8px}
+.tip{background:var(--surface-2);border-radius:16px;padding:12px 16px;margin-top:10px;border-left:4px solid var(--line)}.tip.on{border-color:var(--export)}.tip b{display:block;font-size:18px}
 .export{color:var(--export)}.import{color:var(--import)}
 @media(max-width:560px){.nodes{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:520px){li{grid-template-columns:52px 34px 38px 1fr 38px;padding:8px}li .t{display:none}.xl{font-size:38px}}
-"""
+""" + charts.CSS
 
 NODE_PV = '<svg viewBox="0 0 48 48"><g class="s"><circle cx="24" cy="24" r="8"/><path d="M24 7v4M24 37v4M7 24h4M37 24h4M12 12l3 3M33 33l3 3M36 12l-3 3M15 33l-3 3"/></g></svg>'
 NODE_EXP = '<svg viewBox="0 0 48 48"><path d="M24 6v24M14 20l10 10 10-10M10 40h28"/></svg>'
@@ -81,7 +85,7 @@ def headline(v):
     if v.get("wetter_text") is None:
         return "Noch keine Wetterdaten"
     s = "%s, %s" % (v["wetter_text"], num(v.get("temperatur"), 0, "°C"))
-    h, m = v.get("ertrag_heute"), v.get("ertrag_morgen")
+    h, m = v.get("pv_prognose_heute_kwh", v.get("ertrag_heute")), v.get("pv_prognose_morgen_kwh", v.get("ertrag_morgen"))
     if h is not None and m is not None and max(h, m) > 0:
         if m >= h * 1.15:
             s += " – morgen mehr Sonnenstrom"
@@ -127,6 +131,21 @@ def energy_card(v, labels):
     return '<section class="card flow"><h2>Jetzt im Haus</h2><div class="nodes">%s</div>%s</section>' % (cells, dev)
 
 
+def advice_card(tips):
+    if not tips:
+        return ""
+    return ('<section class="card flow"><h2>Was jetzt tun?</h2>%s</section>'
+            % "".join('<div class="tip%s"><b>%s</b><span class="lab">%s</span></div>' % (" on" if t.get("aktiv") else "", escape(t["titel"]), escape(t["text"])) for t in tips))
+
+
+def charts_card(pics):
+    out = ""
+    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen")):
+        if pics.get(key):
+            out += '<section class="card flow %s"><h2>%s</h2>%s</section>' % (cls, head, pics[key])
+    return out
+
+
 def price_card(v):
     g = v.get
     if g("boerse_ct") is None:
@@ -167,7 +186,7 @@ def price_card(v):
             % ("".join(main), ('<div class="dev">%s</div>' % tag) if tag else "", factsHtml))
 
 
-def consumption_card(v):
+def consumption_card(v, labels=None):
     g = v.get
     if g("verbrauch_jetzt_kw") is None and g("verbrauch_prognose_heute_kwh") is None:
         return ""
@@ -189,9 +208,9 @@ def consumption_card(v):
         gp = (" (Prog. %s)" % num(g("verbrauch_gestern_prognose_kwh"), 1, "kWh")) if g("verbrauch_gestern_prognose_kwh") is not None else ""
         facts.append(("gestern", num(g("verbrauch_gestern_kwh"), 1, "kWh") + gp))
     if g("soc_auto1_proz") is not None:
-        facts.append(("Auto 1 Ladestand", num(g("soc_auto1_proz"), 0, "%")))
+        facts.append(((labels or {}).get("soc_auto1_proz") or "Auto 1 Ladestand", num(g("soc_auto1_proz"), 0, "%")))
     if g("soc_auto2_proz") is not None:
-        facts.append(("Auto 2 Ladestand", num(g("soc_auto2_proz"), 0, "%")))
+        facts.append(((labels or {}).get("soc_auto2_proz") or "Auto 2 Ladestand", num(g("soc_auto2_proz"), 0, "%")))
     if g("verbrauch_tage") is not None:
         facts.append(("gelernte Tage", num(g("verbrauch_tage"), 0)))
     tag = ""
@@ -226,17 +245,20 @@ def recommend_card(v):
             % ("".join(main), grund))
 
 
-def render(v, fetched, now, error="", labels=None):
+def render(v, fetched, now, error="", labels=None, pics=None, tips=None):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
            '<meta name="robots" content="noindex"><meta http-equiv="refresh" content="300"><title>Wetter</title><style>%s</style></head>\n<body><main>' % CSS,
            "<h1>%s</h1>" % escape(headline(v))]
     if not g("daten_ok"):
         out.append('<p class="warn">Die Daten sind nicht aktuell%s</p>' % (": " + escape(error) if error else "."))
+    out.append(advice_card(tips))
     out.append(energy_card(v, labels))
     out.append(price_card(v))
-    out.append(consumption_card(v))
-    out.append(recommend_card(v))
+    out.append(consumption_card(v, labels))
+    out.append(charts_card(pics or {}))
+    if not tips:
+        out.append(recommend_card(v))
     if g("wetter_text") is not None:
         facts = [("Wind", num(g("wind"), 1, "m/s")), ("Niederschlag", num(g("niederschlag"), 1, "mm")), ("Einstrahlung", num(g("einstrahlung"), 0, "W/m²")),
                  ("Sonnenaufgang", g("sonnenaufgang") or "–"), ("Sonnenuntergang", g("sonnenuntergang") or "–")]
@@ -244,10 +266,11 @@ def render(v, fetched, now, error="", labels=None):
                    % (icon(g("wetter_code", 0), g("wetter_text")), num(g("temperatur"), 0, "°C"), escape(g("wetter_text")),
                       "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, escape(b)) for a, b in facts)))
         out.append('<section class="card pv"><h2>Sonnenstrom</h2><div class="two"><div><div class="lab">Erwartet heute</div><div class="xl">%s</div></div>'
-                   '<div><div class="lab">Erwartet morgen</div><div class="fig">%s</div></div></div>' % (num(g("ertrag_heute"), 1, "kWh"), num(g("ertrag_morgen"), 1, "kWh")))
-        if g("ertrag_heute") and g("produktion_heute") is not None:
-            done = g("produktion_heute") / g("ertrag_heute") * 100
-            rest = "Prognose erreicht" if g("ertrag_rest") == 0 else "noch etwa %s erwartet" % num(g("ertrag_rest"), 1, "kWh")
+                   '<div><div class="lab">Erwartet morgen</div><div class="fig">%s</div></div></div>' % (num(g("pv_prognose_heute_kwh", g("ertrag_heute")), 1, "kWh"), num(g("pv_prognose_morgen_kwh", g("ertrag_morgen")), 1, "kWh")))
+        whole, rest_kwh = g("pv_prognose_heute_kwh", g("ertrag_heute")), g("pv_prognose_rest_kwh", g("ertrag_rest"))
+        if whole and g("produktion_heute") is not None:
+            done = g("produktion_heute") / whole * 100
+            rest = "Prognose erreicht" if not rest_kwh else "noch etwa %s erwartet" % num(rest_kwh, 1, "kWh")
             out.append('<div class="bar"><i style="width:%.0f%%"></i></div><div class="lab">%s erzeugt, %s</div>' % (min(100, done), num(g("produktion_heute"), 1, "kWh"), rest))
         out.append("</section>")
     rows = [(n, g("tag%d_temp_min" % n), g("tag%d_temp_max" % n)) for n in range(9) if g("tag%d_code" % n) is not None]

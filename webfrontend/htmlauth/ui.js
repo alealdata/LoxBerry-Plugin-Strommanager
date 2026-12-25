@@ -46,7 +46,7 @@
       cls = "warn"; msg = "<b>Daten sind nicht aktuell.</b> " + (s.error ? esc(s.error) : "") + " Letzter Abruf " + ago(s.fetched, now) + ".";
     } else {
       cls = ""; var head = has("wetter_text") ? esc(val("wetter_text")) + ", " + fnum(val("temperatur")) + " °C" : "Daten aktuell";
-      msg = "<b>" + head + "</b><br>Letzter Abruf " + ago(s.fetched, now) + " · Prognose heute " + fnum(val("ertrag_heute"), 1) + " kWh, morgen " + fnum(val("ertrag_morgen"), 1) + " kWh.";
+      msg = "<b>" + head + "</b><br>Letzter Abruf " + ago(s.fetched, now) + " · PV-Prognose heute " + fnum(has("pv_prognose_heute_kwh") ? val("pv_prognose_heute_kwh") : val("ertrag_heute"), 1) + " kWh, morgen " + fnum(has("pv_prognose_morgen_kwh") ? val("pv_prognose_morgen_kwh") : val("ertrag_morgen"), 1) + " kWh.";
     }
     box = el('<div class="sw-state ' + cls + '">' + msg + "</div>");
     wrap.appendChild(box);
@@ -54,28 +54,67 @@
     if (STATE.mqtt_error) wrap.appendChild(el('<div class="sw-state warn">MQTT: ' + esc(STATE.mqtt_error) + "</div>"));
     if (STATE.prices_error) wrap.appendChild(el('<div class="sw-state warn">Börsenpreise: ' + esc(STATE.prices_error) + "</div>"));
 
+    var adv = STATE.advice || [], ch = STATE.charts || {}, T = STATE.tarife || {}, cs = STATE.consumption || {};
+    if (adv.length) {
+      wrap.appendChild(el('<div class="sw-card"><h3>Was jetzt tun?</h3><div class="sw-tips">' + adv.map(function (t) {
+        return '<div class="sw-tip' + (t.aktiv ? " on" : "") + '"><b>' + esc(t.titel) + "</b>" + esc(t.text) + "</div>";
+      }).join("") + '</div><p class="sw-muted">Berechnet aus Strompreis, PV- und Verbrauchsprognose sowie Ladestand. Das Plugin schaltet nichts selbst.</p></div>'));
+    } else if (cfg.advisor_enabled && has("boerse_ct")) {
+      wrap.appendChild(el('<div class="sw-state warn"><b>Noch keine Empfehlungen.</b> Dafür braucht das Plugin mindestens 3 Tage Verbrauchshistorie aus Solar.web; sie wird beim Abruf automatisch geladen.</div>'));
+    }
+
+    function fig(label, key, digits, unit, cls) { return has(key) ? '<div class="sw-fig ' + (cls || "") + '"><span class="sw-muted">' + esc(label) + "</span><b>" + fnum(val(key), digits) + " " + esc(unit) + "</b></div>" : ""; }
+    function card(title, inner) { return el('<div class="sw-card"><h3>' + title + "</h3>" + inner + "</div>"); }
+    function figs() { return '<div class="sw-figs">' + Array.prototype.join.call(arguments, "") + "</div>"; }
+
     if (has("pv_w") || has("verbrauch_w") || has("batterie_soc")) {
-      var figs = [];
-      if (has("pv_w")) figs.push('<div class="sw-fig sw-pv"><span class="sw-muted">PV</span><b>' + fnum(val("pv_w")) + " W</b></div>");
-      if (has("verbrauch_w")) figs.push('<div class="sw-fig"><span class="sw-muted">Verbrauch</span><b>' + fnum(val("verbrauch_w")) + " W</b></div>");
-      if (val("einspeisung_w")) figs.push('<div class="sw-fig sw-exp"><span class="sw-muted">Einspeisung</span><b>' + fnum(val("einspeisung_w")) + " W</b></div>");
-      else if (has("bezug_w")) figs.push('<div class="sw-fig sw-imp"><span class="sw-muted">Bezug</span><b>' + fnum(val("bezug_w")) + " W</b></div>");
-      if (has("batterie_soc")) figs.push('<div class="sw-fig sw-bat"><span class="sw-muted">Batterie</span><b>' + fnum(val("batterie_soc")) + " %</b></div>");
-      wrap.appendChild(el('<div class="sw-card"><h3>Jetzt im Haus</h3><div class="sw-figs">' + figs.join("") + "</div></div>"));
+      wrap.appendChild(card("Jetzt im Haus", figs(fig("PV", "pv_w", 0, "W", "sw-pv"), fig("Verbrauch", "verbrauch_w", 0, "W"),
+        val("einspeisung_w") ? fig("Einspeisung", "einspeisung_w", 0, "W", "sw-exp") : fig("Bezug", "bezug_w", 0, "W", "sw-imp"),
+        fig("Speicher", "batterie_soc", 0, "%", "sw-bat"))));
     }
 
     if (has("boerse_ct")) {
-      var pf = [];
-      if (has("gesamt_ct")) pf.push('<div class="sw-fig sw-imp"><span class="sw-muted">Gesamt (inkl. Netz &amp; Abgaben)</span><b>' + fnum(val("gesamt_ct"), 1) + " ct</b></div>");
-      if (has("bezug_ct")) pf.push('<div class="sw-fig"><span class="sw-muted">Energie (Bezug)</span><b>' + fnum(val("bezug_ct"), 1) + " ct</b></div>");
-      if (has("lieferung_ct")) pf.push('<div class="sw-fig sw-exp"><span class="sw-muted">Lieferung</span><b>' + fnum(val("lieferung_ct"), 1) + " ct</b></div>");
-      pf.push('<div class="sw-fig"><span class="sw-muted">Börse</span><b>' + fnum(val("boerse_ct"), 2) + " ct</b></div>");
-      if (has("boerse_guenstig")) pf.push('<div class="sw-fig"><span class="sw-muted">Lage</span><b>' + (val("boerse_guenstig") ? "günstig" : "teuer") + "</b></div>");
-      if (has("netzkosten_ct")) pf.push('<div class="sw-fig"><span class="sw-muted">Netzkosten</span><b>' + fnum(val("netzkosten_ct"), 2) + " ct</b></div>");
-      if (has("abgaben_ct")) pf.push('<div class="sw-fig"><span class="sw-muted">Abgaben</span><b>' + fnum(val("abgaben_ct"), 2) + " ct</b></div>");
-      if (has("fixkosten_monat_eur")) pf.push('<div class="sw-fig"><span class="sw-muted">Fixkosten</span><b>' + fnum(val("fixkosten_monat_eur"), 2) + " €/Mon</b></div>");
-      wrap.appendChild(el('<div class="sw-card"><h3>Strompreis (Börse Österreich)</h3><div class="sw-figs">' + pf.join("") + '</div><p class="sw-muted">Netto-Börsenpreis (EPEX Spot); Gesamtpreis inkl. Netzentgelt, Abgaben und USt.</p></div>'));
+      var g = STATE.grid;
+      var pc = card("Strompreis", figs(fig("Bezug gesamt (Netz, Abgaben, USt)", "gesamt_ct", 1, "ct", "sw-imp"), fig("davon Energie (inkl. USt)", "bezug_ct", 1, "ct"),
+          fig("Lieferung", "lieferung_ct", 1, "ct", "sw-exp"), fig("Börse netto", "boerse_ct", 2, "ct"))
+        + (ch.preis ? '<h4>Verlauf gestern bis morgen</h4><div class="sw-pch">' + ch.preis + "</div>" : "")
+        + (ch.preis_tage ? '<h4>Letzte 30 Tage</h4><div class="sw-pch">' + ch.preis_tage + "</div>" : "")
+        + (g ? "<h4>Netzpreise laut E-Control: " + esc(g.name) + '</h4><div class="sw-grid2">'
+            + [["Netznutzung" + (g.niedertarif ? " (Niedertarif)" : ""), fnum(g.netznutzung_ct, 2) + " ct"], ["Netzverlust", fnum(g.netzverlust_ct, 3) + " ct"],
+               ["Elektrizitätsabgabe", fnum(g.elektrizitaetsabgabe_ct, 2) + " ct"], ["Erneuerbaren-Förderbeitrag", fnum(g.oekostrom_foerderbeitrag_ct, 2) + " ct"],
+               ["Fixkosten im Monat (inkl. USt)", fnum(val("fixkosten_monat_eur"), 2) + " €"]].map(function (x) { return "<div><span>" + esc(x[0]) + "</span><b>" + x[1] + "</b></div>"; }).join("")
+            + '</div><p class="sw-muted">Tarif ' + esc(g.stand || T.stand) + ", netto je kWh" + (T.naechste ? "; ab " + esc(T.naechste.split("-").reverse().join(".")) + " gelten automatisch die neuen Werte" : "")
+            + ". Zuletzt auf neue Netzpreise geprüft: " + ago(T.geprueft, now) + (T.fehler ? ' <span class="sw-err">(' + esc(T.fehler) + ")</span>" : "") + "." + (g.hinweis ? " " + esc(g.hinweis) : "") + "</p>"
+            + '<div class="sw-btns"><button type="button" class="sw-btn" id="sw-tarife">Netzpreise aktualisieren</button></div>'
+          : '<p class="sw-muted">Für den Gesamtpreis im Reiter Einstellungen dein Netzgebiet wählen.</p>'));
+      if (g) pc.querySelector("#sw-tarife").addEventListener("click", updateTarife);
+      wrap.appendChild(pc);
     }
+
+    if (has("pv_prognose_heute_kwh") || has("verbrauch_prognose_heute_kwh")) {
+      var notes = [];
+      if (has("pv_korrektur_proz")) notes.push("PV-Prognose mit " + fnum(val("pv_korrektur_proz")) + " % gewichtet – so viel der Vorhersage kam in den letzten zwei Tagen wirklich (z. B. weniger bei Schnee auf den Modulen).");
+      if (has("solcast_heute_kwh")) notes.push("Solcast unkorrigiert: heute " + fnum(val("solcast_heute_kwh"), 1) + " kWh, morgen " + fnum(val("solcast_morgen_kwh"), 1) + " kWh.");
+      if (has("verbrauch_grund_kwh")) notes.push("Verbrauch pro Tag: " + fnum(val("verbrauch_grund_kwh"), 1) + " kWh Haus + " + fnum(val("verbrauch_laden_kwh"), 1) + " kWh Autoladen" + (has("verbrauch_trend_proz") ? ", Trend Haus " + (val("verbrauch_trend_proz") > 0 ? "+" : "") + fnum(val("verbrauch_trend_proz")) + " %" : "") + ".");
+      var ef = cs.effekte || {}, nm = cs.namen || ["Auto 1", "Auto 2"], lab = { anwesend: "Jemand", auto1: nm[0], auto2: nm[1] };
+      Object.keys(ef).forEach(function (k) { notes.push(lab[k] + " zuhause: Verbrauch " + (ef[k]["1"] >= 0 ? "+" : "") + ef[k]["1"] + " %, unterwegs " + (ef[k]["0"] >= 0 ? "+" : "") + ef[k]["0"] + " %."); });
+      if (has("verbrauch_prognose_treffer")) notes.push("Treffsicherheit der Verbrauchsprognose: " + fnum(val("verbrauch_prognose_treffer")) + " % über die letzten zwei Wochen.");
+      wrap.appendChild(card("PV und Verbrauch", figs(fig("PV heute", "pv_prognose_heute_kwh", 1, "kWh", "sw-pv"), fig("PV morgen", "pv_prognose_morgen_kwh", 1, "kWh", "sw-pv"),
+          fig("Verbrauch heute", "verbrauch_prognose_heute_kwh", 1, "kWh"), fig("Verbrauch morgen", "verbrauch_prognose_morgen_kwh", 1, "kWh"), fig("Bilanz morgen", "bilanz_morgen_kwh", 1, "kWh"))
+        + (ch.energie ? '<h4>Heute und morgen</h4><div class="sw-ech">' + ch.energie + "</div>" : "") + '<p class="sw-muted">' + notes.map(esc).join("<br>") + "</p>"));
+    }
+
+    var names = cs.namen || [cfg.car1_name, cfg.car2_name], cars = "";
+    [1, 2].forEach(function (i) {
+      if (!has("soc_auto" + i + "_proz")) return;
+      var soc = val("soc_auto" + i + "_proz"), home = val("auto" + i + "_zuhause"), info = [];
+      if (home != null) info.push(home ? "zuhause" : "unterwegs");
+      if (val("auto" + i + "_laedt")) info.push("lädt gerade");
+      if (has("auto" + i + "_reichweite_km")) info.push(fnum(val("auto" + i + "_reichweite_km")) + " km Reichweite");
+      info.push("Bedarf bis " + fnum(cfg.recommend_soc_target) + " %: " + fnum(val("auto" + i + "_bedarf_kwh"), 1) + " kWh");
+      cars += '<div class="sw-car"><div><b>' + esc(names[i - 1] || "Auto " + i) + "</b> " + fnum(soc) + ' %</div><div class="sw-bar"><i style="width:' + Math.max(0, Math.min(100, soc)) + '%"></i></div><div class="sw-muted">' + esc(info.join(" · ")) + "</div></div>";
+    });
+    if (cars) wrap.appendChild(card("Autos", '<div class="sw-cars">' + cars + "</div>"));
 
     if (has("produktion_heute") || has("produktion_monat") || has("produktion_jahr") || has("autark") || has("erloes_heute")) {
       var st = [];
@@ -90,14 +129,20 @@
 
     var rows = STATE.meta.filter(function (m) { return has(m.key); })
       .map(function (m) { return "<tr><td>" + esc(m.label) + '</td><td class="n">' + (m.num ? fnum(val(m.key), /kWh|m\/s|mm/.test(m.unit) ? 1 : (/W|%|°|min/.test(m.unit) ? 0 : 2)) : esc(val(m.key))) + " " + esc(m.unit) + "</td></tr>"; });
-    var card = el('<div class="sw-card"><h3>Alle Werte</h3><div class="sw-btns"><button class="sw-btn sw-big" id="sw-refresh">Jetzt abrufen</button></div><div class="sw-tablewrap"><table><tbody>' + (rows.join("") || '<tr><td class="sw-muted">Noch keine Werte</td></tr>') + "</tbody></table></div></div>");
-    card.querySelector("#sw-refresh").addEventListener("click", function (e) {
+    var all = el('<div class="sw-card"><h3>Alle Werte</h3><div class="sw-btns"><button class="sw-btn sw-big" id="sw-refresh">Jetzt abrufen</button></div><details><summary>Tabelle mit allen Werten anzeigen</summary><div class="sw-tablewrap"><table><tbody>' + (rows.join("") || '<tr><td class="sw-muted">Noch keine Werte</td></tr>') + "</tbody></table></div></details></div>");
+    all.querySelector("#sw-refresh").addEventListener("click", function (e) {
       e.target.disabled = true; e.target.textContent = "Rufe ab …";
       api("refresh").then(function (d) { toast(d.error ? d.error : "Daten abgerufen", !!d.error); return load(); })
         .catch(function (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = "Jetzt abrufen"; });
     });
-    wrap.appendChild(card);
+    wrap.appendChild(all);
     return wrap;
+  }
+
+  function updateTarife(ev) {
+    ev.target.disabled = true;
+    api("update_tarife").then(function (r) { toast(r.neu ? "Neue Netzpreise geladen (Tarif " + r.stand + ")" : "Netzpreise sind aktuell (Tarif " + r.stand + ")"); return load(); })
+      .catch(function (e) { toast(e.message, true); ev.target.disabled = false; });
   }
 
   // -------------------------------------------------------------- Einstellungen
@@ -164,7 +209,7 @@
     });
     var gridCard = el('<div class="sw-card"><h3>Netzkosten & Gesamtpreis</h3>'
       + field("", '<label class="sw-check"><input type="checkbox" id="g-en"' + (c.grid_enabled ? " checked" : "") + "> Netzentgelte und Abgaben einrechnen (Gesamtpreis berechnen)</label>")
-      + field("Netzgebiet / Netzbetreiber", '<select class="sw-input" id="g-area">' + opts + "</select>", "Werte aus E-Control SNE-V, Stand " + esc(T.stand || "?") + '. Mit „Tarife aktualisieren" neu laden.')
+      + field("Netzgebiet / Netzbetreiber", '<select class="sw-input" id="g-area">' + opts + "</select>", "Werte aus E-Control SNE-V, Stand " + esc(T.stand || "?") + '. Neue Tabellen holt das Plugin wöchentlich von selbst, „Netzpreise aktualisieren" sofort.')
       + '<div class="sw-form" style="margin-top:4px;">'
       + field("Netznutzung (ct/kWh, netto)", '<input class="sw-input" id="g-nn" type="number" step="0.01" value="' + esc(gof("netznutzung_ct")) + '" placeholder="Gebiet">')
       + field("Netzverlust (ct/kWh)", '<input class="sw-input" id="g-nv" type="number" step="0.01" value="' + esc(gof("netzverlust_ct")) + '" placeholder="' + esc(nn(T.netzverlust_default_ct, 0.5)) + '">')
@@ -175,54 +220,59 @@
       + field("Grundpauschale (€/Jahr)", '<input class="sw-input" id="g-gp" type="number" step="0.01" value="' + esc(gof("grundpauschale_jahr_eur")) + '" placeholder="' + esc(nn(tfx.grundpauschale_jahr_eur, 0)) + '">')
       + field("Ökostrompauschale (€/Jahr)", '<input class="sw-input" id="g-op" type="number" step="0.01" value="' + esc(gof("oekostrompauschale_jahr_eur")) + '" placeholder="' + esc(nn(tfx.oekostrompauschale_jahr_eur, 0)) + '">')
       + "</div>"
-      + '<div class="sw-btns"><button type="button" class="sw-btn" id="g-upd">Tarife aktualisieren</button></div>'
+      + field("", '<label class="sw-check"><input type="checkbox" id="g-snap"' + (c.grid_snap ? " checked" : "") + "> Zeitabhängigen Netz-Niedertarif berücksichtigen (Sommer 10–16 Uhr, ab Oktober 2027 Winter 23–5 Uhr)</label>")
+      + '<div class="sw-btns"><button type="button" class="sw-btn" id="g-upd">Netzpreise aktualisieren</button></div>'
       + '<p class="sw-muted">Leere Felder übernehmen die Werte des Netzgebiets bzw. die Vorgaben. Gesamtpreis = (Börse + Energie-Aufschlag + Netznutzung + Netzverlust + Abgaben) × (1 + MwSt). Fixkosten (Messentgelt, Pauschalen) kommen als Monatsbetrag dazu. Bitte mit deiner Netzabrechnung abgleichen.</p></div>');
     var areaSel = gridCard.querySelector("#g-area"), nnIn = gridCard.querySelector("#g-nn");
     function setNnPh() { var o = areaSel.options[areaSel.selectedIndex]; var m = o && o.text.match(/\(([\d.,]+) ct\)/); nnIn.placeholder = m ? m[1] : "Gebiet"; }
     setNnPh();
     areaSel.addEventListener("change", setNnPh);
-    gridCard.querySelector("#g-upd").addEventListener("click", function (ev) {
-      ev.target.disabled = true;
-      api("update_tarife").then(function (r) { toast("Tarife aktualisiert (Stand " + (r.stand || "?") + ", " + (r.gebiete || 0) + " Gebiete)"); return load(); })
-        .catch(function (e) { toast(e.message, true); ev.target.disabled = false; });
-    });
+    gridCard.querySelector("#g-upd").addEventListener("click", updateTarife);
 
-    var cs = STATE.consumption || null;
-    var consStatus = !c.consumption_enabled ? ""
-      : (!cs ? "Aktiviert – beim nächsten 5-Minuten-Lauf beginnt die Aufzeichnung."
-             : (cs.have_live ? "" : "Noch keine Live-Werte von Loxone empfangen. ")
-               + (cs.lernphase ? ("Lernphase: " + (cs.days || 0) + " von 7 Tagen gelernt (" + (cs.samples || 0) + " Messpunkte).")
-                               : ((cs.days || 0) + " Tage gelernt, " + (cs.samples || 0) + " Messpunkte – Prognose aktiv.")));
-    var ingP = API_BASE + "?key=" + encodeURIComponent(c.key || "") + "&ingest=presence&value=<v>";
-    var ingL = API_BASE + "?key=" + encodeURIComponent(c.key || "") + "&ingest=load&value=<v>";
-    var consCard = el('<div class="sw-card"><h3>Verbrauchsprognose (Anwesenheit)</h3>'
-      + field("", '<label class="sw-check"><input type="checkbox" id="c-en"' + (c.consumption_enabled ? " checked" : "") + "> Hausverbrauch aus Anwesenheit lernen und vorhersagen</label>")
-      + (consStatus ? '<p class="sw-muted">' + esc(consStatus) + "</p>" : "")
-      + "<p>Loxone sendet zwei Werte an das Plugin – lege dafür zwei <b>Virtuelle Ausgänge</b> an (Senden bei Änderung):</p>"
-      + '<div class="sw-link"><code>' + esc(ingP) + '</code><button type="button" class="sw-btn" data-copy="' + esc(ingP) + '">Kopieren</button></div>'
-      + '<p class="sw-muted">Anwesenheit 0/1 – vom CentralPresence „Präsenz Zentral".</p>'
-      + '<div class="sw-link"><code>' + esc(ingL) + '</code><button type="button" class="sw-btn" data-copy="' + esc(ingL) + '">Kopieren</button></div>'
-      + '<p class="sw-muted">Gesamte Hauslast in kW – vom Energieflussmonitor, Ausgang „Cpwr". &lt;v&gt; sendet den Zahlenwert. Die Prognose braucht ein paar Tage Daten (bis dahin „Lernphase").</p></div>');
+    var cs = STATE.consumption || {};
+    var ing = [["presence", "Jemand zuhause (0/1)", "vom CentralPresence „Präsenz Zentral“"], ["persons", "Anzahl Personen zuhause", "optional"],
+      ["load", "Gesamte Hauslast in kW", "Energieflussmonitor „Cpwr“; im Befehl <v.2> verwenden, sonst rundet Loxone auf ganze kW"],
+      ["soc1", "Ladestand Auto 1 in %", ""], ["home1", "Auto 1 zuhause (0/1)", ""],
+      ["soc2", "Ladestand Auto 2 in %", "nur ohne Stellantis-Plugin nötig"], ["home2", "Auto 2 zuhause (0/1)", "nur ohne Stellantis-Plugin nötig"]];
+    var consCard = el('<div class="sw-card"><h3>Verbrauchstrend und Loxone-Eingaben</h3>'
+      + field("", '<label class="sw-check"><input type="checkbox" id="c-en"' + (c.consumption_enabled ? " checked" : "") + "> Hausverbrauch aus Historie, Anwesenheit und Autos vorhersagen</label>")
+      + '<p class="sw-muted">Der Verbrauch der letzten 60 Tage kommt automatisch aus Solar.web' + (cs.days ? " (" + cs.days + " Tage geladen)" : "") + ". Loxone liefert Anwesenheit und Ladestand über <b>Virtuelle Ausgänge</b>:</p>"
+      + ing.map(function (x) {
+          var u = API_BASE + "?key=" + encodeURIComponent(c.key || "") + "&ingest=" + x[0] + "&value=" + (x[0] === "load" ? "<v.2>" : "<v>");
+          return "<div><b>" + esc(x[1]) + "</b>" + (x[2] ? ' <span class="sw-muted">' + esc(x[2]) + "</span>" : "") + '<div class="sw-link"><code>' + esc(u) + '</code><button type="button" class="sw-btn" data-copy="' + esc(u) + '">Kopieren</button></div></div>';
+        }).join("") + "</div>");
+    var advCard = el('<div class="sw-card"><h3>Empfehlungen für Speicher und Autos</h3>'
+      + field("", '<label class="sw-check"><input type="checkbox" id="a-en"' + (c.advisor_enabled ? " checked" : "") + "> Handlungsempfehlungen berechnen</label>")
+      + field("", '<label class="sw-check"><input type="checkbox" id="a-gc"' + (c.battery_grid_charge ? " checked" : "") + "> Speicher darf aus dem Netz geladen werden</label>")
+      + '<div class="sw-form" style="margin-top:4px;">'
+      + field("Speicherkapazität (kWh)", '<input class="sw-input" id="a-bk" type="number" step="0.1" value="' + esc(c.battery_kwh || "") + '" placeholder="' + esc(cs.batterie_kwh ? cs.batterie_kwh + " (ermittelt)" : "automatisch") + '">', "Leer = aus der Historie ermittelt.")
+      + field("Reserve im Speicher (%)", '<input class="sw-input" id="a-bs" type="number" step="1" value="' + esc(c.battery_min_soc) + '">')
+      + field("Lade-/Entladeleistung (kW)", '<input class="sw-input" id="a-bp" type="number" step="0.5" value="' + esc(c.battery_kw) + '">')
+      + field("Abnutzung (ct je entladener kWh)", '<input class="sw-input" id="a-bw" type="number" step="0.5" value="' + esc(c.battery_wear_ct) + '">', "Verhindert Empfehlungen für winzige Preisunterschiede.")
+      + field("Name Auto 1", '<input class="sw-input" id="a-n1" value="' + esc(c.car1_name) + '">') + field("Akku Auto 1 (kWh)", '<input class="sw-input" id="a-k1" type="number" step="0.1" value="' + esc(c.car1_kwh) + '">')
+      + field("Name Auto 2", '<input class="sw-input" id="a-n2" value="' + esc(c.car2_name) + '">', "Bei installiertem Stellantis-Plugin automatisch.") + field("Akku Auto 2 (kWh)", '<input class="sw-input" id="a-k2" type="number" step="0.1" value="' + esc(c.car2_kwh) + '">', "Das Stellantis-Plugin liefert den Wert selbst.")
+      + field("Ladeleistung der Wallbox (kW)", '<input class="sw-input" id="a-cp" type="number" step="0.1" value="' + esc(c.car_kw) + '">') + field("Autos fertig bis (HH:MM)", '<input class="sw-input" id="a-cr" value="' + esc(c.car_ready) + '">')
+      + "</div>" + field("", '<label class="sw-check"><input type="checkbox" id="a-so"' + (c.solcast_enabled ? " checked" : "") + "> Prognose des Plugins PV Solcast NG verwenden (falls installiert)</label>") + "</div>");
     consCard.querySelectorAll("[data-copy]").forEach(function (b) {
       b.addEventListener("click", function () { var t = b.getAttribute("data-copy"); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast("Kopiert"); }, function () { window.prompt("Adresse kopieren:", t); }); });
     });
 
-    var rc = el('<div class="sw-card"><h3>Ladeempfehlung</h3>'
-      + field("", '<label class="sw-check"><input type="checkbox" id="r-en"' + (c.recommend_enabled ? " checked" : "") + "> Ladeempfehlung berechnen (PV-Überschuss / günstiger Strom)</label>")
+    var rc = el('<div class="sw-card"><h3>Ladesignal für Loxone</h3>'
+      + field("", '<label class="sw-check"><input type="checkbox" id="r-en"' + (c.recommend_enabled ? " checked" : "") + "> Einfaches Ladesignal für die Wallbox berechnen (PV-Überschuss / günstiger Strom)</label>")
       + '<div class="sw-form" style="margin-top:4px;">'
       + field("Günstig-Schwelle (ct/kWh, Gesamtpreis)", '<input class="sw-input" id="r-pc" type="number" step="0.5" value="' + esc(nn(c.recommend_price_ct, 20)) + '">')
       + field("PV-Überschuss ab (W Einspeisung)", '<input class="sw-input" id="r-pv" type="number" step="100" value="' + esc(nn(c.recommend_pv_surplus_w, 1400)) + '">')
       + field("SOC-Ziel (%)", '<input class="sw-input" id="r-st" type="number" step="5" value="' + esc(nn(c.recommend_soc_target, 80)) + '">')
       + "</div>"
-      + '<p class="sw-muted">Empfehlung = 2 (PV-Überschuss), wenn die Einspeisung ≥ Schwelle ist; sonst 1 (günstig), wenn der Gesamtpreis ≤ Schwelle ist; sonst 0. Nur solange ein Auto-SOC unter dem Ziel liegt (oder kein SOC bekannt). Kommt als Loxone-Wert <code>laden_jetzt</code> / <code>laden_empfehlung</code> für Wallbox bzw. EnergyManager.</p></div>');
+      + '<p class="sw-muted">Empfehlung = 2 (PV-Überschuss), wenn die Einspeisung ≥ Schwelle ist; sonst 1 (günstig), wenn der Ladeplan eines Autos jetzt läuft (ohne Ladeplan: Gesamtpreis ≤ Schwelle); sonst 0. Nur solange ein Auto-SOC unter dem Ziel liegt (oder kein SOC bekannt). Kommt als Loxone-Wert <code>laden_jetzt</code> / <code>laden_empfehlung</code> für Wallbox bzw. EnergyManager.</p></div>');
 
     var frag = document.createDocumentFragment();
-    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr); frag.appendChild(pwCard); frag.appendChild(gridCard); frag.appendChild(consCard); frag.appendChild(rc);
+    frag.appendChild(form); frag.appendChild(mq); frag.appendChild(pr); frag.appendChild(pwCard); frag.appendChild(gridCard); frag.appendChild(advCard); frag.appendChild(rc); frag.appendChild(consCard);
     var bar = el('<div class="sw-savebar" hidden><span>Änderungen noch nicht gespeichert.</span><button class="sw-btn sw-big" id="f-save">Speichern</button></div>');
     frag.appendChild(bar);
 
     function mark() { bar.hidden = false; }
-    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark); pwCard.addEventListener("input", mark); gridCard.addEventListener("input", mark); consCard.addEventListener("input", mark); rc.addEventListener("input", mark);
+    form.addEventListener("input", mark); mq.addEventListener("input", mark); pr.addEventListener("input", mark); pwCard.addEventListener("input", mark); gridCard.addEventListener("input", mark); consCard.addEventListener("input", mark); rc.addEventListener("input", mark); advCard.addEventListener("input", mark);
     function pf(id, d) { var x = parseFloat(String(pr.querySelector(id).value).replace(",", ".")); return isNaN(x) ? d : x; }
     bar.querySelector("#f-save").addEventListener("click", function (e) {
       var cfg = {
@@ -251,6 +301,7 @@
       });
       cfg.price_windows = windows;
       cfg.grid_enabled = gridCard.querySelector("#g-en").checked;
+      cfg.grid_snap = gridCard.querySelector("#g-snap").checked;
       cfg.grid_area = gridCard.querySelector("#g-area").value;
       var ov = {};
       function gov(id, k) { var x = String(gridCard.querySelector(id).value).replace(",", ".").trim(); if (x !== "") { var n = parseFloat(x); if (!isNaN(n)) ov[k] = n; } }
@@ -259,6 +310,12 @@
       gov("#g-gp", "grundpauschale_jahr_eur"); gov("#g-op", "oekostrompauschale_jahr_eur");
       cfg.grid_override = ov;
       cfg.consumption_enabled = consCard.querySelector("#c-en").checked;
+      function av(id) { return String(advCard.querySelector(id).value).trim(); }
+      cfg.advisor_enabled = advCard.querySelector("#a-en").checked;
+      cfg.battery_grid_charge = advCard.querySelector("#a-gc").checked;
+      cfg.solcast_enabled = advCard.querySelector("#a-so").checked;
+      cfg.battery_kwh = av("#a-bk") || 0; cfg.battery_min_soc = av("#a-bs"); cfg.battery_kw = av("#a-bp"); cfg.battery_wear_ct = av("#a-bw");
+      cfg.car1_name = av("#a-n1"); cfg.car1_kwh = av("#a-k1"); cfg.car2_name = av("#a-n2"); cfg.car2_kwh = av("#a-k2"); cfg.car_kw = av("#a-cp"); cfg.car_ready = av("#a-cr");
       function rf(sel, d) { var x = parseFloat(String(rc.querySelector(sel).value).replace(",", ".")); return isNaN(x) ? d : x; }
       cfg.recommend_enabled = rc.querySelector("#r-en").checked;
       cfg.recommend_price_ct = rf("#r-pc", 20);

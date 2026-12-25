@@ -7,6 +7,7 @@ a captcha is never bypassed, and error texts never contain URLs (they can carry 
 import http.cookiejar
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,7 +16,7 @@ from html.parser import HTMLParser
 BASE = "https://www.solarweb.com"
 PORTAL_HOST = "www.solarweb.com"
 LOGIN_HOST = "login.fronius.com"
-USER_AGENT = "LoxBerry-Plugin-Strommanager/0.4"
+USER_AGENT = "LoxBerry-Plugin-Strommanager/0.8"
 TIMEOUT = 30
 
 
@@ -168,6 +169,31 @@ class Client:
             return data
         except (ValueError, KeyError, TypeError):
             raise SolarwebError("Solarweb liefert unerwartete Daten – stimmt die Anlagen-ID?") from None
+
+    def day_chart(self, pv_id, day):
+        """5-minute history of one day -> {"load": [24 x kWh], "pv": [24 x kWh], "n": number of points}"""
+        url, ctype, text = self.request("%s/Chart/GetChartNew?pvSystemId=%s&year=%d&month=%d&day=%d&interval=day&view=consumption"
+                                        % (BASE, urllib.parse.quote(pv_id), day.year, day.month, day.day))
+        if "json" not in ctype and not text.lstrip().startswith("{"):
+            raise NotLoggedIn("Solarweb verlangt eine Anmeldung")
+        try:
+            series = {s.get("id"): s.get("data") or [] for s in json.loads(text)["settings"]["series"]}
+            load, pv, stamps = [0.0] * 24, [0.0] * 24, set()
+            soc = [p for p in series.get("StateOfChargeAggregated", []) if p[1] is not None]
+            out = {p[0]: p[1] or 0 for p in series.get("FromBattToConsumer", [])}
+            # energy delivered while the level falls: gives the usable battery size
+            falling = [(out[a[0]] / 12000.0, a[1] - b[1]) for a, b in zip(soc, soc[1:]) if b[1] < a[1] and out.get(a[0], 0) > 150]
+            for name, target in (("FromGenToConsumer", load), ("FromBattToConsumer", load), ("FromGridToConsumer", load), ("FromGen", pv)):
+                for ts, watt in series.get(name, []):
+                    if watt is None:
+                        continue
+                    target[time.localtime(ts / 1000).tm_hour] += watt / 12000.0
+                    if target is load:
+                        stamps.add(ts)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise SolarwebError("Solarweb liefert keinen lesbaren Tagesverlauf") from None
+        return {"load": [round(x, 3) for x in load], "pv": [round(x, 3) for x in pv], "n": len(stamps),
+                "batt": [round(sum(x[0] for x in falling), 2), round(sum(x[1] for x in falling), 1)]}
 
     def fetch(self, pv_id, user, password):
         """-> {"weather", "production" or None, "compare" or None}; logs in only when the saved session has ended"""
