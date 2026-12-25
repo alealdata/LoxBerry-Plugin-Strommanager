@@ -60,7 +60,7 @@ def advice(rows, stufe, flat, sun, actions, now):
         return ["vorbei"]
     open_ = [r["ts"] for r in rows if r["ts"] + 3600 > now]
     out = []
-    for text, stamps in actions:
+    for text, stamps, *_ in actions:
         hit = [t for t in open_ if t in stamps]
         if hit:
             out.append(text if len(hit) == len(open_) else "%s %s" % (text, advisor.spans(hit, now).replace("morgen ", "").replace("–00:00", "–24:00")))

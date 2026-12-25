@@ -68,6 +68,17 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 | `ww_heizen_jetzt`, `ww_solltemp` | Warmwasserbereitung |
 | `ww_patrone_freigabe` | Heizstab |
 
+### Wallbox nach Ladeplan
+
+`wb_eco_kw` ist die Ladeleistung, die der Plan für diese Stunde vorsieht (sonst 0), `wb_max_kw` die Obergrenze: im Plan dieselbe Leistung, außerhalb 0, ohne verlässlichen Plan die volle Leistung. Den Sonnenstrom ergänzt Loxone selbst, weil es ihn sekundengenau kennt:
+
+| Eingang am Wallbox Manager | Baustein Formel |
+|---|---|
+| `Peco` | `MAX(I1;I2)` mit I1 = Überschuss, I2 = `wb_eco_kw` |
+| `Pmax` | `MIN(I1;MAX(I2;I3))` mit I1 = bisheriger Wert (z. B. Lastmanager), I2 = Überschuss, I3 = `wb_max_kw` |
+
+Sieh eine Taste „Sofort laden" vor, die `Pmax` auf den bisherigen Wert schaltet, und überwache `lebenszeichen` (ändert sich alle 5 Minuten). Schritt für Schritt steht es im Reiter „Loxone & App".
+
 Bei veralteten Messwerten gibt das Plugin neutrale Werte aus. Fällt der LoxBerry ganz aus, behält Loxone den letzten Wert: die Anbindung deshalb über einen Schalter „Automatik" führen und `alter_min` überwachen.
 
 ## Warmwasser als Speicher
@@ -76,9 +87,17 @@ Aus Inhalt, Mindest- und Höchsttemperatur berechnet das Plugin die gespeicherte
 
 ## Heizung nach Außentemperatur
 
-Mit der Stundenvorhersage aus **Weather4Lox** (an den aktuellen Messwert angeglichen) schätzt das Plugin den Strombedarf der Heizung für 24 Stunden und morgen. Den Bedarf je Grad lernt es aus den Messwerten der Wärmepumpen, bis dahin gilt der Wert aus dem Verbrauchstrend. Bei Luft-Wärmepumpen zählt auch, dass sie bei milder Luft weniger Strom brauchen (angenommen 2,7 % je Grad).
+Mit der Stundenvorhersage aus **Weather4Lox** (an den aktuellen Messwert angeglichen) berechnet das Plugin den Strombedarf der Heizung je Stunde, für 24 Stunden und für morgen.
+
+**Heizkennlinie:** Je Tag gehört zum gemessenen Strom der Wärmepumpe (kWh) das Tagesmittel der Außentemperatur. Daraus lernt das Plugin, unter welcher Temperatur geheizt wird (`heiz_grenze_gelernt`) und wie viel Strom jedes Grad kälter kostet (`heiz_je_grad_kwh`). Die Prognose wird mit den letzten sieben Tagen abgeglichen. Zeichnet der gewählte Loxone-Zähler seinen Stand auf (Statistik), werden die letzten Monate einmal übernommen und danach täglich ergänzt. Sonst dauert das Lernen sieben Tage; bis dahin gilt der Wert aus dem Verbrauchstrend. Mit Kennlinie rechnet auch die Verbrauchsprognose die Heizung getrennt vom übrigen Haus.
+
+**Estrich als Speicher:** Der Fahrplan zeigt die Heizleistung je Stunde und die zusätzlich im Estrich gespeicherte Wärme (`estrich_kwh`). Mit Fläche und Dicke wird die Speichermenge berechnet (rund 0,036 kWh je m² und Grad bei 6,5 cm), sonst aus „Haus hält die Wärme". Vorheizen zählt mit der gemessenen Leistung der Wärmepumpe zur Viertelstundenspitze. Bei Luft-Wärmepumpen zählt auch, dass sie bei milder Luft weniger Strom brauchen (angenommen 2,7 % je Grad).
 
 Daraus entsteht `heiz_modus`: `2` vorheizen (billige oder milde Stunden, vor einem Kälteeinbruch), `1` normal, `0` absenken, solange das Haus vorgeheizt ist. `heiz_anhebung_k` ist dieselbe Empfehlung als Sollwert-Verschiebung. Raumtemperatur und Frostschutz regelt weiterhin Loxone bzw. die Heizung.
+
+## Plan und Wirklichkeit
+
+Zu Beginn jeder Stunde hält das Plugin fest, was der Fahrplan für Autos, Warmwasser und Heizung vorsieht, und vergleicht es danach mit den gemessenen kWh. Die Übersicht zeigt die letzten 24 Stunden; für Loxone gibt es `plan_treffer_proz`, `plan_ausserhalb_kwh` und `plan_mehrkosten_eur`. Sonnenstrom außerhalb des Plans zählt nicht als Mehrkosten.
 
 ## Preise
 
@@ -115,7 +134,11 @@ Daraus entsteht `heiz_modus`: `2` vorheizen (billige oder milde Stunden, vor ein
 - **Speicher** (`speicher_modus`): `0` Normalbetrieb, `1` halten, `2` aus dem Netz laden, `3` Überschuss zuerst einspeisen und den Speicher später laden (dann ist `em_max_speicher_kw` 0,1). Der günstigste Fahrplan wird mit dem Normalbetrieb verglichen; unter 10 ct Vorteil bleibt es beim Normalbetrieb.
 - **Autos** (`auto1_laden_jetzt`, `…_laden_zeit`, `…_laden_kw`): günstigste Stunden bis zur eingestellten Uhrzeit.
 - **Geräte** (`geraete_jetzt`, `geraete_zeit`): günstigstes 2-Stunden-Fenster.
-- **Bezug oder Lieferung:** Für 1 kWh Überschuss vergleicht das Plugin Einspeisen, Speicher (nach Verlust und Abnutzung), Autos und Warmwasser. Werte: `ueberschuss_rat`, `ueberschuss_rat_nr` (0 einspeisen, 1 Speicher, 2 Auto, 3 Warmwasser), `speicher_wert_ct`, `eigenverbrauch_vorteil_ct` (negativ = Einspeisen bringt mehr, als der Bezug kostet).
+- **Energiefahrplan:** Grafik von jetzt bis zum letzten bekannten Preis: Preiszonen, je Gerät eine Zeile mit den geplanten Zeiten (orange Netzstrom, grün Sonnenstrom, grau Speicher versorgt das Haus), der Füllstand von Speicher, Autos und Warmwasser als Linie, unten die höchste Viertelstunde je Stunde mit der Grenze. Wärmepumpen- und Geräteleistung ohne eigene Messung sind Annahmen (Geräte 2 kW).
+- **Mindestlaufzeiten:** Autos, Warmwasser, Vorheizen und Geräte bleiben nach dem Start mindestens so viele Stunden eingeplant (Einstellungen, Wann laden?). Ausnahmen: Warmwasser unter der Mindesttemperatur, volle Speicher, erreichte Bezugsgrenze und ein Auto, das sonst bis zur Abfahrt nicht voll würde.
+- **Warnung beim Laden:** `laden_warnung` (1/0) und `laden_warnung_text`, wenn ein Auto außerhalb des Plans mindestens 2 ct teurer lädt oder der Netzbezug über der geplanten Spitze liegt.
+- **Günstigste Zeiten:** Reicht der PV-Überschuss nicht, plant das Plugin Autos, Speicher, Warmwasser, Vorheizen und Geräte in die billigsten Stunden. Alle halten zusammen eine Leistungsgrenze ein, damit die höchste Viertelstunde (Leistungspreis) klein bleibt; mehr Leistung plant es nur, wenn die Ersparnis größer ist als der Leistungspreis. Gilt noch kein Leistungspreis, rechnet die Planung mit dem nächsten bekannten (abschaltbar unter Strompreis, „Leistungspreis und Niedertarif“); Rechnung und Lastmanager bleiben davon unberührt. Wert: `spitze_plan_kw`.
+- **Wohin mit PV-Überschuss:** Nur bei Überschuss, sonst ist `ueberschuss_rat_nr` −1. Einspeisen wird erst ab 2 ct Vorteil empfohlen. Für 1 kWh Überschuss vergleicht das Plugin Einspeisen, Speicher (nach Verlust und Abnutzung), Autos und Warmwasser. Werte: `ueberschuss_rat`, `ueberschuss_rat_nr` (0 einspeisen, 1 Speicher, 2 Auto, 3 Warmwasser), `speicher_wert_ct`, `eigenverbrauch_vorteil_ct` (negativ = Einspeisen bringt mehr, als der Bezug kostet).
 - Hinweis bei negativem Lieferpreis.
 
 ## Preiszonen

@@ -221,15 +221,27 @@ def charge_need(cars):
     return need if known else None
 
 
-def backtest(days, stored, temps=None):
+def without_heating(days, heat):
+    """usable() days without the measured electricity of the heat pumps, or None when too many days lack it"""
+    out = [(d, [max(0.0, x - y) for x, y in zip(base, heat["h"][d])], ch) for d, base, ch in days if d in heat["h"]]
+    return out if len(out) >= max(LEARN_ENOUGH, 0.8 * len(days)) else None
+
+
+def backtest(days, stored, temps=None, rest=None, soll=None):
     """Yesterday-type forecast against reality -> (hit %, mean deviation kWh). Stored morning forecasts win over recomputed ones."""
     errs, absd = [], []
     for i in range(max(LEARN_ENOUGH, len(days) - BACKTEST_TAGE), len(days)):
         real = sum(days[i][1]) + sum(days[i][2])
         f = stored.get(days[i][0])
         if f is None:
-            m = build_model(days[:i], None, temps)
-            f = level_for(m, (temps or {}).get(days[i][0])) + m["charge"]
+            if rest and days[i][0] in (soll or {}):
+                m = build_model([d for d in rest if d[0] < days[i][0]])
+                f = m["level"] + m["charge"] + soll[days[i][0]] if m["days"] else None
+            else:
+                m = build_model(days[:i], None, temps)
+                f = level_for(m, (temps or {}).get(days[i][0])) + m["charge"]
+            if f is None:
+                continue
         if real > 0:
             errs.append(abs(f - real) / real)
             absd.append(abs(f - real))
@@ -238,9 +250,10 @@ def backtest(days, stored, temps=None):
     return max(0.0, 100 - 100 * sum(errs) / len(errs)), sum(absd) / len(absd)
 
 
-def compute(history, presence, stored, live, cars, now, temps=None, limit=None, pv_hours=None):
+def compute(history, presence, stored, live, cars, now, temps=None, limit=None, pv_hours=None, heat=None):
     """live = {"load","presence","persons"} already checked for age. -> (values, {"load","base"} with 48 hourly kWh each or None, status)
-    `stored` ({date: forecast of the day}) gets today's first forecast."""
+    `stored` ({date: forecast of the day}) gets today's first forecast.
+    heat = {"h": {date: [24 kWh measured]}, "kommt": 48 expected kWh, "soll": {date: kWh}, "k": kWh per degree}: heating is forecast on its own."""
     dt = datetime.datetime.fromtimestamp(now)
     today, tomorrow = dt.date().isoformat(), (dt.date() + datetime.timedelta(days=1)).isoformat()
     yesterday = (dt.date() - datetime.timedelta(days=1)).isoformat()
@@ -256,7 +269,8 @@ def compute(history, presence, stored, live, cars, now, temps=None, limit=None, 
         v["personen"] = int(persons)
     temps = temps or {}
     days = usable(history, today, threshold(limit))
-    model = build_model(days, presence, temps)
+    bare = without_heating(days, heat) if heat else None
+    model = build_model(bare, presence) if bare else build_model(days, presence, temps)
     v["verbrauch_tage"], v["verbrauch_lernphase"] = model["days"], int(model["days"] < MIN_DAYS)
     status = {"days": model["days"], "lernphase": model["days"] < MIN_DAYS, "have_live": live.get("load") is not None,
               "effekte": {k: {str(s): round(x * 100 - 100) for s, x in e["faktor"].items()} for k, e in model.get("effects", {}).items()}}
@@ -267,6 +281,8 @@ def compute(history, presence, stored, live, cars, now, temps=None, limit=None, 
     day = history.get(today) or {}
     done = [float(x) for x in day.get("load") or []]
     base0, base1 = base_hours(model, today, state, h, temps.get(today)), base_hours(model, tomorrow, temp=temps.get(tomorrow))
+    if bare:
+        base0, base1 = [x + y for x, y in zip(base0, heat["kommt"])], [x + y for x, y in zip(base1, heat["kommt"][24:])]
     need = charge_need(cars)
     after = sum(model["charge_shape"][h + 1:]) + model["charge_shape"][h] * left      # usual share of the day still to come
     ch0 = model["charge"] * after if need is None else min(model["charge"] * after, need)
@@ -288,14 +304,16 @@ def compute(history, presence, stored, live, cars, now, temps=None, limit=None, 
     v["verbrauch_prognose_rest_kwh"] = round(sum(rest), 2)
     v["verbrauch_prognose_heute_kwh"] = round(total, 2)
     v["verbrauch_prognose_morgen_kwh"] = round(sum(morgen), 2)
-    v["verbrauch_grund_kwh"], v["verbrauch_laden_kwh"] = round(model["level"], 1), round(model["charge"], 1)
+    v["verbrauch_grund_kwh"], v["verbrauch_laden_kwh"] = round(model["level"] + (sum(heat["kommt"][:24]) if bare else 0.0), 1), round(model["charge"], 1)
     if len(days) >= 14:
         a = [sum(d[1]) for d in days[-7:]]
         b = [sum(d[1]) for d in days[-28:-7]]
         v["verbrauch_trend_proz"] = round((sum(a) / len(a)) / (sum(b) / len(b)) * 100 - 100)
     if model.get("heiz"):
         v["verbrauch_je_grad_kwh"] = round(model["heiz"][0] * TEMP_DAEMPFUNG, 2)
-    hit, dev = backtest(days, stored, temps)
+    elif bare:
+        v["verbrauch_je_grad_kwh"] = round(heat["k"], 2)
+    hit, dev = backtest(days, stored, temps, bare, (heat or {}).get("soll"))
     if hit is not None:
         v["verbrauch_prognose_treffer"], v["verbrauch_prognose_abw_kwh"] = round(hit), round(dev, 1)
     if days[-1][0] == yesterday:
@@ -306,4 +324,4 @@ def compute(history, presence, stored, live, cars, now, temps=None, limit=None, 
     for k in sorted(stored)[:-60]:
         stored.pop(k)
     status["treffer"] = v.get("verbrauch_prognose_treffer")
-    return v, {"load": past + [now_part + rest[0]] + rest[1:] + morgen, "base": base0 + base1, "spitzen": model["spitzen"]}, status
+    return v, {"load": past + [now_part + rest[0]] + rest[1:] + morgen, "base": base0 + base1, "spitzen": model["spitzen"], "heizung": heat["kommt"] if bare else None}, status

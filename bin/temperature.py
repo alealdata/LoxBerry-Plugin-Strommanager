@@ -12,7 +12,7 @@ import urllib.request
 URL = "https://dataset.api.hub.geosphere.at/v1/station/historical/klima-v2-1d?parameters=tl_mittel&station_ids=%s&start=%s&end=%s"
 STATIONS = {"oberoesterreich": 56, "linz": 56, "vorarlberg": 15, "kleinwalsertal": 15, "burgenland": 22, "steiermark": 30, "graz": 30, "tirol": 39,
             "innsbruck": 39, "kaernten": 48, "klagenfurt": 48, "niederoesterreich": 93, "salzburg": 145, "wien": 105}
-KEEP = 120
+KEEP = 400
 
 TEMP_VALUES = [
     ("temperatur_heute_mittel", "Tagesmittel heute", "°C", True),

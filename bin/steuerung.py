@@ -2,6 +2,7 @@
 
 Überschuss -> Energiemanager:  em_offset_kw an "O", em_min_soc_proz an "MinSoc", em_max_speicher_kw an "MaxSpwr"
 Netzbezug  -> Lastmanager:     lm_max_kw an "MaxP"
+Ladeplan   -> Wallbox Manager: wb_eco_kw an "Peco" (größerer Wert aus Überschuss und Plan), wb_max_kw als Obergrenze an "Pmax"
 Im Zweifel (keine aktuellen Daten) stehen hier immer die neutralen Werte des Normalbetriebs.
 """
 import datetime
@@ -16,6 +17,11 @@ VALUES = [
     ("em_grund", "Energiemanager Grund", "", False),
     ("lm_max_kw", "Lastmanager MaxP", "kW", True),
     ("lm_grund", "Lastmanager Grund", "", False),
+    ("wb_eco_kw", "Wallbox Ladeleistung laut Plan", "kW", True),
+    ("wb_max_kw", "Wallbox Obergrenze laut Plan", "kW", True),
+    ("wb_gesperrt", "Wallbox Netzladen gesperrt (1/0)", "", True),
+    ("wb_grund", "Wallbox Grund", "", False),
+    ("lebenszeichen", "Lebenszeichen (ändert sich alle 5 min)", "", True),
     ("ueberschuss_rest_kwh", "PV-Überschuss Rest heute (Prognose)", "kWh", True),
     ("ueberschuss_morgen_kwh", "PV-Überschuss morgen (Prognose)", "kWh", True),
 ]
@@ -67,4 +73,29 @@ def compute(cfg, values, limit, plan, hours, pv_hours, now):
         if fresh and low and low < top and values.get("boerse_guenstig") == 0 and not (plan or {}).get("netz_kw") and not values.get("ww_heizen_jetzt"):
             top, why = low, "teure Stunde"
         v["lm_max_kw"], v["lm_grund"] = round(max(1.0, top), 1), why
+    return v
+
+
+def wallbox(cfg, values, limit, plan, hours, blind, now):
+    """Charging power by plan for the Wallbox Manager. Without a reliable plan nothing is locked: wb_max_kw is then the full power.
+    blind = a car at home does not report its level. Sunshine is added in Loxone, which knows the surplus every second."""
+    full = float(limit or 2 * float(cfg.get("car_kw") or 11))
+    v = {"wb_eco_kw": 0.0, "wb_max_kw": round(full, 1), "wb_gesperrt": 0, "lebenszeichen": int(now // 60 % 60)}
+    known = [i for i in (1, 2) if values.get("auto%d_laden_jetzt" % i) is not None]
+    if not values.get("daten_ok") or not hours or not known:
+        v["wb_grund"] = "Kein Ladeplan: Laden ist nicht begrenzt"
+        return v
+    kw = (plan.get("auto_kw") or {}).get(hours[0]["ts"], 0.0) if hours[0]["ts"] <= now else 0.0
+    over = values.get("last_stufe", 0) >= 2
+    v["wb_eco_kw"] = 0.0 if over else round(min(kw, full), 1)
+    if blind:
+        v["wb_grund"] = "Ein Auto meldet keinen Ladestand: Laden ist nicht begrenzt"
+    elif over:
+        v["wb_max_kw"], v["wb_gesperrt"], v["wb_grund"] = 0.0, 1, "Bezugsgrenze überschritten"
+    elif kw > 0:
+        v["wb_max_kw"], v["wb_grund"] = v["wb_eco_kw"], "Laden laut Plan"
+    else:
+        later = [values["auto%d_laden_zeit" % i] for i in known if values.get("auto%d_laden_zeit" % i) not in (None, "unterwegs", "voll genug", "bei PV-Überschuss")]
+        v["wb_max_kw"], v["wb_gesperrt"] = 0.0, 1
+        v["wb_grund"] = "Nur Sonnenstrom, Netzladen laut Plan: " + later[0] if later else "Nur Sonnenstrom, kein Netzladen nötig"
     return v

@@ -131,18 +131,18 @@ def pv_year(actual, base, today):
     return best[0] if best else (0.0 if actual else None)
 
 
-def build(history, temps, k, pv_kwh, battery):
+def build(history, temps, k, pv_kwh, battery, grenze=HEIZGRENZE):
     """Model of a typical day per month -> {month: (24 import, 24 export)}; battery = (usable kWh, kW)"""
     days = [(d, e) for d, e in sorted(history.items()) if len(e.get("load") or []) == 24 and (e.get("n") or 0) >= 200][-56:]
     if len(days) < MIN_TAGE:
         return None
     level = sum(sum(e["load"]) for _, e in days) / len(days)
-    cold = [max(0.0, HEIZGRENZE - temps.get(d, TEMPERATUR[int(d[5:7]) - 1])) for d, _ in days]
+    cold = [max(0.0, grenze - temps.get(d, TEMPERATUR[int(d[5:7]) - 1])) for d, _ in days]
     mean_cold = sum(cold) / len(cold)
     shape = [sum(e["load"][h] for _, e in days) / len(days) / level if level else 1 / 24.0 for h in range(24)]
     out = {}
     for m in range(1, 13):
-        load = max(0.35 * level, level + (k or 0.0) * (max(0.0, HEIZGRENZE - TEMPERATUR[m - 1]) - mean_cold))
+        load = max(0.35 * level, level + (k or 0.0) * (max(0.0, grenze - TEMPERATUR[m - 1]) - mean_cold))
         sun = pv_kwh * PV_ANTEIL[m - 1] / 100 / (365.25 / 12)
         day, imp, exp, soc = [x * load for x in shape], [0.0] * 24, [0.0] * 24, 0.0
         for turn in range(2):                                       # the first round only settles the battery

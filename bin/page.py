@@ -3,6 +3,7 @@ import datetime
 from html import escape
 
 import charts
+import fahrplan
 
 WD = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
@@ -48,7 +49,8 @@ footer{color:var(--muted);font-size:13px;margin:16px 4px}
 .tip{background:var(--surface-2);border-radius:16px;padding:12px 16px;margin-top:10px;border-left:4px solid var(--line)}.tip.on{border-color:var(--export)}.tip b{display:block;font-size:18px}
 .export{color:var(--export)}.import{color:var(--import)}
 @media(max-width:520px){li{grid-template-columns:52px 34px 38px 1fr 38px;padding:8px}li .t{display:none}.xl{font-size:38px}}
-""" + charts.CSS + charts.FLOW_CSS
+.tip.bad{border-color:var(--import)}
+""" + charts.CSS + charts.FLOW_CSS + fahrplan.CSS
 
 
 def icon(code, label):
@@ -90,12 +92,12 @@ def advice_card(tips):
     if not tips:
         return ""
     return ('<section class="card flow"><h2>Was jetzt tun?</h2>%s</section>'
-            % "".join('<div class="tip%s"><b>%s</b><span class="lab">%s</span></div>' % (" on" if t.get("aktiv") else "", escape(t["titel"]), escape(t["text"])) for t in tips))
+            % "".join('<div class="tip%s"><b>%s</b><span class="lab">%s</span></div>' % (" bad" if t.get("art") == "warnung" else " on" if t.get("aktiv") else "", escape(t["titel"]), escape(t["text"])) for t in tips))
 
 
 def charts_card(pics):
     out = ""
-    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
+    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("heizung", "pch", "Heizung: Strombedarf nach Außentemperatur"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
         if pics.get(key):
             out += '<section class="card flow %s"><h2>%s</h2>%s</section>' % (cls, head, pics[key])
     return out
@@ -133,17 +135,43 @@ def zones_card(days):
     return '<section class="card flow"><h2>Preiszonen</h2>%s</section>' % "".join(out)
 
 
+def plan_card(p, w, pic=""):
+    """günstigste Zeiten für Netzstrom und die Viertelstundenspitze, die daraus entsteht"""
+    if not p or not w or not (p["zeilen"] or not w["ueberschuss"]):
+        return ""
+    out = []
+    if not w["ueberschuss"]:
+        out.append('<p class="lab">Derzeit kein PV-Überschuss. %s</p>' % ("Erwartet: %s." % escape(p["sonne"]) if p["sonne"] else "Bis %s wird keiner erwartet." % escape(p["bis"])))
+    if pic:
+        out.append(pic)
+    for r in p["zeilen"]:
+        facts = [r["zeit"]] + (["bis " + num(r["kw"], 1, "kW")] if r.get("kw") else []) + ([num(r["ct"], 1, "ct")] if r.get("ct") is not None else [])
+        out.append('<div class="tip%s"><b>%s</b><span class="lab">%s</span></div>' % (" on" if r["jetzt"] else "", escape(r["name"]), escape(" · ".join(facts))))
+    if p["spitze"]:
+        out.append('<p class="lab">Höchste Viertelstunde laut Plan: %s</p>' % num(p["spitze"], 1, "kW"))
+    return '<section class="card flow"><h2>Energiefahrplan</h2>%s</section>' % "".join(out)
+
+
+def compare_card(c, pic, v):
+    """Plan und Wirklichkeit der letzten 24 Stunden"""
+    if not c or not pic:
+        return ""
+    rows = "".join('<div class="tip%s"><b>%s</b><span class="lab">geplant %s · gemessen %s · %s%s</span></div>'
+                   % (" bad" if r["mehr"] >= 0.2 else "", escape(r["name"]), num(r["soll"], 1, "kWh"), num(r["ist"], 1, "kWh"), num(r["treffer"], 0, "%") + " im Plan", " · " + num(r["mehr"], 2, "€") + " Mehrkosten" if r["mehr"] >= 0.05 else "") for r in c["zeilen"])
+    return '<section class="card flow"><h2>Plan und Wirklichkeit</h2>%s%s</section>' % (pic, rows)
+
+
 def weigh_card(w, v):
     """Bezug oder Lieferung: was 1 kWh Überschuss jetzt wert ist"""
-    if not w:
+    if not w or not w["ueberschuss"]:
         return ""
     more = w["vorteil"] >= 0
     rows = "".join('<div class="tip%s"><b>%s</b><span class="lab">%s · %s</span></div>' % (" on" if r["beste"] else "", num(r["ct"], 1, "ct"), escape(r["name"]), escape(r["text"])) for r in w["zeilen"])
-    return ('<section class="card flow"><h2>Bezug oder Lieferung?</h2><div class="two"><div><div class="lab">Bezug kostet</div><div class="xl" style="color:var(--import)">%s</div></div>'
+    return ('<section class="card flow"><h2>Wohin mit PV-Überschuss?</h2><div class="two"><div><div class="lab">Bezug kostet</div><div class="xl" style="color:var(--import)">%s</div></div>'
             '<div><div class="lab">Lieferung bringt%s</div><div class="fig" style="color:var(--export)">%s</div></div><div><div class="lab">%s</div><div class="fig">%s</div></div></div>'
-            '<p class="lab">1 kWh Überschuss %s jetzt:</p>%s<p class="lab">Einspeisetarif: %s</p></section>'
+            '<p class="lab">1 kWh Überschuss bringt jetzt:</p>%s<p class="lab">Einspeisetarif: %s</p></section>'
             % (num(w["bezug"], 1, "ct"), " (geschätzt)" if v.get("lieferung_geschaetzt") else "", num(w["lieferung"], 1, "ct"), "Vorteil Eigenverbrauch" if more else "Vorteil Einspeisen",
-               num(abs(w["vorteil"]), 1, "ct"), "bringt" if w["ueberschuss"] else "brächte", rows, escape(v.get("lieferung_tarif") or "–")))
+               num(abs(w["vorteil"]), 1, "ct"), rows, escape(v.get("lieferung_tarif") or "–")))
 
 
 def storage_card(v, names=None):
@@ -168,6 +196,7 @@ def storage_card(v, names=None):
         out += card(escape((names or {}).get("ww_name") or "Warmwasserspeicher"), facts, g("ww_fuellung_proz"), "Beste Heizzeit: %s" % g("ww_zeit") if g("ww_zeit") else "")
     if g("heiz_noetig"):
         facts = [("außen, tiefster Wert 24 h", num(g("aussen_min_24h"), 0, "°C")), ("Strombedarf 24 h", num(g("heiz_bedarf_24h_kwh"), 1, "kWh"))]
+        facts += [(a, num(g(k), d, u)) for a, k, d, u in (("Strom gestern", "heiz_gestern_kwh", 1, "kWh"), ("je Grad kälter", "heiz_je_grad_kwh", 1, "kWh"), ("im Estrich gespeichert", "estrich_kwh", 1, "kWh")) if g(k) is not None]
         out += card("Heizung", facts, None, {0: "Absenken möglich.", 2: "Jetzt vorheizen."}.get(g("heiz_modus"), "Vorheizen: %s" % g("heiz_zeit") if g("heiz_zeit") else "Normalbetrieb."))
     return out
 
@@ -281,7 +310,7 @@ def recommend_card(v):
             % ("".join(main), grund))
 
 
-def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None, weigh=None, zones=None):
+def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None, weigh=None, zones=None, planned=None, compared=None):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
            '<meta name="robots" content="noindex"><meta http-equiv="refresh" content="300"><title>Strommanager</title><style>%s</style></head>\n<body><main>' % CSS,
@@ -290,7 +319,9 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=N
         out.append('<p class="warn">Die Daten sind nicht aktuell%s</p>' % (": " + escape(error) if error else "."))
     out.append(advice_card(tips))
     out.append(zones_card(zones))
+    out.append(plan_card(planned, weigh, (pics or {}).get("fahrplan") or ""))
     out.append(weigh_card(weigh, v))
+    out.append(compare_card(compared, (pics or {}).get("vergleich"), v))
     out.append(energy_card(v, (pics or {}).get("fluss")))
     out.append(recommend_card(v))
     out.append(storage_card(v, names))

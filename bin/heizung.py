@@ -1,18 +1,18 @@
 """Heizplan nach aktueller und vorhergesagter Außentemperatur.
 
-Je Stunde: Wärmebedarf = Heizgrenze minus Außentemperatur. Eine Luft-Wärmepumpe braucht dafür umso mehr Strom, je kälter es ist.
-Das Haus speichert Wärme für einige Stunden, deshalb darf der Bedarf in günstigere oder mildere Stunden vorgezogen werden.
-Der Strombedarf je Grad wird aus den Messwerten der Wärmepumpen gelernt (ersatzweise aus dem Verbrauchstrend).
+Je Stunde: Strombedarf = k · (Heizgrenze − Außentemperatur) / 24. Die Kennlinie kommt aus heizbedarf.py (gemessener Strom der Wärmepumpen),
+ersatzweise aus dem Verbrauchstrend. Der Estrich speichert Wärme für einige Stunden, deshalb darf der Bedarf in günstigere Stunden vorgezogen
+werden; bei einer Luft-Wärmepumpe auch in mildere, weil sie dann mehr Wärme je kWh Strom liefert.
 Das Plugin empfiehlt nur; Raumtemperatur und Frostschutz bleiben Sache der Regelung.
 """
 import datetime
 
 import advisor
+import fahrplan
 
-DEFAULTS = {"heiz_enabled": True, "heiz_grenze": 15.0, "heiz_puffer_h": 4.0, "heiz_hub_k": 1.0, "heiz_kw": 0.0, "heiz_luft": True}
-FLOATS = {"heiz_grenze": (5, 25), "heiz_puffer_h": (0, 24), "heiz_hub_k": (0, 5), "heiz_kw": (0, 50)}
-MIN_TAGE = 5
-MIN_N = 250                      # 5-minute points of a complete day
+DEFAULTS = {"heiz_enabled": True, "heiz_grenze": 15.0, "heiz_puffer_h": 4.0, "heiz_hub_k": 1.0, "heiz_kw": 0.0, "heiz_luft": True, "heiz_cop": 4.0, "estrich_m2": 0.0, "estrich_cm": 6.5}
+FLOATS = {"heiz_grenze": (5, 25), "heiz_puffer_h": (0, 24), "heiz_hub_k": (0, 5), "heiz_kw": (0, 50), "heiz_cop": (1, 8), "estrich_m2": (0, 2000), "estrich_cm": (2, 15)}
+ESTRICH_KWH = 0.0056              # heat of 1 m² screed, 1 cm thick, per K
 NAH_H = 6.0                      # the difference between measured and forecast temperature fades within these hours
 MARGE = 0.05                     # shifting must save at least this share
 VERLUST = 0.015                  # of the stored heat per hour
@@ -22,10 +22,13 @@ VALUES = [
     ("aussen_mittel_24h", "Außentemperatur Mittel nächste 24 h", "°C", True),
     ("heiz_bedarf_24h_kwh", "Heizung Strombedarf nächste 24 h", "kWh", True),
     ("heiz_bedarf_morgen_kwh", "Heizung Strombedarf morgen", "kWh", True),
-    ("heiz_je_grad_kwh", "Heizung Strom je Grad und Tag (gelernt)", "kWh", True),
     ("heiz_noetig", "Heizen nötig in den nächsten 24 h (1/0)", "", True),
     ("heiz_modus", "Heizung (0 absenken, 1 normal, 2 vorheizen)", "", True),
     ("heiz_anhebung_k", "Heizung Sollwert-Verschiebung", "K", True),
+    ("heiz_plan_kw", "Heizung geplante Leistung jetzt", "kW", True),
+    ("heiz_vorheizen_kwh", "Heizung Strom zum Vorheizen (geplant)", "kWh", True),
+    ("estrich_kwh", "Estrich gespeicherte Wärme", "kWh", True),
+    ("estrich_proz", "Estrich Füllstand", "%", True),
     ("heiz_zeit", "Heizung beste Zeit zum Vorheizen", "", False),
 ]
 
@@ -38,26 +41,22 @@ def cop_rel(temp, luft=True):
 def temperatures(hourly, measured, now):
     """forecast corrected with the temperature measured now -> {hour start: °C}"""
     first = int(now // 3600) * 3600
+    if first not in hourly and first + 3600 in hourly:                   # the forecast often starts with the next hour
+        hourly = {**hourly, first: hourly[first + 3600] if measured is None else measured}
     diff = measured - hourly[first] if measured is not None and first in hourly else 0.0
     return {ts: t + diff * max(0.0, 1 - (ts - first) / 3600.0 / NAH_H) for ts, t in hourly.items() if ts >= first}
 
 
-def learn(days, temps, cfg):
-    """-> (kWh electric per degree and day at 7 °C, days used) from the measured heat pumps"""
-    xy = xx = 0.0
-    n = 0
-    for d, e in days.items():
-        dev = [x for k, x in (e.get("geraete") or {}).items() if k in ("wp1", "wp2") and x.get("n", 0) >= MIN_N]
-        if not dev or temps.get(d) is None or temps[d] >= cfg["heiz_grenze"] - 1:
-            continue
-        x = (cfg["heiz_grenze"] - temps[d]) / cop_rel(temps[d], cfg["heiz_luft"])
-        xy, xx, n = xy + x * sum(sum(q["h"]) for q in dev), xx + x * x, n + 1
-    return (xy / xx if n >= MIN_TAGE and xy > 0 else None), n
-
-
 def demand(temp, k, cfg):
-    """heat for one hour, in kWh of electricity at 7 °C"""
-    return k * max(0.0, float(cfg["heiz_grenze"]) - temp) / 24.0
+    """heat for one hour, in kWh of electricity at 7 °C (the measured line already contains the poorer efficiency in the cold)"""
+    return k * max(0.0, float(cfg["heiz_grenze"]) - temp) / 24.0 * cop_rel(temp, cfg["heiz_luft"])
+
+
+def capacity(cfg, mean):
+    """heat the screed takes, same unit as demand(); mean = mean demand per hour"""
+    if cfg.get("estrich_m2"):
+        return float(cfg["estrich_m2"]) * float(cfg["estrich_cm"]) * ESTRICH_KWH * float(cfg["heiz_hub_k"]) / float(cfg["heiz_cop"])
+    return float(cfg["heiz_puffer_h"]) * mean
 
 
 def plan(hours, temp, k, stock, cfg):
@@ -65,9 +64,11 @@ def plan(hours, temp, k, stock, cfg):
     need = [demand(temp[h["ts"]], k, cfg) * h["part"] for h in hours]
     full = [demand(temp[h["ts"]], k, cfg) for h in hours]
     mean = sum(full) / len(full)
-    room = float(cfg["heiz_puffer_h"]) * mean
+    room = capacity(cfg, mean)
     rel = [cop_rel(temp[h["ts"]], cfg["heiz_luft"]) for h in hours]
     top = [(float(cfg["heiz_kw"]) * r if cfg.get("heiz_kw") else max(2 * mean, 1.2 * max(full))) * h["part"] for h, r in zip(hours, rel)]
+    # shifted heat must not raise the quarter-hour peak
+    top = [max(n, min(t, n + max(0.0, h["platz"]) * r * h["part"])) if h.get("platz") is not None else t for h, n, t, r in zip(hours, need, top, rel)]
     kw = [t / r / h["part"] if h["part"] else 0.0 for t, r, h in zip(top, rel, hours)]
     price = [advisor._eff(h, max(0.1, p)) / r for h, p, r in zip(hours, kw, rel)]
     left, run, level = list(need), [0.0] * len(need), [0.0] * len(need)
@@ -89,17 +90,19 @@ def plan(hours, temp, k, stock, cfg):
     return need, run
 
 
-def compute(cfg, hourly, measured, days, temps, offset, book, hours, values, now, times=None):
-    """hourly = {hour start: °C}; offset = local minus station temperature; book keeps the stored heat between two runs. -> (values, tips)"""
+def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, lauf=None, out=None, kw=None):
+    """hourly = {hour start: °C}; curve = heizbedarf.learn() or None; book keeps the stored heat between two runs; kw = measured power of the
+    heat pump. `out` gets the plan: {"h": {hour: kW}, "mehr": {hour: additional kW}, "pegel": [(ts, kWh heat)], "voll": kWh}. -> (values, tips)"""
     v, tips = {}, []
+    cfg = dict(cfg, heiz_kw=cfg.get("heiz_kw") or kw or 0.0)
     temp = temperatures(hourly, measured, now)
     next24 = [t for ts, t in sorted(temp.items()) if ts < now + 86400]
     if len(next24) < 12:
         return v, tips
     v["aussen_min_24h"], v["aussen_mittel_24h"] = round(min(next24), 1), round(sum(next24) / len(next24), 1)
-    k, _ = learn(days, {d: t + offset for d, t in temps.items()}, cfg)
-    if k:
-        v["heiz_je_grad_kwh"] = round(k, 2)
+    k = None
+    if curve:
+        k, cfg["heiz_grenze"] = curve["k"] * curve.get("faktor", 1.0), curve["g"]
     elif values.get("verbrauch_je_grad_kwh"):
         k = values["verbrauch_je_grad_kwh"]
     el = lambda ts: demand(temp[ts], k or 1.0, cfg) / cop_rel(temp[ts], cfg["heiz_luft"])  # noqa: E731
@@ -116,31 +119,52 @@ def compute(cfg, hourly, measured, days, temps, offset, book, hours, values, now
     for h in hours:
         if h["ts"] not in temp:
             break
-        rows.append(h)
+        rows.append(h if k else {x: y for x, y in h.items() if x != "platz"})      # without a known demand there are no kW
     # what the last recommendation has stored in the meantime (unit: hours of today's mean demand, independent of k)
     stock = float(book.get("stand") or 0.0) + float(book.get("rate") or 0.0) * min(1.0, max(0.0, (now - (book.get("ts") or now)) / 3600.0))
-    stock = min(float(cfg["heiz_puffer_h"]), max(0.0, stock))
+    mean = sum(demand(temp[h["ts"]], k or 1.0, cfg) for h in rows) / len(rows) if rows else 0.0
+    full_h = capacity(cfg, mean) / mean if mean > 0 else 0.0             # hours the full screed lasts
+    stock = min(full_h, max(0.0, stock))
     book.update({"stand": round(stock, 3), "rate": 0.0, "ts": int(now)})
     if len(rows) < 3 or not v["heiz_noetig"] or not cfg.get("heiz_puffer_h"):
         return v, tips
-    mean = sum(demand(temp[h["ts"]], k or 1.0, cfg) for h in rows) / len(rows)
-    if mean <= 0:
+    if mean <= 0 or full_h <= 0:
         return v, tips
     need, run = plan(rows, temp, k or 1.0, stock * mean, cfg)
     part = max(rows[0]["part"], 1e-6)
     pre = [h["ts"] for h, n, r in zip(rows, need, run) if r > n * 1.2 + 0.1 * mean * h["part"]]
+    ran, least = fahrplan.running(lauf, "heizung", now), fahrplan.least(cfg, "lauf_heiz_h")
+    hold = ran is not None and ran < least and rows[0]["ts"] not in pre      # just started: keep going
+    if hold:
+        pre.insert(0, rows[0]["ts"])
+    pre = [ts for b in fahrplan.blocks(pre) if len(b) >= least or (b[0] == rows[0]["ts"] and ran is not None) for ts in b]      # too short to be worth a start
+    kws = [r / cop_rel(temp[h["ts"]], cfg["heiz_luft"]) / max(0.05, h["part"]) for h, r in zip(rows, run)]
+    more = {h["ts"]: max(0.0, x - n / cop_rel(temp[h["ts"]], cfg["heiz_luft"]) / max(0.05, h["part"])) for h, x, n in zip(rows, kws, need) if h["ts"] in pre}
+    if k:
+        heat, level, b = float(cfg["heiz_cop"]), [(now, stock * mean)], stock * mean
+        for h, n, r in zip(rows, need, run):
+            b = max(0.0, b + r - n)
+            level.append((h["ts"] + 3600, b))
+        v["heiz_plan_kw"], v["heiz_vorheizen_kwh"] = round(kws[0], 2), round(sum(x * h["part"] for h in rows for ts, x in more.items() if ts == h["ts"]), 1)
+        v["estrich_kwh"], v["estrich_proz"] = round(stock * mean * heat, 1), round(100 * stock / full_h)
+        if out is not None:
+            out.update(h={h["ts"]: round(x, 2) for h, x in zip(rows, kws)}, mehr=more, pegel=[(ts, x * heat) for ts, x in level], voll=full_h * mean * heat,
+                       kwh=sum(x * h["part"] for h, x in zip(rows, kws)))
     if pre:
         v["heiz_zeit"] = advisor.spans(pre, now)
         if times is not None:
-            times.append(("Vorheizen", pre))
+            e = sum(more[h["ts"]] * h["part"] for h in rows if h["ts"] in more) if k else 0.0
+            ct = sum(more[h["ts"]] * h["part"] * advisor._eff(advisor.real(h), max(0.1, more[h["ts"]])) for h in rows if h["ts"] in more) / e if e > 0.05 else None
+            times.append(("Vorheizen", pre, {"kw": max(kws[i] for i, h in enumerate(rows) if h["ts"] in pre), "kwh": e, "ct": ct} if k else {}))
     full = values.get("last_stufe") == 2
     if rows[0]["ts"] in pre and not full:
         v["heiz_modus"] = 2
     elif run[0] < need[0] * 0.5:
         v["heiz_modus"] = 0
+    fahrplan.mark(lauf, "heizung", v["heiz_modus"] == 2, now)
     v["heiz_anhebung_k"] = round((v["heiz_modus"] - 1) * float(cfg["heiz_hub_k"]), 1)
     if v["heiz_modus"] != 1:
-        book["rate"] = round((run[0] - need[0]) / mean / part, 3)
+        book["rate"] = 0.5 if hold and v["heiz_modus"] == 2 else round((run[0] - need[0]) / mean / part, 3)
     look = "Außen jetzt %s °C, in den nächsten 24 h bis %s °C." % tuple(("%.0f" % (x + 0.0)).replace("-0", "0") if abs(x) < 0.5 else "%.0f" % x for x in (next24[0], min(next24)))
     if v["heiz_modus"] == 2:
         tips.append({"titel": "Heizung: jetzt vorheizen", "aktiv": True, "art": "heizung", "text": "%s Wärme ist %s am günstigsten." % (look, v["heiz_zeit"])})

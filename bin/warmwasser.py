@@ -8,6 +8,7 @@ Legionellenschutz und Sicherheitsabschaltung bleiben Sache der Heizung bzw. von 
 import datetime
 
 import advisor
+import fahrplan
 
 DEFAULTS = {"ww_enabled": True, "ww_liter": 300.0, "ww_min": 45.0, "ww_max": 55.0, "ww_kw": 0.6, "ww_cop": 3.0, "ww_patrone_kw": 0.0}
 FLOATS = {"ww_liter": (50, 5000), "ww_min": (20, 70), "ww_max": (25, 85), "ww_kw": (0.1, 30), "ww_cop": (1, 6), "ww_patrone_kw": (0, 30)}
@@ -16,6 +17,7 @@ STEP = 0.1                       # K, grid of the optimisation
 RATE_DEFAULT = 0.5               # K per hour until the real use is learned
 MIN_TAGE = 3
 KEEP = 21
+KURZ_CT = 50.0                   # stopping before the minimum running time is over
 KALT_CT = 200.0                  # one K below the minimum is worse than any price
 
 VALUES = [
@@ -63,50 +65,80 @@ def rate(store):
     return min(5.0, max(0.05, drops / hours)), full
 
 
-def plan(hours, temp, k_h, cfg):
-    """-> ({hour start: kWh electric}, average ct/kWh or None)"""
-    lo, hi, kw = float(cfg["ww_min"]), float(cfg["ww_max"]), float(cfg["ww_kw"])
+def plan(hours, temp, k_h, cfg, ran=None):
+    """Heating starts only when the tank can take a whole run of the minimum length, except when the water gets too cold.
+    ran = hours the heat pump is already heating by plan, None = off. -> ({hour start: kWh electric}, average ct/kWh or None)"""
+    lo, hi, kw, m = float(cfg["ww_min"]), float(cfg["ww_max"]), float(cfg["ww_kw"]), fahrplan.least(cfg, "lauf_ww_h")
     per_k = float(cfg["ww_liter"]) * WH_JE_LITER_K / 1000 / float(cfg["ww_cop"])        # kWh electric per K
     n = max(10, int(round((hi - lo) / STEP)))
     price = [advisor._eff(h, kw) for h in hours]
     cheap = sorted(price)[:max(1, len(price) // 4)]
     later = advisor.AUTARK_CT if hours and "echt" in hours[0] else max(0.0, sum(cheap) / len(cheap))      # heat left over saves this price later
-    rest_value = later * per_k * STEP
-    best, choice = [-rest_value * s for s in range(n + 1)], []
+    m = min(m, max(1, int((hi - lo) / max(0.1, kw / per_k - k_h))))                   # a small tank is full before the minimum time is over
+
+    def after(r, up, gain):
+        """hours of the current run at the end of this hour (counted up to m); 0 = off"""
+        return 0 if up <= 0 or up < gain - 1e-6 else min(m, r + 1)
+    # state: hours of the current run, heat in the tank
+    best = [[-later * per_k * STEP * s for s in range(n + 1)] for _ in range(m + 1)]
+    choice = []
     for h, ct in zip(reversed(hours), reversed(price)):
         loss, gain = k_h * h["part"] / STEP, kw * h["part"] / per_k / STEP
+        tight = h.get("platz") is not None and h["platz"] < kw - 0.05     # would raise the quarter-hour peak
         sunless = "echt" in h and h["pv"] <= h["load"]                  # self-sufficiency: the grid only keeps the minimum
-        row, act = [], []
-        for s in range(n + 1):
-            opts = []
-            for up in (0.0, min(gain, n - s + loss)):
-                if up and (sunless or up * STEP < min(1.0, gain * STEP)):  # no heating for less than one degree
-                    continue
-                x = s + up - loss
-                miss = max(0.0, -x) * STEP
-                i = min(n, max(0.0, x))
-                a = int(i)
-                rest = best[a] + (best[min(n, a + 1)] - best[a]) * (i - a)
-                opts.append((up * STEP * per_k * ct + miss * KALT_CT + rest, up))
-            c, up = min(opts, key=lambda o: (round(o[0], 6), o[1]))
-            row.append(c)
-            act.append(up)
-        best = row
-        choice.append(act)
+        rows, acts = [], []
+        for r in range(m + 1):
+            row, act = [], []
+            for s in range(n + 1):
+                opts = []
+                up_max = min(gain, n - s + loss)
+                for up in (0.0, up_max) if up_max > 0 else (0.0,):
+                    if up and r in (0, m) and (sunless or tight):
+                        continue
+                    if up and r == 0 and up < min(gain, 0.6 * n) - 1e-6:              # no start just to top up
+                        continue
+                    short = KURZ_CT if 0 < r < m and (not up or (up < gain - 1e-6 and r + 1 < m)) else 0.0
+                    x = s + up - loss
+                    miss = max(0.0, -x) * STEP
+                    i = min(n, max(0.0, x))
+                    a = int(i)
+                    nxt = best[after(r, up, gain)]
+                    rest = nxt[a] + (nxt[min(n, a + 1)] - nxt[a]) * (i - a)
+                    opts.append((up * STEP * per_k * ct + miss * KALT_CT + short + rest, up))
+                c, up = min(opts, key=lambda o: (round(o[0], 6), o[1]))
+                row.append(c)
+                act.append(up)
+            rows.append(row)
+            acts.append(act)
+        best = rows
+        choice.append(acts)
     choice.reverse()
     out, cost, s = {}, 0.0, (temp - lo) / STEP
-    for h, ct, act in zip(hours, [advisor._eff(advisor.real(h), kw) for h in hours], choice):
-        below = max(0.0, -s)
-        gain = kw * h["part"] / per_k / STEP
-        up = act[int(round(min(n, max(0.0, s))))]
-        if below:                                                       # too cold: heat with everything until the minimum is reached
+    r = 0 if ran is None else min(m, max(1, int(round(ran))))
+    for i, (h, ct, act) in enumerate(zip(hours, [advisor._eff(advisor.real(h), kw) for h in hours], choice)):
+        gain, loss = kw * h["part"] / per_k / STEP, k_h * h["part"] / STEP
+        up = act[r][int(round(min(n, max(0.0, s))))]
+        if s < 0:                                                       # too cold: heat with everything until the minimum is reached
             up = gain
+        elif i == 0 and ran is not None and ran < m:                    # just started: keep going
+            up = max(0.0, min(gain, n - s + loss))
         if up > 0:
             out[h["ts"]] = up * STEP * per_k
             cost += out[h["ts"]] * ct
-        s = s + up - k_h * h["part"] / STEP
+        r = after(r, up, gain)
+        s = s + up - loss
     total = sum(out.values())
     return out, (cost / total if total > 0 else None)
+
+
+def course(hours, temp, k_h, run, cfg):
+    """expected temperature at the end of every hour -> [(ts, °C)]"""
+    per_k = float(cfg["ww_liter"]) * WH_JE_LITER_K / 1000 / float(cfg["ww_cop"])
+    out, t = [(hours[0]["ts"], temp)], temp
+    for h in hours:
+        t += run.get(h["ts"], 0.0) / per_k - k_h * h["part"]
+        out.append((h["ts"] + 3600, round(t, 1)))
+    return out
 
 
 def later_ct(cfg, temp, store, hours):
@@ -116,8 +148,8 @@ def later_ct(cfg, temp, store, hours):
     return plan(hours[1:], temp, rate(store)[0], cfg)[1]
 
 
-def compute(cfg, temp, power, store, hours, values, now, times=None):
-    """hours = advisor.build_hours() or []; times = list that takes the planned hours. -> (values, tips)"""
+def compute(cfg, temp, power, store, hours, values, now, times=None, lauf=None, verlauf=None):
+    """verlauf = list that takes the expected temperatures; hours = advisor.build_hours() or []; times = list that takes the planned hours. -> (values, tips)"""
     v, tips = {}, []
     if power is not None:
         v["ww_leistung_kw"] = round(power, 2)
@@ -137,14 +169,17 @@ def compute(cfg, temp, power, store, hours, values, now, times=None):
     if len(hours) < 3:                                                  # no prices: only the minimum counts
         v["ww_heizen_jetzt"], v["ww_solltemp"] = int(cold), lo
         return v, tips
-    run, ct = plan(hours, temp, k_h, cfg)
+    run, ct = plan(hours, temp, k_h, cfg, fahrplan.running(lauf, "ww", now))
+    if verlauf is not None:
+        verlauf.extend(course(hours, temp, k_h, run, cfg))
     if times is not None:
-        times.append(("Warmwasser heizen", list(run)))
+        times.append(("Warmwasser heizen", list(run), {"kw": float(cfg["ww_kw"]), "kwh": sum(run.values()), "ct": ct}))
     on = hours[0]["ts"] in run and temp < hi
     full = values.get("last_stufe") == 2
     if on and full and not cold:
         on = False
     v["ww_heizen_jetzt"], v["ww_solltemp"] = int(on), hi if on else lo
+    fahrplan.mark(lauf, "ww", on, now)
     v["ww_zeit"] = advisor.spans(run, now) if run else "voll genug"
     if ct is not None:
         v["ww_strom_ct"] = round(ct, 1)

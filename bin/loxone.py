@@ -16,6 +16,7 @@ import urllib.request
 PAUSE_S = (110, 15 * 60)      # after the first refusal, after every further one
 TIMEOUT = 8
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{16}$")
+KWH = {"kWh": 1.0, "Wh": 0.001, "MWh": 1000.0}
 # types without a usable number
 OHNE = {"Webpage", "Intercom", "IntercomV2", "CentralLightController", "CentralJalousie", "LightControllerV2", "Jalousie", "AudioZoneV2", "MediaClient",
         "SystemScheme", "NfcCodeTouch", "TextInput", "Radio", "AlarmClock", "Pushbutton", "Tracker", "StatusMonitor", ""}
@@ -52,10 +53,14 @@ class _Stay(urllib.request.HTTPRedirectHandler):
 
 
 def get(ms, path, timeout=TIMEOUT):
+    return get_raw(ms, path, timeout).decode("utf-8", "replace")
+
+
+def get_raw(ms, path, timeout=TIMEOUT):
     req = urllib.request.Request(ms["base"] + path, headers={"Authorization": ms["auth"], "User-Agent": "LoxBerry-Strommanager"})
     try:
         with urllib.request.build_opener(_Stay).open(req, timeout=timeout) as r:
-            return r.read(16 * 1024 * 1024).decode("utf-8", "replace")
+            return r.read(16 * 1024 * 1024)
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise Denied("Der Miniserver lehnt die Anmeldung ab (HTTP %d). Zugang in den LoxBerry-Einstellungen prüfen." % e.code) from None
@@ -69,8 +74,25 @@ def get(ms, path, timeout=TIMEOUT):
         raise LoxoneError("Miniserver nicht erreichbar (%s)" % type(why).__name__) from None
 
 
+def _counter(c):
+    """recorded energy counter of a meter -> [group, factor to kWh] or None"""
+    for g in (c.get("statisticV2") or {}).get("groups") or []:
+        for p in g.get("dataPoints") or []:
+            unit = re.sub(r"[^A-Za-z]", "", str(p.get("format") or ""))
+            if g.get("accumulated") and p.get("output") == "total" and unit in KWH and re.match(r"^\d+$", str(g.get("id"))):
+                return [str(g["id"]), KWH[unit]]
+    return None
+
+
+def statistic(ms, uuid, group, since, until):
+    """recorded energy per hour, binary"""
+    if not UUID.match(uuid or ""):
+        raise LoxoneError("Baustein ungültig")
+    return get_raw(ms, "/jdev/sps/getStatistic/%s/diff/%d/%d/hour/%d" % (uuid, since, until, int(group)), 30)
+
+
 def parse_structure(raw, nr):
-    """-> [{"ms","u","n","t","r","k","e"}]: number, uuid, name, type, room, category, unit"""
+    """-> [{"ms","u","n","t","r","k","e","s","z"}]: number, uuid, name, type, room, category, unit, direction, recorded counter"""
     try:
         d = json.loads(raw)
         rooms, cats, controls = d.get("rooms") or {}, d.get("cats") or {}, d["controls"]
@@ -82,7 +104,7 @@ def parse_structure(raw, nr):
             fmt = str(det.get("actualFormat") or det.get("format") or "")
             out.append({"ms": str(nr), "u": uid, "n": str(c.get("name") or ""), "t": str(c.get("type") or ""), "r": (rooms.get(c.get("room")) or {}).get("name") or "",
                         "k": (cats.get(c.get("cat")) or {}).get("name") or "", "e": re.sub(r"%[-+0-9.]*[a-z]", "", fmt).replace("%%", "%").strip()[:10],
-                        "s": str(det.get("type") or "")})
+                        "s": str(det.get("type") or ""), "z": _counter(c)})
         return sorted(out, key=lambda c: (c["r"].lower(), c["n"].lower()))
     except (ValueError, KeyError, AttributeError, TypeError):
         raise LoxoneError("Die Struktur des Miniservers ist nicht lesbar") from None

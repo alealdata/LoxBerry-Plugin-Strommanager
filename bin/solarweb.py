@@ -30,6 +30,8 @@ import advisor  # noqa: E402
 import charts  # noqa: E402
 import consumption  # noqa: E402
 import einspeisung  # noqa: E402
+import fahrplan  # noqa: E402
+import heizbedarf  # noqa: E402
 import heizung  # noqa: E402
 import lastmanager  # noqa: E402
 import loxone  # noqa: E402
@@ -44,6 +46,7 @@ import steuerung  # noqa: E402
 import suche  # noqa: E402
 import temperature  # noqa: E402
 import vehicles  # noqa: E402
+import vergleich  # noqa: E402
 import warmwasser  # noqa: E402
 import weather  # noqa: E402
 import zonen  # noqa: E402
@@ -76,6 +79,8 @@ METER = os.path.join(LOGDIR, "meter.json")                  # today in progress 
 METER_KEEP = os.path.join(DATADIR, "meter.json")
 TOTALS = os.path.join(DATADIR, "totals.json")               # sums per day, kept for years
 TEMPERATURES = os.path.join(DATADIR, "temperatur.json")
+HEATING = os.path.join(DATADIR, "heizung.json")             # electricity of the heat pumps per day and hour
+COMPARE = os.path.join(DATADIR, "fahrplan.json")            # the plan of every hour, to compare it with the measurement
 WATER = os.path.join(DATADIR, "warmwasser.json")            # hourly temperature of the hot water
 LIVE_KEEP = os.path.join(DATADIR, "live.json")              # last value of each Loxone input (survives a reboot)
 HISTORY = os.path.join(DATADIR, "history.json")             # hourly consumption/production per day
@@ -114,6 +119,7 @@ DEFAULTS.update(quellen.DEFAULTS)
 DEFAULTS.update(rechnung.DEFAULTS)
 DEFAULTS.update(einspeisung.DEFAULTS)
 DEFAULTS.update(zonen.DEFAULTS)
+DEFAULTS.update(fahrplan.DEFAULTS)
 SCHEMA = 3
 HISTORY_DAYS = 60
 TOTAL_DAYS = 1100
@@ -218,7 +224,7 @@ def value_defs(cfg):
     if cfg.get("ww_enabled"):
         out += warmwasser.VALUES
     if cfg.get("heiz_enabled"):
-        out += heizung.VALUES
+        out += heizung.VALUES + heizbedarf.VALUES + vergleich.VALUES
     if cfg.get("advisor_enabled"):
         out += advisor.defs(names) + steuerung.VALUES
     if cfg.get("recommend_enabled"):
@@ -361,10 +367,10 @@ def save(text):
         cfg["grid_override"] = clean_grid_override(new["grid_override"])
     if "consumption_enabled" in new:
         cfg["consumption_enabled"] = bool(new["consumption_enabled"])
-    for k in ("recommend_enabled", "advisor_enabled", "solcast_enabled", "grid_snap", "battery_grid_charge", "power_tariff", "ww_enabled", "heiz_enabled", "heiz_luft"):
+    for k in ("recommend_enabled", "advisor_enabled", "solcast_enabled", "grid_snap", "battery_grid_charge", "power_tariff", "spitze_planen", "ww_enabled", "heiz_enabled", "heiz_luft"):
         if k in new:
             cfg[k] = bool(new[k])
-    for k, (lo, hi) in dict(advisor.FLOATS, **lastmanager.FLOATS, **steuerung.FLOATS, **warmwasser.FLOATS, **heizung.FLOATS, **rechnung.FLOATS, **{f: (0, 200) for f in vehicles.FLOATS}).items():
+    for k, (lo, hi) in dict(advisor.FLOATS, **fahrplan.FLOATS, **lastmanager.FLOATS, **steuerung.FLOATS, **warmwasser.FLOATS, **heizung.FLOATS, **rechnung.FLOATS, **{f: (0, 200) for f in vehicles.FLOATS}).items():
         if k in new:
             try:
                 x = float(str(new[k]).replace(",", "."))
@@ -513,7 +519,7 @@ def bill(cfg, days, totals, basis, temps, size, peaks, limit, values, now):
         write_json(BILL, book, 0o600)
     done = {d: e for d, e in days.items() if d < today.isoformat()}
     year = rechnung.pv_year({d: t["pv"] for d, t in totals.items() if d < today.isoformat() and "pv" in t}, basis, today)
-    model = rechnung.build(done, temps, values.get("heiz_je_grad_kwh") or values.get("verbrauch_je_grad_kwh"), year or 0.0, battery)
+    model = rechnung.build(done, temps, values.get("heiz_je_grad_kwh") or values.get("verbrauch_je_grad_kwh"), year or 0.0, battery, values.get("heiz_grenze_gelernt") or rechnung.HEIZGRENZE)
     month = {}
     for d, t in totals.items():
         if t.get("spitze"):
@@ -612,8 +618,8 @@ def price_series(cfg, last):
     return prices.series(rows, cfg, load_tarife(), 0, feed_in(cfg, last)) if rows else []
 
 
-def read_temperatures(cfg, last, hourly, minmax, now, force=False):
-    """-> ({date: daily mean}, values)"""
+def read_temperatures(cfg, last, hourly, minmax, now, force=False, since=None):
+    """since = first day that is needed (heating record). -> ({date: daily mean}, values)"""
     store = read_json(TEMPERATURES, None) or {}
     before = json.dumps(store, sort_keys=True)
     temperature.remember(store, hourly, now)
@@ -633,9 +639,68 @@ def read_temperatures(cfg, last, hourly, minmax, now, force=False):
         except temperature.TemperatureError as e:
             last["temp_error"] = str(e)
             LOG.warning("%s", e)
+    first = min(store["station"]) if number and store["station"] else None
+    if first and since and since < first and store.get("ab", first) > since:
+        try:
+            store["station"].update(temperature.fetch(number, datetime.date.fromisoformat(since), datetime.date.fromisoformat(first) - datetime.timedelta(days=1)))
+            store["ab"] = since
+        except temperature.TemperatureError as e:
+            LOG.warning("%s", e)
     if json.dumps(store, sort_keys=True) != before:
         write_json(TEMPERATURES, store)
     return temperature.days(store, minmax, now)
+
+
+def heat_history(cfg, days, now, fetch=None):
+    """Electricity of the heat pumps per day: record of the meter in Loxone (asked once a day), otherwise the own measurement"""
+    store, today = read_json(HEATING, {}) or {}, datetime.date.fromtimestamp(now)
+    before = json.dumps(store, sort_keys=True)
+    jobs = [(k, (cfg.get("quellen") or {}).get(k) or {}) for k in heizbedarf.PUMPS if quellen.typ(cfg, k) == "baustein"]
+    parts = [(str(p["ms"]), p["uuid"]) for _, j in jobs for p in j.get("teile") or []]
+    source = ",".join(sorted(u for _, u in parts))
+    if store.get("quelle", source) != source:
+        store = {}
+    store["quelle"] = source
+    yesterday = (today - datetime.timedelta(days=1)).isoformat()
+    paused = ((read_json(BLOCKS, {}) or {}).get("pause") or 0) > now
+    if parts and (store.get("bis") or "") < yesterday and not 0 <= now - (store.get("versucht") or 0) < heizbedarf.EVERY and not paused:
+        store["versucht"] = int(now)
+        try:
+            known = datetime.date.fromisoformat(store["bis"]) if store.get("bis") else today - datetime.timedelta(days=heizbedarf.BACK_DAYS)
+            span = [int(time.mktime(d.timetuple())) for d in (known, today)]
+            total = {}
+            for nr, uuid in parts:
+                for d, row in (fetch or read_counter)(nr, uuid, *span).items():
+                    total[d] = [a + b for a, b in zip(total.get(d) or [0.0] * 24, row)]
+            heizbedarf.add(store, total, today.isoformat())
+            store["bis"], store["fehler"] = yesterday, ""
+        except loxone.Denied as e:                           # wait, otherwise the Miniserver locks out the LoxBerry
+            book = read_json(BLOCKS, {}) or {}
+            write_json(BLOCKS, dict(book, refused=(book.get("refused") or 0) + 1, pause=now + loxone.PAUSE_S[1]))
+            store["fehler"] = str(e)
+            LOG.warning("Heizungszähler: %s", e)
+        except (loxone.LoxoneError, ValueError) as e:
+            store["fehler"] = str(e)
+            LOG.info("Heizungszähler: %s", e)
+    heizbedarf.add(store, {d: x for d, x in heizbedarf.own(days).items() if d not in (store.get("tage") or {})}, today.isoformat())
+    if json.dumps(store, sort_keys=True) != before:
+        write_json(HEATING, store)
+    return store
+
+
+def read_counter(nr, uuid, since, until):
+    ms = servers().get(nr)
+    if not ms:
+        raise loxone.LoxoneError("Miniserver nicht gefunden")
+
+    def find(book):
+        return next((c for c in book["controls"] if c["ms"] == nr and c["u"] == uuid), {})
+    c = find(structure())
+    if "z" not in c:                                         # list from an older version
+        c = find(structure(True))
+    if not c.get("z"):
+        raise ValueError("Der Zähler hat in Loxone keine Aufzeichnung")
+    return heizbedarf.parse_statistic(loxone.statistic(ms, uuid, c["z"][0], since, until), c["z"][1])
 
 
 def battery_size(cfg, days):
@@ -758,6 +823,20 @@ def presence_history(days, state, now):
     return out
 
 
+def planning_price(tarife, cfg, grid, now):
+    """Price of the quarter-hour peak for the plans -> (grid prices or None, valid from ("" = already billed)).
+    Without a power price on today's bill the next known one keeps the peak small."""
+    if grid and grid["leistung_eur_kw"] > 0:
+        return grid, ""
+    if grid and cfg.get("spitze_planen"):
+        today = datetime.date.fromtimestamp(now).isoformat()
+        for day in sorted(str(e.get("gueltig_ab")) for e in tarife.get("ab") or [] if isinstance(e, dict) and str(e.get("gueltig_ab", "")) > today):
+            g = prices.resolve_grid(tarife, cfg, datetime.datetime.strptime(day, "%Y-%m-%d"))
+            if g and g["leistung_eur_kw"] > 0:
+                return g, day
+    return None, ""
+
+
 def evaluate(cfg, last, values, now, force=False):
     """Everything from the measured values to the advice. Extends `values`; -> (charts, advice, status)"""
     t0, today = day_start(now), datetime.date.fromtimestamp(now)
@@ -786,8 +865,21 @@ def evaluate(cfg, last, values, now, force=False):
     # weather and temperature
     wvals, hourly, minmax = weather.read(WEATHER_DIR, now)
     values.update(wvals)
-    temps, tvals = read_temperatures(cfg, last, hourly, minmax, now, force) if cfg.get("consumption_enabled") else ({}, {})
+    heat_on = bool(cfg.get("heiz_enabled"))
+    warm = heat_history(cfg, days, now) if heat_on else {}
+    temps, tvals = read_temperatures(cfg, last, hourly, minmax, now, force, min(warm["tage"]) if warm.get("tage") else None) if cfg.get("consumption_enabled") else ({}, {})
     values.update(tvals)
+    # heating: electricity per day against the outside temperature
+    mean = values.get("temperatur_heute_mittel")
+    offset = mean - temps[today.isoformat()] if mean is not None and today.isoformat() in temps else 0.0
+    here = {d: t + offset for d, t in temps.items()}
+    curve = heizbedarf.learn(warm.get("tage") or {}, here, float(cfg["heiz_grenze"])) if heat_on else None
+    heat = None
+    if heat_on:
+        values.update(heizbedarf.compute(warm, curve, here, today))
+    if curve:
+        comes = heizbedarf.hourly(curve, heizung.temperatures(hourly, values.get("temperatur"), now), [mean, values.get("temperatur_morgen_mittel")], t0)
+        heat = {"h": warm.get("h") or {}, "kommt": comes, "soll": {d: heizbedarf.expected(curve, t) for d, t in here.items()}, "k": curve["k"]}
     limit = lastmanager.limit_of(cfg, held("limit", 90 * 86400))
     kept = read_json(FORECASTS, {}) or {}
     before = json.dumps(kept, sort_keys=True)
@@ -805,12 +897,12 @@ def evaluate(cfg, last, values, now, force=False):
         inp = {"load": held("load"), "presence": vehicles.held(live, "presence", now), "persons": vehicles.held(live, "persons", now)}
         pres = inp["presence"] if inp["presence"] is not None else (None if inp["persons"] is None else inp["persons"] > 0)
         ph = presence_history(days, {"anwesend": pres, "auto1": cars.get("auto1_zuhause"), "auto2": cars.get("auto2_zuhause")}, now)
-        cvals, hours, status = consumption.compute(days, ph, kept.setdefault("verbrauch", {}), inp, cars, now, temps, limit, pv_hours)
+        cvals, hours, status = consumption.compute(days, ph, kept.setdefault("verbrauch", {}), inp, cars, now, temps, limit, pv_hours, heat)
         values.update(cvals)
         if "pv_prognose_morgen_kwh" in values and "verbrauch_prognose_morgen_kwh" in values:
             values["bilanz_morgen_kwh"] = round(values["pv_prognose_morgen_kwh"] - values["verbrauch_prognose_morgen_kwh"], 1)
     # prices and charts
-    pics, tips, tarife, water_ct, weighed = {}, [], load_tarife(), None, None
+    pics, tips, tarife, water_ct, weighed, planned, pgrid, pfrom = {}, [], load_tarife(), None, None, None, None, ""
     grid = prices.resolve_grid(tarife, cfg)
     series = price_series(cfg, last)
     if series:
@@ -825,15 +917,21 @@ def evaluate(cfg, last, values, now, force=False):
         pics["energie"] = charts.energy_chart(t0, pv_hours, hours and hours["load"], now)
     # plan for battery and cars within the power limit
     size, plan, rows = battery_size(cfg, days), {}, []
+    lauf, course = kept.setdefault("lauf", {}), []
     if cfg.get("advisor_enabled") and series and hours:
         rows = advisor.build_hours([r for r in series if r["ts"] >= t0], pv_plan, hours["base"], t0, now)
+        lift = (hours.get("spitzen") or 1.0) * lastmanager.quarter_factor(days, totals)      # mean of the hour -> highest quarter
+        rows = [dict(r, spitze=r["load"] * lift) for r in rows]
         if cfg["betriebsmodus"] == "autarkie":
             rows = advisor.autark(rows)
         month = [t["spitze"][0] for d, t in totals.items() if d[:7] == today.isoformat()[:7] and t.get("spitze")]
-        peak_ct = (lambda kw: lastmanager.power_cost(kw, grid, float(cfg.get("bezug_mwst_pct") or 0)) * 100) if grid and grid["leistung_eur_kw"] > 0 else 0.0
+        pgrid, pfrom = planning_price(tarife, cfg, grid, now)
+        peak_ct = (lambda kw: lastmanager.power_cost(kw, pgrid, float(cfg.get("bezug_mwst_pct") or 0)) * 100) if pgrid else 0.0
         avals, tips, plan = advisor.compute(rows, values.get("batterie_soc") if values["daten_ok"] else None, size, cars, names, cfg, now,
-                                            limit, peak_ct, max(month) if month else None)
+                                            limit, peak_ct, max(month) if month else None, not pfrom, lauf)
         values.update(avals)
+        if plan.get("platz"):
+            rows = [dict(r, platz=plan["platz"][r["ts"]]) for r in rows]
     times = plan.setdefault("zeiten", [])
     lvals, ltips, peaks = lastmanager.compute(cfg, limit, state, grid_now, days, totals, hours, pv_plan, plan.get("auto_kw") or {},
                                               (hours or {}).get("spitzen", 1.0), grid, now)
@@ -845,16 +943,23 @@ def evaluate(cfg, last, values, now, force=False):
         temp = slow("ww")
         if warmwasser.remember(book, temp, now):
             write_json(WATER, book)
-        water, wtips = warmwasser.compute(cfg, temp, held("wwpower"), book, rows, values, now, times)
+        water, wtips = warmwasser.compute(cfg, temp, held("wwpower"), book, rows, values, now, times, lauf, course)
         values.update(water)
+        for ts in next((x[1] for x in times if x[0] == "Warmwasser heizen"), []):
+            plan.setdefault("last_kw", {})[ts] = (plan.get("last_kw") or {}).get(ts, 0.0) + float(cfg["ww_kw"])
         water_ct = warmwasser.later_ct(cfg, temp, book, rows)
         tips = tips + (wtips if cfg.get("advisor_enabled") else [])
     if cfg.get("heiz_enabled"):
-        mean = values.get("temperatur_heute_mittel")
-        offset = mean - temps[today.isoformat()] if mean is not None and today.isoformat() in temps else 0.0
-        heat, htips = heizung.compute(cfg, hourly, values.get("temperatur"), {d: e for d, e in days.items() if d < today.isoformat()}, temps, offset,
-                                      kept.setdefault("heizung", {}), rows, values, now, times)
-        values.update(heat)
+        hot = {ts for x in times if x[0] == "Warmwasser heizen" for ts in x[1]}
+        warmth = plan.setdefault("heizung", {})
+        hvals, htips = heizung.compute(cfg, hourly, values.get("temperatur"), curve,
+                                      kept.setdefault("heizung", {}), [dict(r, platz=r["platz"] - float(cfg["ww_kw"])) if r["ts"] in hot and "platz" in r else r for r in rows], values, now, times, lauf, warmth, heizbedarf.power(warm))
+        values.update(hvals)
+        if curve:
+            pics["heizung"] = charts.heat_chart(curve, [("heute", mean), ("morgen", values.get("temperatur_morgen_mittel"))])
+        for ts, kw in (warmth.get("mehr") or {}).items():
+            if ts in (plan.get("last_kw") or {}):
+                plan["last_kw"][ts] += kw
         tips = tips + (htips if cfg.get("advisor_enabled") else [])
     if json.dumps(kept, sort_keys=True) != before:
         write_json(FORECASTS, kept)
@@ -862,13 +967,32 @@ def evaluate(cfg, last, values, now, force=False):
     if series:
         zvals, zones = zonen.compute(series, cfg, pv_hours, hours and hours["load"], t0, times, now)
         values.update(zvals)
-    battery = quellen.namen(cfg)["speicher_name"]
+    if rows:
+        book = read_json(COMPARE, {}) or {}
+        if vergleich.remember(book, rows, plan, cfg, now):
+            write_json(COMPARE, book)
+    done, battery = None, quellen.namen(cfg)["speicher_name"]
     if len(rows) >= 3:
-        wvals, weighed = advisor.weigh(rows, plan, names, water_ct, cfg)
+        # surplus as measured, before the loads that are there to use it
+        extra = None if not values["daten_ok"] or "pv_w" not in values else values["pv_w"] - values["verbrauch_w"] + 1000 * ((values.get("autos_kw") or 0) + (values.get("ww_leistung_kw") or 0)) > 200
+        wvals, weighed = advisor.weigh(rows, plan, names, water_ct, cfg, extra)
+        planned = advisor.timetable(rows, plan, now)
+        planned.update(preis=pgrid and round(pgrid["leistung_eur_kw"], 2), ab=pfrom, monat=values.get("spitze_monat_kw"))
+        wvals["spitze_plan_kw"] = planned["spitze"]
+        warned, warning = advisor.charge_warning(values, names, rows, plan, now)
+        wvals.update(warned)
+        tips = [warning] + tips if warning else tips
+        limits = plan.get("grenze") if pgrid else None
+        done = vergleich.evaluate(read_json(COMPARE, {}) or {}, days, now, {"auto": "Autos", "ww": label_ww(cfg), "heiz": quellen.namen(cfg)["wp1_name"]})
+        if done:
+            wvals.update(done.pop("werte"))
+            pics["vergleich"] = vergleich.chart(done.pop("stunden"), now)
+        lanes = fahrplan.build(rows, plan, values, cfg, dict(names, heizung=quellen.namen(cfg)["wp1_name"]), battery, plan.get("fertig"), course, now)
+        pics["fahrplan"] = fahrplan.chart(rows, lanes, plan, zones, now, limits)
         values.update(wvals)
         best = next(r for r in weighed["zeilen"] if r["beste"])
         for t in tips:
-            if t.get("art") == "ueberschuss" and t["aktiv"]:
+            if t.get("art") == "ueberschuss" and t["aktiv"] and weighed["ueberschuss"]:
                 t["text"] += " Am meisten bringt er jetzt mit: %s (%s/kWh)%s." % (best["name"], advisor._ct(best["ct"]), "" if best["nr"] == 0 else ", Einspeisen bringt %s" % advisor._ct(weighed["lieferung"]))
     tips = [dict(t, titel=t["titel"].replace("Speicher", battery, 1)) if t.get("art") == "speicher" else t for t in tips]
     values["betriebsmodus"] = int(cfg["betriebsmodus"] == "autarkie")
@@ -879,9 +1003,12 @@ def evaluate(cfg, last, values, now, force=False):
     pics["fluss"] = charts.flow_chart(values, cfg)
     if cfg.get("advisor_enabled"):
         values.update(steuerung.compute(cfg, values, limit, plan, hours, pv_plan, now))
+        # a car that is known but does not report its level must not be locked out
+        blind = any("auto%d_bedarf_kwh" % i not in values and values.get("auto%d_zuhause" % i) != 0 and (live.get("soc%d" % i) or "auto%d_zuhause" % i in values) for i in (1, 2))
+        values.update(steuerung.wallbox(cfg, values, limit, plan, rows, blind, now))
     if status is not None:
         status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast), station=cfg.get("grid_area") in temperature.STATIONS)
-    return pics, ltips + tips, dict(status or {}, rechnung=bdetails, abwaegung=weighed, zonen=zones, gesehen=seen, eingaenge=live, ladeplan=sorted(t for t, kw in (plan.get("auto_kw") or {}).items() if kw > 0), quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
+    return pics, ltips + tips, dict(status or {}, rechnung=bdetails, abwaegung=weighed, planung=planned, vergleich=done, heizkurve={"fehler": warm.get("fehler") or "", "loxone": bool(warm.get("bis"))} if heat_on else None, zonen=zones, gesehen=seen, eingaenge=live, ladeplan=sorted(t for t, kw in (plan.get("auto_kw") or {}).items() if kw > 0), quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
 
 
 def mqtt_details():
@@ -972,7 +1099,7 @@ def update(force=False, send=mqtt_send, now=None):
         err = publish(cfg, values, now, send)
         write_json(VALUES, {"ts": now, "values": values, "mqtt_error": err, "consumption": status, "charts": pics, "advice": tips})
         labels = {k: la for k, la, u, n in value_defs(cfg)}
-        write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips, dict(quellen.namen(cfg), ww_name=label_ww(cfg)), status.get("rechnung"), status.get("abwaegung"), status.get("zonen")))
+        write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips, dict(quellen.namen(cfg), ww_name=label_ww(cfg)), status.get("rechnung"), status.get("abwaegung"), status.get("zonen"), status.get("planung"), status.get("vergleich")))
     return {"ok": True, "error": last.get("prices_error") or "" if force else ""}
 
 

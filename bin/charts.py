@@ -185,3 +185,33 @@ def peaks_chart(peaks, limit, today, now):
     days = [d for d in days if d.isoformat() >= min(by)]
     rows = [(int(datetime.datetime(d.year, d.month, d.day).timestamp()), by.get(d.isoformat()), limit) for d in days]
     return chart("Bezugsspitzen der letzten Tage", rows, "Spitze am Tag", "Grenze", "kW", now, daily=True)
+
+
+def heat_chart(curve, days):
+    """electricity of the heat pump per day against the outside temperature: measured days, learned line, today and tomorrow"""
+    pts = curve["punkte"]
+    marks = [(n, t) for n, t in days if t is not None]
+    lo = min([t for t, _, _ in pts] + [t for _, t in marks])
+    lo, hi = 5 * math.floor(lo / 5.0), 5 * math.ceil(max([curve["g"], 15.0] + [t for t, _, _ in pts]) / 5.0)
+    f = lambda t: curve["b"] + curve["k"] * max(0.0, curve["g"] - t)  # noqa: E731
+    near_term = lambda t: curve["b"] + curve.get("faktor", 1.0) * (f(t) - curve["b"])  # noqa: E731
+    top = max([5.0, f(lo)] + [near_term(t) for _, t in marks] + [y for _, y, _ in pts])
+    s = next((x for x in (1, 2, 5, 10, 20, 50) if top / x <= 6), 100)
+    top = s * math.ceil(top / s)
+    x = lambda t: L + (t - lo) / float(hi - lo) * (W - L - R)  # noqa: E731
+    y = lambda v: T + (top - v) / float(top) * (H - T - B)  # noqa: E731
+    o = ['<svg viewBox="0 0 %d %d" role="img" aria-label="Strombedarf der Heizung je Tag nach Außentemperatur">' % (W, H)]
+    for i in range(0, int(top) + 1, s):
+        o.append('<path class="%s" d="M%d %.1fH%d"/><text x="%d" y="%.1f" text-anchor="end">%d</text>' % ("g" if i else "z", L, y(i), W - R, L - 6, y(i) + 4, i))
+    for t in range(int(lo), int(hi) + 1, 5):
+        o.append('<text x="%.1f" y="%d" text-anchor="%s">%s °C</text>' % (x(t), H - 8, "start" if t == lo else "end" if t == hi else "middle", _de(t, 0)))
+    for t, v, d in pts:
+        o.append('<circle class="ba" cx="%.1f" cy="%.1f" r="4" style="fill-opacity:.7"><title>%s.%s.: %s °C, %s kWh</title></circle>' % (x(t), y(v), d[8:], d[5:7], _de(t, 1), _de(v, 1)))
+    o.append('<path class="l" style="stroke:#fff" d="M%.1f %.1fL%.1f %.1fH%.1f"/>' % (x(lo), y(f(lo)), x(curve["g"]), y(f(curve["g"])), x(hi)))
+    for n, t in marks:
+        left = len(marks) > 1 and t < max(m for _, m in marks) and x(t) > 160          # two labels side by side
+        o.append('<circle cx="%.1f" cy="%.1f" r="6" style="fill:#5fc043;stroke:#000;stroke-width:2"><title>%s: %s °C, erwartet %s kWh</title></circle>' % (x(t), y(near_term(t)), n, _de(t, 1), _de(near_term(t), 1)))
+        o.append('<text x="%.1f" y="%.1f" text-anchor="%s" style="fill:var(--ink);font-size:12px;font-weight:600;paint-order:stroke;stroke:#000;stroke-width:3">%s %s kWh</text>'
+                 % (x(t) + (-10 if left else 10), y(near_term(t)) - 9, "end" if left else "start", n, _de(near_term(t), 0)))
+    return ('<div class="ch"><div class="chl"><span><i style="background:var(--ch-a)"></i>gemessener Tag</span><span><i style="background:#fff"></i>gelernte Kennlinie</span>'
+            '<span><i style="background:#5fc043"></i>Prognose</span><span>kWh Strom je Tag</span></div>%s</svg></div>' % "".join(o))

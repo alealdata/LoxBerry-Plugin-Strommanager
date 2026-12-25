@@ -61,7 +61,7 @@
     var adv = STATE.advice || [], ch = STATE.charts || {}, T = STATE.tarife || {};
     if (adv.length) {
       wrap.appendChild(el('<div class="sw-card"><div class="sw-rulehead sw-gap"><h3>Was jetzt tun?</h3><span class="sw-chip on">' + (autark ? "Max. Autarkie" : "Kostenoptimiert") + '</span></div><div class="sw-tips">' + adv.map(function (t) {
-        return '<div class="sw-tip' + (t.aktiv ? " on" : "") + '"><b>' + esc(t.titel) + "</b>" + esc(t.text) + "</div>";
+        return '<div class="sw-tip' + (t.art === "warnung" ? " bad" : t.aktiv ? " on" : "") + '"><b>' + esc(t.titel) + "</b>" + esc(t.text) + "</div>";
       }).join("") + '</div><p class="sw-muted">Berechnet aus Strompreis, PV- und Verbrauchsprognose sowie den Speicherständen von Batterie, Warmwasser und Autos. Das Plugin schaltet nichts selbst; Loxone kann die Werte an Energiemanager und Lastmanager übernehmen.</p></div>'));
     } else if (cfg.advisor_enabled && has("boerse_ct")) {
       wrap.appendChild(el('<div class="sw-state warn"><b>Noch keine Empfehlungen.</b> Dafür braucht das Plugin mindestens 3 Tage Verbrauchshistorie; sie entsteht aus dem gemeldeten Hausverbrauch.</div>'));
@@ -85,12 +85,31 @@
     }
     if (A) {
       var top = Math.max.apply(null, A.zeilen.map(function (r) { return r.ct; }).concat([1]));
-      wrap.appendChild(card("Bezug oder Lieferung?", figs(fig("Bezug kostet", has("gesamt_ct") ? "gesamt_ct" : "bezug_ct", 1, "ct", "sw-imp"), fig("Lieferung bringt" + (est ? " (geschätzt)" : ""), "lieferung_ct", 1, "ct", "sw-exp"),
-          '<div class="sw-fig"><span class="sw-muted">' + (A.vorteil >= 0 ? "Vorteil Eigenverbrauch" : "Vorteil Einspeisen") + "</span><b>" + fnum(Math.abs(A.vorteil), 1) + " ct</b></div>")
-        + "<h4>" + (A.ueberschuss ? "Das bringt 1 kWh Überschuss jetzt" : "Das würde 1 kWh Überschuss jetzt bringen") + '</h4><div class="sw-rank">' + A.zeilen.map(function (r) {
+      var P = cs.planung, ab0 = cfg.einspeisetarif === "rmw" && Number(cfg.lieferung_faktor) >= 1 && Number(cfg.lieferung_aufschlag_ct) >= 0;
+      var pricefigs = figs(fig("Bezug kostet", has("gesamt_ct") ? "gesamt_ct" : "bezug_ct", 1, "ct", "sw-imp"), fig("Lieferung bringt" + (est ? " (geschätzt)" : ""), "lieferung_ct", 1, "ct", "sw-exp"),
+          '<div class="sw-fig"><span class="sw-muted">' + (A.vorteil >= 0 ? "Vorteil Eigenverbrauch" : "Vorteil Einspeisen") + "</span><b>" + fnum(Math.abs(A.vorteil), 1) + " ct</b></div>");
+      if (P) {
+        var peak = "";
+        if (P.preis) peak = "Damit bleibt die höchste Viertelstunde bei rund " + fnum(P.spitze, 1) + " kW. Gerechnet mit " + fnum(P.preis, 2) + " € je kW und Monat (netto)" + (P.ab ? "; dieser Leistungspreis gilt laut Tariftabelle erst ab " + datum(P.ab) + " und steht noch nicht auf deiner Rechnung." : ".") + (!P.ab && P.monat ? " Höchste Viertelstunde diesen Monat: " + fnum(P.monat, 1) + " kW." : "");
+        else if (P.spitze) peak = "Erwartete höchste Viertelstunde: rund " + fnum(P.spitze, 1) + " kW, ohne Leistungspreis geplant.";
+        wrap.appendChild(card("Energiefahrplan", (A.ueberschuss ? "" : "<p><b>Derzeit kein PV-Überschuss.</b> " + (P.sonne ? "Erwartet: " + esc(P.sonne) + "." : "Bis " + esc(P.bis) + " wird auch keiner erwartet, deshalb ist Netzstrom zu den günstigsten Zeiten eingeplant.") + "</p>" + pricefigs)
+          + (ch.fahrplan ? '<div class="sw-pch sw-gap">' + ch.fahrplan + "</div>" : "")
+          + (P.zeilen.length ? '<div class="sw-tablewrap"><table><tbody>' + P.zeilen.map(function (r) {
+            return "<tr" + (r.jetzt ? ' class="sw-now"' : "") + "><td><b>" + esc(r.name) + '</b><small class="sw-muted sw-block">' + esc(r.zeit) + '</small></td><td class="n">' + (r.kw ? "bis " + fnum(r.kw, 1) + " kW" : "") + (r.kwh ? '<small class="sw-muted sw-block">' + fnum(r.kwh, 1) + " kWh</small>" : "") + '</td><td class="n">' + (r.ct == null ? "" : fnum(r.ct, 1) + " ct") + "</td></tr>";
+          }).join("") + "</tbody></table></div>" : '<p class="sw-muted">Bis ' + esc(P.bis) + " ist nichts einzuplanen.</p>")
+          + '<p class="sw-muted">' + peak + ' <a href="index.php?tab=settings">Ändern</a></p>'));
+      }
+      var VG = cs.vergleich;
+      if (VG && ch.vergleich) wrap.appendChild(card("Plan und Wirklichkeit", figs(fig("Plan eingehalten", "plan_treffer_proz", 0, "%"), fig("Außerhalb des Plans", "plan_ausserhalb_kwh", 1, "kWh"), fig("Mehrkosten dadurch", "plan_mehrkosten_eur", 2, "€", val("plan_mehrkosten_eur") >= 0.2 ? "sw-imp" : ""))
+        + '<div class="sw-pch sw-gap">' + ch.vergleich + '</div><div class="sw-tablewrap"><table><thead><tr><th>Gerät</th><th class="n">geplant</th><th class="n">gemessen</th><th class="n">im Plan</th></tr></thead><tbody>' + VG.zeilen.map(function (r) {
+          var z = r.art === "heiz" ? "" : '<small class="sw-muted sw-block">geplant: ' + esc(r.soll_zeit || "–") + '</small><small class="sw-muted sw-block">gelaufen: ' + esc(r.ist_zeit || "–") + "</small>";
+          return "<tr><td><b>" + esc(r.name) + "</b>" + z + '</td><td class="n">' + fnum(r.soll, 1) + ' kWh</td><td class="n">' + fnum(r.ist, 1) + ' kWh</td><td class="n">' + fnum(r.treffer) + " %" + (r.mehr >= 0.05 ? '<small class="sw-err sw-block">+' + fnum(r.mehr, 2) + " €</small>" : "") + "</td></tr>";
+        }).join("") + '</tbody></table></div><p class="sw-muted">Letzte ' + VG.seit + " Stunden. Es zählt der Plan zu Beginn jeder Stunde. Sonnenstrom außerhalb des Plans kostet nichts extra.</p>"));
+      if (A.ueberschuss) wrap.appendChild(card("Wohin mit PV-Überschuss?", pricefigs
+        + '<h4>Das bringt 1 kWh Überschuss jetzt</h4><div class="sw-rank">' + A.zeilen.map(function (r) {
           return '<div class="' + (r.beste ? "on" : "") + '"><span><b>' + esc(r.name) + "</b>" + (r.beste ? ' <em class="sw-chip on">empfohlen</em>' : "") + "<small>" + esc(r.text) + '</small></span><b class="v">' + fnum(r.ct, 1) + ' ct</b><i><s style="width:' + Math.max(0, Math.min(100, r.ct / top * 100)) + '%"></s></i></div>';
         }).join("") + "</div>"
-        + '<p class="sw-muted">Einspeisetarif: ' + esc(val("lieferung_tarif") || "–") + "." + (est ? " Der Preis dieses Monats steht erst nach Monatsende fest und ist aus den Börsenpreisen geschätzt." : "") + (autark ? " Im Modus „Max. Autarkie“ geht Eigenverbrauch immer vor." : "") + ' <a href="index.php?tab=settings">Ändern</a></p>'));
+        + '<p class="sw-muted">Einspeisetarif: ' + esc(val("lieferung_tarif") || "–") + "." + (est ? " Der Preis dieses Monats steht erst nach Monatsende fest und ist aus den Börsenpreisen geschätzt." : "") + (ab0 ? " Achtung: ohne Abschlag deines Abnehmers gerechnet." : "") + (autark ? " Im Modus „Max. Autarkie“ geht Eigenverbrauch immer vor." : "") + ' <a href="index.php?tab=settings">Ändern</a></p>'));
     }
 
     if (has("pv_w") || has("verbrauch_w") || has("batterie_soc")) {
@@ -126,8 +145,15 @@
 
     if (val("heiz_noetig")) {
       var hn = [["Absenken möglich: Das Haus ist vorgeheizt.", "Normalbetrieb.", "Jetzt vorheizen."][val("heiz_modus")] + (val("heiz_zeit") ? " Günstigste Zeit zum Vorheizen: " + val("heiz_zeit") + "." : "")];
-      hn.push(has("heiz_je_grad_kwh") ? "Strombedarf aus den Messwerten deiner Wärmepumpe gelernt." : "Strombedarf vorerst aus dem Verbrauchstrend geschätzt; nach fünf Heiztagen mit Messwerten der Wärmepumpe wird er genauer.");
-      wrap.appendChild(card("Heizung", figs(fig("Außen jetzt", "temperatur", 1, "°C"), fig("Tiefster Wert 24 h", "aussen_min_24h", 1, "°C"), fig("Mittel 24 h", "aussen_mittel_24h", 1, "°C"), fig("Strombedarf 24 h", "heiz_bedarf_24h_kwh", 1, "kWh"), fig("Strombedarf morgen", "heiz_bedarf_morgen_kwh", 1, "kWh"))
+      var HK = cs.heizkurve || {}, wo = val("heiz_woche_abw_proz");
+      if (has("heiz_je_grad_kwh")) {
+        hn.push("Gelernt aus " + fnum(val("heiz_tage")) + " Tagen" + (HK.loxone ? " der Zähleraufzeichnung in Loxone" : "") + ": Unter " + fnum(val("heiz_grenze_gelernt"), 1) + " °C braucht die Heizung je Grad und Tag " + fnum(val("heiz_je_grad_kwh"), 1) + " kWh Strom, im Mittel auf " + fnum(val("heiz_abw_kwh"), 1) + " kWh genau.");
+        if (wo != null && Math.abs(wo) >= 10) hn.push("Die letzten 7 Tage lagen " + fnum(Math.abs(wo)) + " % " + (wo > 0 ? "über" : "unter") + " der Kennlinie; die Prognose ist daran angepasst.");
+      } else hn.push("Strombedarf vorerst aus dem Verbrauchstrend geschätzt; nach sieben Tagen mit Messwerten der Wärmepumpe wird er genauer." + (HK.fehler ? " (" + HK.fehler + ")" : ""));
+      if (val("heiz_vorheizen_kwh")) hn.push("Zum Vorheizen des Estrichs sind " + fnum(val("heiz_vorheizen_kwh"), 1) + " kWh Strom eingeplant.");
+      wrap.appendChild(card("Heizung", figs(fig("Außen jetzt", "temperatur", 1, "°C"), fig("Tiefster Wert 24 h", "aussen_min_24h", 1, "°C"), fig("Mittel 24 h", "aussen_mittel_24h", 1, "°C"), fig("Strombedarf 24 h", "heiz_bedarf_24h_kwh", 1, "kWh"), fig("Strombedarf morgen", "heiz_bedarf_morgen_kwh", 1, "kWh"),
+          fig("Strom gestern", "heiz_gestern_kwh", 1, "kWh"), fig("Strom seit 1. Juli", "heiz_saison_kwh", 0, "kWh"), fig("Im Estrich gespeichert", "estrich_kwh", 1, "kWh"))
+        + (ch.heizung ? '<h4>Strombedarf je Tag nach Außentemperatur</h4><div class="sw-pch">' + ch.heizung + "</div>" : "")
         + '<p class="sw-muted">' + hn.map(esc).join("<br>") + "</p>"));
     }
 
@@ -356,8 +382,9 @@
         grid(nf("battery_kw", "Lade-/Entladeleistung (kW)", 0.5), nf("battery_wear_ct", "Abnutzung (ct je entladener kWh)", 0.5, "Verhindert Empfehlungen für winzige Preisunterschiede."))],
       Warmwasser: ["Warmwasser", cb("ww_enabled", "Als Energiespeicher einplanen") + grid(nameField("ww_name", "Name"), nf("ww_min", "Mindestens (°C)", 1), nf("ww_max", "Höchstens (°C)", 1, "So warm darf es mit günstigem Strom werden."), nf("ww_liter", "Inhalt (Liter)", 10)),
         grid(nf("ww_kw", "Stromaufnahme der Wärmepumpe (kW)", 0.1), nf("ww_cop", "Arbeitszahl (COP)", 0.1, "Wärme je kWh Strom; reiner Elektroboiler = 1."), nf("ww_patrone_kw", "E-Patrone (kW)", 0.5, "Für PV-Überschuss; leer = keine.", "keine"))],
-      "Wärmepumpen": ["Heizung", cb("heiz_enabled", "Nach Außentemperatur und Vorhersage planen", "braucht das Plugin Weather4Lox") + grid(nameField("wp1_name", "Name Wärmepumpe 1"), nameField("wp2_name", "Name Wärmepumpe 2"), nf("heiz_grenze", "Heizgrenze (°C)", 0.5, "Ab dieser Außentemperatur wird nicht mehr geheizt."), nf("heiz_puffer_h", "Haus hält die Wärme (h)", 1, "Fußbodenheizung eher 6–8, Heizkörper 2–3.")),
-        cb("heiz_luft", "Luft-Wärmepumpe", "braucht bei Kälte mehr Strom je kWh Wärme") + grid(nf("heiz_hub_k", "Sollwert verschieben um (K)", 0.5), nf("heiz_kw", "Stromaufnahme maximal (kW)", 0.1, "Leer = doppelter mittlerer Bedarf.", "automatisch"), "")],
+      "Wärmepumpen": ["Heizung", cb("heiz_enabled", "Nach Außentemperatur und Vorhersage planen", "braucht das Plugin Weather4Lox") + grid(nameField("wp1_name", "Name Wärmepumpe 1"), nameField("wp2_name", "Name Wärmepumpe 2"), nf("heiz_grenze", "Heizgrenze (°C)", 0.5, has("heiz_grenze_gelernt") ? "Aus dem Zähler gelernt: " + fnum(val("heiz_grenze_gelernt"), 1) + " °C. Der eigene Wert gilt nur ohne Messwerte." : "Ab dieser Außentemperatur wird nicht mehr geheizt."), nf("heiz_puffer_h", "Haus hält die Wärme (h)", 1, "Fußbodenheizung eher 6–8, Heizkörper 2–3.")),
+        cb("heiz_luft", "Luft-Wärmepumpe", "braucht bei Kälte mehr Strom je kWh Wärme") + grid(nf("heiz_hub_k", "Sollwert verschieben um (K)", 0.5), nf("heiz_kw", "Stromaufnahme maximal (kW)", 0.1, "Leer = aus dem Zähler gelernt.", "automatisch"), nf("heiz_cop", "Arbeitszahl (COP)", 0.1, "Wärme je kWh Strom."),
+          nf("estrich_m2", "Beheizte Estrichfläche (m²)", 5, "Damit rechnet das Plugin, wie viel Wärme der Boden aufnimmt; leer = aus den Stunden oben.", "unbekannt"), nf("estrich_cm", "Estrichdicke (cm)", 0.5))],
       "E-Autos": ["Autos", grid(nameField("car1_name", "Name Auto 1"), nf("car1_kwh", "Akku " + esc(NM.car1_name || "Auto 1") + " (kWh)", 0.1), nameField("car2_name", "Name Auto 2", "Leer = Name aus dem Stellantis-Plugin, Loxone oder der Gerätesuche."), nf("car2_kwh", "Akku " + esc(NM.car2_name || "Auto 2") + " (kWh)", 0.1), nf("car_kw", "Ladeleistung der Wallbox (kW)", 0.1)) + '<p class="sw-muted">Ladeziel und Abfahrtszeit stehen unter „Wann laden?“.</p>', ""],
       Anwesenheit: ["Anwesenheit", "", ""]
     };
@@ -420,6 +447,8 @@
       + '<div id="r-fix">' + slider("r-pc", pMin, pMax, 0.5, pWish, "ct", "Netzbezug bis") + "</div></div>"
       + '<div class="sw-hours" id="r-hours"></div><p id="r-pctext"></p><p class="sw-muted" id="r-pchint"></p></div>'));
     ladenSec.appendChild(el('<div class="sw-card sw-rule"><div class="sw-rulehead"><i>3</i><h3>Fertig, wenn</h3></div>' + grid(nf("recommend_soc_target", "Ladeziel (%)", 5, "Darüber wird nicht mehr geladen."), tf("car_ready", "Abfahrt um (HH:MM)", "Bis dahin sucht der Ladeplan die günstigsten Stunden.")) + "</div>"));
+    ladenSec.appendChild(el(card("Mindestlaufzeiten", '<p class="sw-muted">So viele Stunden bleibt ein Gerät mindestens eingeplant, wenn es einmal gestartet ist. Schont Wärmepumpe und Ladetechnik.</p>'
+      + grid(nf("lauf_auto_h", "Autos (h)", 1), nf("lauf_ww_h", "Warmwasser (h)", 1, "Höchstens so lange, wie der Speicher Wärme aufnehmen kann."), nf("lauf_heiz_h", "Heizung vorheizen (h)", 1), nf("lauf_geraete_h", "Geräte (h)", 1, "Laufzeit von Waschmaschine, Trockner und Geschirrspüler.")))));
     function num(id) { var x = parseFloat(String(form.querySelector("#" + id).value).replace(",", ".")); return isNaN(x) ? null : x; }
     function spansOf(list) {
       var out = [], i = 0;
@@ -475,7 +504,7 @@
         nf("grundgebuehr_eur", "Grundgebühr (€ im Monat, netto)", 0.01, '<span id="f-gginfo"></span>'),
         pfl("f-ba", "Aufschlag deines Lieferanten (ct/kWh, netto)", 0.01, nn(c.bezug_aufschlag_ct, 0)))
       + '<div class="sw-btns"><button type="button" class="sw-btn" id="g-upd">Netzpreise aktualisieren</button></div>'
-      + more("Leistungspreis und Niedertarif", sw('id="g-snap"', c.grid_snap, "Zeitabhängigen Netz-Niedertarif berücksichtigen", "Sommer 10–16 Uhr, ab Oktober 2027 Winter 23–5 Uhr") + cb("power_tariff", "Abrechnung nach gemessener Leistung", "Nur einschalten, wenn schon heute ein Leistungspreis (€ je kW) auf deiner Netzrechnung steht. Das neue Netzentgelt ab 2027 bzw. 2028 gilt automatisch.") + grid(nf("power_price_eur", "Leistungspreis (€ je kW und Monat, netto)", 0.01, "Leer = Wert des Netzgebiets.", "Gebiet")))
+      + more("Leistungspreis und Niedertarif", sw('id="g-snap"', c.grid_snap, "Zeitabhängigen Netz-Niedertarif berücksichtigen", "Sommer 10–16 Uhr, ab Oktober 2027 Winter 23–5 Uhr") + cb("spitze_planen", "Viertelstundenspitze klein halten", "Verteilt Autos, Speicher, Warmwasser und Geräte so, dass sie nicht gleichzeitig laufen. Gilt noch kein Leistungspreis, rechnet die Planung mit dem nächsten bekannten.") + cb("power_tariff", "Abrechnung nach gemessener Leistung", "Nur einschalten, wenn schon heute ein Leistungspreis (€ je kW) auf deiner Netzrechnung steht. Das neue Netzentgelt ab 2027 bzw. 2028 gilt automatisch.") + grid(nf("power_price_eur", "Leistungspreis (€ je kW und Monat, netto)", 0.01, "Leer = Wert des Netzgebiets.", "Gebiet")))
       + more("Einzelne Werte von Hand", '<p class="sw-muted">Leere Felder übernehmen die Werte des Netzgebiets. Bitte mit deiner Netzabrechnung abgleichen.</p>' + grid(
         ovf("g-nn", "netznutzung_ct", "Netznutzung (ct/kWh, netto)", 0.01, area ? area.netznutzung_ct : "Gebiet"), ovf("g-nv", "netzverlust_ct", "Netzverlust (ct/kWh)", 0.01, nn(T.netzverlust_default_ct, 0.5)), ovf("g-ea", "elektrizitaetsabgabe_ct", "Elektrizitätsabgabe (ct/kWh)", 0.01, nn(tab.elektrizitaetsabgabe_ct, 0)),
         ovf("g-of", "oekostrom_foerderbeitrag_ct", "Ökostrom-Förderbeitrag (ct/kWh)", 0.001, nn(tab.oekostrom_foerderbeitrag_ct, 0)), ovf("g-ga", "gebrauchsabgabe_ct", "Gebrauchsabgabe (ct/kWh)", 0.01, nn(tab.gebrauchsabgabe_ct, 0)), ovf("g-me", "messentgelt_monat_eur", "Messentgelt (€/Monat)", 0.01, nn(tfx.messentgelt_monat_eur, 0)),
@@ -508,7 +537,7 @@
       }
       ltOld = x;
       form.querySelectorAll("[data-lt]").forEach(function (d) { d.hidden = d.getAttribute("data-lt") === "fix" ? id !== "fix" : !(id === "" || id === "rmw"); });
-      form.querySelector("#f-ltinfo").textContent = x ? [x.hinweis, "Stand " + datum(F.stand) + ", bitte mit deinem Vertrag vergleichen."].filter(Boolean).join(" ") : { "": "Jede Stunde zum Börsenpreis.", rmw: "Monatlicher Preis, wie ihn viele Anbieter mit Abschlag zahlen.", fix: "Das ganze Jahr derselbe Preis." }[id];
+      form.querySelector("#f-ltinfo").textContent = x ? [x.hinweis, "Stand " + datum(F.stand) + ", bitte mit deinem Vertrag vergleichen."].filter(Boolean).join(" ") : { "": "Jede Stunde zum Börsenpreis.", rmw: "Rechenwert der E-Control. Abnehmer zahlen meist weniger: Trage den Abschlag ein. Lieferst du an die ÖMAG, wähle „OeMAG Marktpreis“.", fix: "Das ganze Jahr derselbe Preis." }[id];
     }
     form.querySelector("#f-lt").addEventListener("change", function () { feedin(true); });
     feedin(false);
@@ -650,6 +679,7 @@
 
   // -------------------------------------------------------------- Loxone & App
   function loxone() {
+    function figs2(list) { return '<div class="sw-figs">' + list.map(function (x) { return has(x[1]) ? '<div class="sw-fig"><span class="sw-muted">' + x[0] + "</span><b>" + fnum(val(x[1]), 1) + " kW</b></div>" : ""; }).join("") + "</div>"; }
     var key = STATE.config.key || "";
     var pageUrl = API_BASE + "?key=" + encodeURIComponent(key) + "&page=1";
     var valUrl = API_BASE + "?key=" + encodeURIComponent(key);
@@ -676,6 +706,20 @@
           ["heiz_anhebung_k", "Raumregelung oder Vorlauf-Sollwert", "+ vorheizen, 0 normal, − absenken"], ["ww_patrone_freigabe", "E-Patrone", "1 = Überschuss ist als Wärme mehr wert als eingespeist"]].map(function (x) {
           return "<tr><td><code>" + x[0] + "</code></td><td>" + esc(x[1]) + '</td><td class="sw-muted">' + esc(x[2]) + '</td><td class="n">' + (has(x[0]) ? fnum(val(x[0]), /_kw?$/.test(x[0]) ? 1 : 0) : "–") + "</td></tr>";
         }).join("") + '</tbody></table></div><p class="sw-muted">Verbinde sie über einen Schalter „Automatik“, damit du jederzeit auf feste Werte zurückkannst. Das schnelle Abschalten bei Überlast macht weiterhin der Lastmanager in Loxone.</p></div>'));
+
+    if (STATE.config.advisor_enabled) {
+      var stepRow = function (n, t, x) { return "<li><b>" + t + "</b><br>" + x + "</li>"; };
+      frag.appendChild(el('<div class="sw-card"><h3>Wallbox nach Ladeplan steuern</h3>'
+        + "<p>So lädt das Auto mit Sonnenstrom und sonst nur in den geplanten günstigen Stunden. Die Schritte gelten für den Loxone-Baustein <b>Wallbox Manager</b>.</p>"
+        + figs2([["Leistung laut Plan", "wb_eco_kw"], ["Obergrenze laut Plan", "wb_max_kw"]]) + (val("wb_grund") ? '<p class="sw-muted">Jetzt: ' + esc(val("wb_grund")) + ".</p>" : "")
+        + "<ol class=\"sw-steps\">"
+        + stepRow(1, "Eingänge anlegen", "Vorlage oben neu importieren. Gebraucht werden <code>wb_eco_kw</code>, <code>wb_max_kw</code> und <code>lebenszeichen</code>.")
+        + stepRow(2, "Modus „Eco“ nach Plan laden", "Baustein <b>Formel</b> mit <code>MAX(I1;I2)</code>. I1 = bisheriger Überschusswert, I2 = <code>wb_eco_kw</code>. Ausgang an <b>Peco</b> des Wallbox Managers. Das Auto im Modus Eco laden lassen.")
+        + stepRow(3, "Teures Laden auch im Modus „Priority“ verhindern", "Zweite <b>Formel</b> mit <code>MIN(I1;MAX(I2;I3))</code>. I1 = bisheriger Wert an Pmax (z. B. vom Lastmanager), I2 = Überschuss, I3 = <code>wb_max_kw</code>. Ausgang an <b>Pmax</b>.")
+        + stepRow(4, "Taste „Sofort laden“ vorsehen", "Sie schaltet Pmax auf den bisherigen Wert zurück, zum Beispiel wenn das Auto früher weg muss oder ein Gast lädt.")
+        + stepRow(5, "Ausfall abfangen", "<code>lebenszeichen</code> ändert sich alle 5 Minuten. Bleibt es 20 Minuten gleich, ebenfalls auf den bisherigen Wert zurückschalten.")
+        + '</ol><p class="sw-muted">Ohne Wallbox Manager kommt das Ergebnis aus Schritt 3 an den Eingang <b>Lm</b> des verwendeten Lademodus am Baustein Wallbox. Fehlen Preise, Messwerte oder ein Ladestand, sperrt das Plugin nichts.</p></div>'));
+    }
 
     frag.querySelectorAll("[data-copy]").forEach(function (b) {
       b.addEventListener("click", function () {

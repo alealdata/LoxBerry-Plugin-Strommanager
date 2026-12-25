@@ -6,7 +6,7 @@ import re
 import sys
 import tempfile
 import time
-from datetime import date, datetime as D, timedelta
+from datetime import date, datetime, datetime as D, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
@@ -20,6 +20,8 @@ sys.path.insert(0, os.path.join(ROOT, "bin"))
 import advisor  # noqa: E402
 import charts  # noqa: E402
 import einspeisung  # noqa: E402
+import fahrplan  # noqa: E402
+import heizbedarf  # noqa: E402
 import heizung  # noqa: E402
 import lastmanager  # noqa: E402
 import loxone  # noqa: E402
@@ -32,6 +34,7 @@ import quellen  # noqa: E402
 import steuerung  # noqa: E402
 import temperature  # noqa: E402
 import vehicles  # noqa: E402
+import vergleich  # noqa: E402
 import warmwasser  # noqa: E402
 import weather  # noqa: E402
 import zonen  # noqa: E402
@@ -587,10 +590,10 @@ def test_heizung():
     even = {T0 + i * 3600: 5.0 for i in range(48)}
 
     def run(price, temp=even, now=T0, book=None, c=cfg, **values):
-        return heizung.compute(c, temp, values.pop("t", None), {}, {}, 0.0, {} if book is None else book, _hours(price), dict({"verbrauch_je_grad_kwh": 2.4}, **values), now)
+        return heizung.compute(c, temp, values.pop("t", None), None, {} if book is None else book, _hours(price), dict({"verbrauch_je_grad_kwh": 2.4}, **values), now)
     v, tips = run([10] * 2 + [40] * 12)
     check(v["heiz_modus"] == 2 and v["heiz_anhebung_k"] == 1 and "vorheizen" in tips[0]["titel"], "cheap now -> preheat: %s" % v)
-    check(abs(v["heiz_bedarf_24h_kwh"] - 2.4 * 10 / heizung.cop_rel(5)) < 0.1 and v["aussen_min_24h"] == 5, "need for 24 h")
+    check(abs(v["heiz_bedarf_24h_kwh"] - 2.4 * 10) < 0.1 and v["aussen_min_24h"] == 5, "need for 24 h")
     v, tips = run([30] * 15)
     check(v["heiz_modus"] == 1 and "heiz_zeit" not in v and not tips, "flat price and temperature -> normal")
     v, _ = run([30] * 15, {T0 + i * 3600: 10.0 if i < 5 else -10.0 for i in range(48)})
@@ -604,18 +607,14 @@ def test_heizung():
         t = T0 + i * 900
         left = [h for h in _hours([10] * 3 + [40] * 20) if h["ts"] + 3600 > t]
         left[0]["part"] = (left[0]["ts"] + 3600 - t) / 3600.0
-        seen.append(heizung.compute(cfg, even, None, {}, {}, 0.0, book, left, {}, t)[0]["heiz_modus"])
+        seen.append(heizung.compute(cfg, even, None, None, book, left, {}, t)[0]["heiz_modus"])
     check(2 in seen[:12] and 2 not in seen[12:] and 0 in seen[12:] and 0 not in seen[:8] and seen[-1] == 1 and 0 <= book["stand"] <= 4, "preheat, lower, normal again: %s" % seen)
     need, plan = heizung.plan(_hours([10] * 3 + [40] * 12), even, 2.4, 0.0, cfg)
     check(abs(sum(need) - sum(plan)) < 1e-6 and all(sum(plan[:i]) >= sum(need[:i]) - 1e-6 for i in range(16)), "heat is only moved forward, never missing")
     check(max(sum(plan[:i]) - sum(need[:i]) for i in range(16)) <= 4 * need[0] + 1e-6, "house stores a few hours only")
     t = heizung.temperatures(even, 2.0, T0 + 60)
     check(t[T0] == 2 and t[T0 + 3 * 3600] == 3.5 and t[T0 + 8 * 3600] == 5, "forecast corrected with the current temperature")
-    days = {"2026-12-%02d" % d: {"geraete": {"wp1": {"h": [2.0 * (15 - d) / heizung.cop_rel(d) / 24] * 24, "n": 288}}} for d in range(1, 12)}
-    k, n = heizung.learn(days, {d: float(d[-2:]) for d in days}, cfg)
-    check(n == 11 and abs(k - 2) < 1e-6, "need per degree learned from the heat pump")
-    check(heizung.learn(dict(list(days.items())[:3]), {d: 5.0 for d in days}, cfg)[0] is None, "too few days")
-    check(heizung.compute(cfg, {}, 5, {}, {}, 0, {}, [], {}, T0) == ({}, []), "no forecast -> nothing")
+    check(heizung.compute(cfg, {}, 5, None, {}, [], {}, T0) == ({}, []), "no forecast -> nothing")
 
 
 def test_steuerung():
@@ -1272,6 +1271,268 @@ def test_zones():
     solarweb.save(json.dumps({"zonen_modus": "auto"}))
     html = page.zones_card(zonen.compute(s, cfg, pv_, load, t0, acts, now)[1])
     check("vorbei" not in html and "10:00–16:00" in html and page.zones_card(None) == "", "card of the app page")
+
+
+def test_peak_plan():
+    names, cfg = {1: "A", 2: "B"}, dict(advisor.DEFAULTS)
+    need = {"auto1_bedarf_kwh": 8.0, "auto2_bedarf_kwh": 2.0}
+    cost = lambda kw: 500.0 * kw  # noqa: E731
+    top = lambda p: max(p["last_kw"].values())  # noqa: E731
+    night = [dict(h, spitze=1.5) for h in _hours([18, 19, 19, 19, 20, 20, 20, 25, 25, 25, 25, 25])]
+    _, _, free = advisor.compute(night, None, None, need, names, cfg, T0)
+    v, tips, p = advisor.compute(night, None, None, need, names, cfg, T0, None, cost, None)
+    check(top(free) > 11 and top(p) <= 5.0 and abs(sum(p["auto_kw"].values()) - 10) < 0.1, "both cars charged, but one after the other: %.1f instead of %.1f kW" % (top(p), top(free)))
+    check("Viertelstundenspitze" in " ".join(t["text"] for t in tips), "reason named")
+    # the peak was already reached this month: no reason to hold back when it is billed
+    check(top(advisor.compute(night, None, None, need, names, cfg, T0, None, cost, 12.0)[2]) > 9, "paid peak may be used")
+    q = advisor.compute(night, None, None, need, names, cfg, T0, 25.0, cost, 12.0, False)[2]
+    check(top(q) <= 5.0 and q["cap"] == 25.0, "planning price only: small peak, load manager keeps the real limit")
+    # battery: cheap hours, a higher peak only when it pays
+    h = _hours([10] * 3 + [40] * 12)
+    a = advisor.compute(h, 20, 12.5, {}, {}, cfg, T0, None, lambda kw: 5000.0 * kw, None)[2]
+    b = advisor.compute(h, 20, 12.5, {}, {}, cfg, T0, None, lambda kw: 1.0 * kw, None)[2]
+    check(top(a) <= 3.5 and top(b) > 4, "battery from the grid: %.1f / %.1f kW" % (top(a), top(b)))
+    # appliances do not run together with the car
+    d = advisor.compute(_hours([30] * 7 + [10] + [12] * 6), None, None, {"auto1_bedarf_kwh": 4.0}, names, dict(cfg, car_ready="14:00"), T0, 5.0)[2]
+    dev = next(x[1] for x in d["zeiten"] if x[0] == "Geräte einschalten")
+    check(not set(dev) & set(d["auto_kw"]) and top(d) <= 5.0, "appliances next to the car: %s" % d["zeiten"])
+    # hot water and preheating
+    ww = dict(warmwasser.DEFAULTS, ww_kw=2.0)
+    hrs = _hours([30] * 4 + [10, 11] + [30] * 6)
+    check(T0 + 4 * 3600 in warmwasser.plan(hrs, 50, 0.8, ww)[0] and T0 + 4 * 3600 not in warmwasser.plan([dict(x, platz=0.5 if i == 4 else 5.0) for i, x in enumerate(hrs)], 50, 0.8, ww)[0], "hot water gives way to the peak")
+    check(min(warmwasser.plan([dict(x, platz=0.0) for x in hrs], 44, 0.8, ww)[0]) == T0, "minimum temperature comes first")
+    hz = dict(heizung.DEFAULTS)
+    cold = {x["ts"]: 0.0 for x in hrs}
+    n1, r1 = heizung.plan(hrs, cold, 2.0, 0.0, hz)
+    n2, r2 = heizung.plan([dict(x, platz=0.0) for x in hrs], cold, 2.0, 0.0, hz)
+    check(max(r1) > max(n1) * 1.3 and max(r2) <= max(n2) + 1e-6 and abs(sum(r2) - sum(n2)) < 1e-6, "no preheating without free power")
+    # list for the page
+    t = advisor.timetable(night, p, T0 + 60)
+    check([r["name"] for r in t["zeilen"]][-1] == "Geräte einschalten" and t["spitze"] <= 5.0 and t["sonne"] == "" and t["bis"] == "12:00", "timetable: %s" % t)
+    # surplus
+    h = _feedhours([27.4] * 6, [26.4] * 6, 5.0)
+    p = {"auto_wert": {1: 25.4}}
+    check(advisor.weigh(h, p, names, None, cfg)[0]["ueberschuss_rat_nr"] == 2, "1 ct more for feeding in is not enough")
+    w, d = advisor.weigh(h, p, names, None, cfg, False)
+    check(w["ueberschuss_rat_nr"] == -1 and w["ueberschuss_rat"] == "Kein Überschuss" and page.weigh_card(d, {}) == "" and "kein PV-Überschuss" in page.plan_card(t, d), "no surplus, no advice for it")
+    # price for the plans
+    tab, ooe = _bundled(), dict(solarweb.DEFAULTS, grid_enabled=True, grid_area="oberoesterreich")
+    now = D(2026, 12, 16, 12).timestamp()
+    g = prices.resolve_grid(tab, ooe, D(2026, 12, 16, 12))
+    r, since = solarweb.planning_price(tab, ooe, g, now)
+    check(g["leistung_eur_kw"] == 0 and r["leistung_eur_kw"] == 2.41 and since == "2028-01-01", "next known power price: %s" % since)
+    check(solarweb.planning_price(tab, dict(ooe, spitze_planen=False), g, now) == (None, ""), "switched off")
+    check(solarweb.planning_price(tab, ooe, r, now) == (r, ""), "billed already")
+    up = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "preupgrade.sh"), encoding="utf-8").read()
+    check('rm -f "$SAVE/config/netztarife.json"' in up, "an upgrade does not bring back the old tariff table")
+
+
+def test_running_times():
+    names, cfg = {1: "A", 2: "B"}, dict(advisor.DEFAULTS, **fahrplan.DEFAULTS)
+    one = {"auto1_bedarf_kwh": 20.0, "auto1_zuhause": 1, "soc_auto1_proz": 50.0}
+    at = lambda p: sorted((t - T0) // 3600 for t in p)  # noqa: E731
+    h = _hours([30, 10, 30, 30, 11, 12, 12, 30])
+    ready = T0 + 8 * 3600
+    check(at(advisor.plan_car(h, 20, 11, ready)[0]) == [1, 4], "one hour each is allowed")
+    p, ct, left = advisor.plan_car(h, 20, 11, ready, least=3)
+    check(at(p) == [4, 5, 6] and max(p.values()) < 7 and left < 0.01 and abs(ct - 11.67) < 0.05, "one run of three hours, slower: %s %s" % (p, ct))
+    check(at(advisor.plan_car(h[:2], 20, 11, ready, least=3)[0]) == [0, 1], "a full car matters more than the length of the run")
+    check(advisor.plan_car(h, 1.0, 11, ready)[0] == {T0 + 3600: advisor.MIN_LADE_KW}, "never below the smallest charging power")
+    # just started: keeps going although the plan has changed
+    dear = _hours([30, 10, 10, 10, 10])
+    check(at(advisor.plan_car(dear, 10, 11, ready, least=2, ran=0.5)[0])[0] == 0 and at(advisor.plan_car(dear, 10, 11, ready, least=2, ran=2.0)[0])[0] == 1, "minimum time is kept, then the plan decides")
+    book = {}
+    v = advisor.compute(_hours([10] * 2 + [30] * 8), None, None, one, names, dict(cfg, lauf_auto_h=2), T0, lauf=book)[0]
+    check(v["auto1_laden_jetzt"] == 1 and book["auto1"] == T0, "start remembered")
+    v = advisor.compute([dict(x, ts=x["ts"]) for x in _hours([30] + [10] * 9)], None, None, one, names, dict(cfg, lauf_auto_h=2), T0 + 1800, lauf=book)[0]
+    check(v["auto1_laden_jetzt"] == 1 and book["auto1"] == T0, "still charging")
+    v = advisor.compute(_hours([30, 30, 30] + [10] * 9)[2:], None, None, one, names, dict(cfg, lauf_auto_h=2), T0 + 2 * 3600 + 60, lauf=book)[0]
+    check(v["auto1_laden_jetzt"] == 0 and "auto1" not in book, "free after two hours")
+    # hot water: 0.6 kW lift 300 l by about 5 K per hour
+    ww = dict(warmwasser.DEFAULTS, **fahrplan.DEFAULTS)
+    hrs = _hours([30, 10, 30, 30, 12, 12, 30, 30, 30, 30])
+    r1, r2 = warmwasser.plan(hrs, 47, 0.5, ww)[0], warmwasser.plan(hrs, 47, 0.5, dict(ww, lauf_ww_h=2))[0]
+    check(at(r1)[0] == 1 and at(r2) == [4, 5], "two hours in a row: %s, then %s" % (at(r1), at(r2)))
+    check(0 not in at(warmwasser.plan(hrs, 54, 0.5, ww)[0]), "no start just to top up")
+    flat = _hours([30] + [10] * 5)
+    check(at(warmwasser.plan(flat, 48, 0.5, dict(ww, lauf_ww_h=2), 0.5)[0])[0] == 0 and 0 not in at(warmwasser.plan(flat, 48, 0.5, ww, 3.0)[0]), "started heat pump runs on")
+    check(0 in at(warmwasser.plan(hrs, 43, 0.5, dict(ww, lauf_ww_h=6))[0]), "minimum temperature first")
+    c = warmwasser.course(hrs, 47, 0.5, r2, ww)
+    check(c[0] == (T0, 47) and c[4][1] == 45.0 and 54 < c[6][1] <= 55.0, "temperatures: %s" % c)
+    # heating
+    even = {T0 + i * 3600: 0.0 for i in range(48)}
+    hz = lambda c, b, price: heizung.compute(dict(heizung.DEFAULTS, **c), even, None, None, {}, _hours(price), {"verbrauch_je_grad_kwh": 2.4}, T0, None, b)[0]  # noqa: E731
+    one_h = [30, 30, 10] + [30] * 10
+    check(hz({"lauf_heiz_h": 1}, {}, one_h)["heiz_zeit"] == "02:00–03:00" and "heiz_zeit" not in hz({"lauf_heiz_h": 2}, {}, one_h), "too short to preheat")
+    check(hz({"lauf_heiz_h": 2}, {"heizung": T0 - 1800}, [30] * 12)["heiz_modus"] == 2 and hz({"lauf_heiz_h": 2}, {"heizung": T0 - 7300}, [30] * 12)["heiz_modus"] == 1, "preheating runs on")
+    d = advisor.compute(_hours([30] * 7 + [10, 10, 10] + [30] * 4), None, None, {}, names, dict(cfg, lauf_geraete_h=3), T0)[0]
+    check(d["geraete_zeit"] == "07:00–10:00", "appliances: own running time")
+    solarweb.save(json.dumps({"lauf_ww_h": "2"}))
+    check(solarweb.load_config()["lauf_ww_h"] == 2, "saved")
+    try:
+        solarweb.save(json.dumps({"lauf_ww_h": 0}))
+        check(False, "0 h refused")
+    except ValueError:
+        check(True, "0 h refused")
+    solarweb.save(json.dumps({"lauf_ww_h": 1}))
+
+
+def test_timetable_chart():
+    names, cfg = {1: "A<b>", 2: "B"}, dict(solarweb.DEFAULTS, car_ready="09:00")
+    sun = [0] * 10 + [5] * 5 + [0] * 5
+    hrs = _hours([10] * 3 + [40] * 17, sun)
+    val = {"auto1_bedarf_kwh": 10.0, "auto1_zuhause": 1, "soc_auto1_proz": 50.0, "auto2_bedarf_kwh": 5.0, "auto2_zuhause": 0, "soc_auto2_proz": 70.0}
+    v, _, p = advisor.compute(hrs, 30, 10.0, val, names, cfg, T0)
+    course = []
+    warmwasser.compute(cfg, 50.0, None, {}, hrs, {}, T0, p["zeiten"], {}, course)
+    lanes = fahrplan.build(hrs, p, val, cfg, names, "Akku", p["fertig"], course, T0)
+    by = {la["name"]: la for la in lanes}
+    check([la["name"] for la in lanes] == ["Akku", "A<b>", "B", "Warmwasser", "Geräte"], "lanes: %s" % [la["name"] for la in lanes])
+    kinds = {k for _, k in by["Akku"]["h"].values()}
+    lv = [x for _, x, _ in by["Akku"]["pegel"]]
+    check(kinds == {1, 2, 3} and lv[0] == 0.3 and max(lv) <= 1.001 and min(lv) >= 0.199, "battery: grid, sunshine, house: %s %s" % (kinds, lv))
+    check(by["A<b>"]["info"] == "50 % → 80 %" and by["B"]["info"] == "70 %, unterwegs" and not by["B"]["h"], "cars reach the target: %s" % by["A<b>"]["info"])
+    svg = fahrplan.chart(hrs, lanes, p, None, T0 + 60, 8.0)
+    import xml.dom.minidom
+    xml.dom.minidom.parseString(svg)
+    check("A&lt;b&gt;" in svg and "Grenze 8,0 kW" in svg and "versorgt das Haus" in svg, "chart")
+    check(fahrplan.chart(hrs[:2], lanes, p, None, T0) == "" and fahrplan.chart(hrs, [], p, None, T0) == "", "nothing to draw")
+    auto = advisor.compute(advisor.autark(hrs), 30, 10.0, {}, names, dict(cfg, betriebsmodus="autarkie"), T0)[2]
+    check({k for _, k in auto["speicher_h"].values()} == {2, 3}, "self-sufficiency: battery without grid power")
+    idle = advisor.compute(_hours([30] * 5), 20, 10.0, {}, names, cfg, T0)[2]
+    check([la["info"] for la in fahrplan.build(_hours([30] * 5), idle, {}, cfg, names, "Akku", None, [], T0)][0] == "20 % → 20 %", "empty battery is shown, too")
+    low = advisor.compute(_hours([30] * 5), 10, 10.0, {}, names, cfg, T0)[2]["speicher_pegel"]
+    check(all(abs(x - 10) < 0.01 for _, x in low), "below the reserve: level stays: %s" % low)
+
+
+def test_charge_warning():
+    names, hrs = {1: "A", 2: "B"}, _hours([27, 27, 19])
+    base = {"daten_ok": 1, "autos_kw": 10.0, "verbrauch_w": 12000, "pv_w": 0, "bezug_w": 12000, "auto1_laden_jetzt": 0, "auto1_laden_ct": 19.0, "auto1_laden_zeit": "02:00–05:00", "auto1_bedarf_kwh": 10.0}
+    w = lambda plan=None, **x: advisor.charge_warning(dict(base, **x), names, hrs, plan or {}, T0)  # noqa: E731
+    v, t = w()
+    check(v["laden_warnung"] == 1 and t["titel"] == "A: lädt gerade zu teuer" and "0,80 €" in t["text"], "too expensive: %s" % t)
+    check(w(pv_w=9000)[0]["laden_warnung"] == 0 and w(autos_kw=0.2)[1] is None and w(daten_ok=0)[1] is None and w(auto1_laden_ct=26.0)[1] is None, "sunshine, not charging, old data, hardly cheaper later")
+    check(w(auto1_laden_jetzt=1)[1] is None and "schneller" in w({"grenze": 6.0}, auto1_laden_jetzt=1)[1]["titel"], "in the plan, but with too much power")
+    both = dict(auto2_laden_jetzt=0, auto2_laden_ct=18.0, auto2_laden_zeit="03:00–04:00", auto2_bedarf_kwh=2.0)
+    check(w(**both)[1]["titel"].startswith("Ein Auto") and w(auto2_laedt=0, **both)[1]["titel"].startswith("A:") and w(auto2_laedt=1, **both)[1]["titel"].startswith("B:"), "which car")
+    check("Sonnenstrom" in w(auto1_laden_ct=None, auto1_laden_zeit="bei PV-Überschuss")[1]["text"], "self-sufficiency")
+    check(w(autos_kw=None)[0]["laden_warnung"] == 0, "no wallbox value")
+
+
+def test_heat_curve():
+    import struct
+    hb = heizbedarf
+    temps = {(DAY - timedelta(days=i)).isoformat(): 22.0 - i * 0.5 for i in range(1, 61)}
+    row = lambda x: [x / 24.0] * 24  # noqa: E731
+    st = {}
+    hb.add(st, dict({d: row(1.5 * max(0.0, 17 - t)) for d, t in temps.items()}, **{"2026-01-01": row(0), DAY.isoformat(): row(9)}), DAY.isoformat())
+    check("2026-01-01" not in st["tage"] and DAY.isoformat() not in st["tage"], "days before the recording and today are left out")
+    c = hb.learn(st["tage"], temps, 15.0)
+    check(c["g"] == 17 and abs(c["k"] - 1.5) < 0.01 and c["b"] == 0 and c["abw"] < 0.05, "limit and slope found: %s" % {k: x for k, x in c.items() if k != "punkte"})
+    w = hb.learn({d: 3 + 1.5 * max(0.0, 17 - t) for d, t in temps.items()}, dict(temps), 15.0)
+    check(abs(w["b"] - 3) < 0.01 and abs(w["k"] - 1.5) < 0.05, "hot water on the same meter is not heating")
+    late = dict(st["tage"], **{d: st["tage"][d] * 1.2 for d in sorted(st["tage"])[-7:]})
+    cold = {d: 12.0 - i % 10 for i, d in enumerate(sorted(temps))}
+    more = hb.learn({d: 1.5 * (17 - t) * (1.2 if d in sorted(late)[-7:] else 1) for d, t in cold.items()}, cold, 15.0)
+    check(1.08 < more["faktor"] < 1.25 and abs(hb.hourly(more, {T0: 5.0}, [None, None], T0)[0] - more["k"] * more["faktor"] * (more["g"] - 5) / 24) < 1e-9, "forecast follows the last week: %s" % more["faktor"])
+    few = {d: temps[d] for d in sorted(temps)[-9:]}
+    same = hb.learn({d: 1.5 * (15 - 5) for d in few}, {d: 5.0 for d in few}, 15.0)
+    check(same["g"] == 15 and abs(same["k"] - 1.5) < 1e-6, "always the same weather: only the slope")
+    check(hb.learn({d: 9.0 for d in sorted(temps)[:6]}, temps, 15.0) is None and hb.learn({}, {}, 15.0) is None, "too few days")
+    gap = dict(st["tage"], **{sorted(temps)[0]: 0.0})
+    check(abs(hb.learn(gap, temps, 15.0)["k"] - 1.5) < 0.01, "a cold day without any use is a gap in the record")
+    raw = b"".join(struct.pack("<Id", int(datetime(2026, 12, 1, h).timestamp()), 0.5) for h in range(24)) + struct.pack("<Id", int(datetime(2026, 12, 2).timestamp()), float("nan"))
+    check(hb.parse_statistic(raw) == {"2026-12-01": [0.5] * 24}, "record of the Miniserver")
+    for bad in (b'{"LL": {}}  ', b"123"):
+        try:
+            hb.parse_statistic(bad)
+            check(False, "no record accepted")
+        except ValueError:
+            check(True, "no record")
+    own = hb.own({"a": {"geraete": {"wp1": {"h": [1.0] * 24, "n": 288}, "wp2": {"h": [0.5] * 24, "n": 288}}}, "b": {"geraete": {"wp1": {"h": [1.0] * 24, "n": 20}}}})
+    check(own == {"a": [1.5] * 24}, "own measurement, complete days only")
+    h = hb.hourly(c, {T0: 5.0}, [9.0, None], T0)
+    check(abs(h[0] - c["k"] * 12 / 24) < 1e-9 and abs(h[1] - c["k"] * 8 / 24) < 1e-9 and h[30] == 0, "per hour, daily mean where the forecast is missing")
+    v = hb.compute(st, c, temps, DAY)
+    check(v["heiz_gestern_soll_kwh"] == v["heiz_gestern_kwh"] == 0 and v["heiz_tage"] == c["n"] and v["heiz_saison_kwh"] > 0, "values: %s" % v)
+    check(charts.heat_chart(c, [("heute", 3.0), ("morgen", None)]).count("<circle") == len(c["punkte"]) + 1, "chart")
+    # house forecast with separate heating
+    base = {d: dict(e, load=[x + y for x, y in zip(e["load"], row(1.5 * max(0.0, 17 - temps[d])))]) for d, e in _history(DAY, 28).items()}
+    heat = {"h": {d: row(1.5 * max(0.0, 17 - temps[d])) for d in base}, "kommt": [1.0] * 48, "soll": {d: 1.5 * max(0.0, 17 - temps[d]) for d in base}, "k": 1.5}
+    house = sum(_history(DAY, 1)[(DAY - timedelta(days=1)).isoformat()]["load"])
+    v, hrs, _ = consumption.compute(base, {}, {}, {}, {}, AT, temps, heat=heat)
+    check(abs(sum(hrs["base"][24:]) - house - 24) < 0.1 and hrs["heizung"] and v["verbrauch_je_grad_kwh"] == 1.5 and v["verbrauch_prognose_abw_kwh"] < 0.2, "house %s + heating 24: %s" % (house, sum(hrs["base"][24:])))
+    v, hrs, _ = consumption.compute(base, {}, {}, {}, {}, AT, temps, heat=dict(heat, h={}))
+    check(hrs["heizung"] is None, "no hourly record -> as before")
+
+
+def test_heating_plan_kw():
+    cfg = dict(heizung.DEFAULTS, heiz_luft=False)
+    curve = {"k": 2.4, "g": 15.0, "b": 0.0, "n": 30, "abw": 1.0, "punkte": []}
+    even = {T0 + i * 3600: 5.0 for i in range(48)}
+    out, times = {}, []
+    v, _ = heizung.compute(cfg, even, None, curve, {}, _hours([10] * 2 + [40] * 12), {}, T0, times, {}, out, 3.0)
+    check(out["h"][T0] > 1.5 and max(out["h"].values()) <= 3.0 + 1e-6 and out["h"][T0 + 3 * 3600] < 0.1 and v["heiz_plan_kw"] == out["h"][T0], "power per hour: %s" % out["h"])
+    check(abs(out["kwh"] - 14.0) < 0.1 and v["heiz_bedarf_24h_kwh"] == 24 and abs(out["voll"] - 4 * 4) < 0.1 and abs(max(x for _, x in out["pegel"]) - 12) < 0.1, "screed: %s" % out["pegel"])
+    check(times[0][0] == "Vorheizen" and times[0][2]["kwh"] == 3 and times[0][2]["ct"] == 10, "preheating with kWh and price: %s" % times)
+    out = {}
+    heizung.compute(dict(cfg, estrich_m2=100, heiz_cop=4.0), even, None, curve, {}, _hours([10] * 2 + [40] * 12), {}, T0, [], {}, out, 3.0)
+    check(abs(out["voll"] - 100 * 6.5 * 0.0056) < 0.01 and max(x for _, x in out["pegel"]) <= out["voll"] + 1e-6, "size of the screed limits the store")
+    plan = {"heizung": out, "last_kw": {}, "haus_kw": {}, "zeiten": [("Vorheizen", [T0], {})]}
+    lanes = fahrplan.build(_hours([10] * 14), plan, {}, dict(cfg, ww_min=45, ww_max=55, ww_kw=1), {}, "S", None, [], T0)
+    svg = fahrplan.chart(_hours([10] * 14), lanes, plan, None, T0)
+    check(len(lanes) == 1 and lanes[0]["saeulen"] and "Estrich +" in svg and "vorheizen mit" in svg and "nan" not in svg, "lane")
+
+
+def test_wallbox():
+    cfg = {"car_kw": 11.0}
+    h = _hours([10] * 4)
+    ok = {"daten_ok": 1, "auto1_laden_jetzt": 0, "auto1_laden_zeit": "02:00–05:00"}
+    w = lambda v, plan, blind=False: steuerung.wallbox(cfg, v, 25, plan, h, blind, T0 + 60)  # noqa: E731
+    a = w(ok, {"auto_kw": {T0: 5.9}})
+    check((a["wb_eco_kw"], a["wb_max_kw"], a["wb_gesperrt"], a["lebenszeichen"]) == (5.9, 5.9, 0, 1), "in the plan: %s" % a)
+    a = w(ok, {"auto_kw": {T0 + 7200: 5.9}})
+    check((a["wb_eco_kw"], a["wb_max_kw"], a["wb_gesperrt"]) == (0, 0, 1) and "02:00" in a["wb_grund"], "outside the plan: %s" % a)
+    for v, p, b in (({"daten_ok": 0, "auto1_laden_jetzt": 0}, {}, False), ({"daten_ok": 1}, {}, False), (ok, {}, True)):
+        a = w(v, p, b)
+        check((a["wb_max_kw"], a["wb_gesperrt"]) == (25.0, 0), "without a reliable plan nothing is locked: %s" % a)
+    check(steuerung.wallbox(cfg, ok, 25, {}, [], False, T0)["wb_max_kw"] == 25 and steuerung.wallbox(cfg, {}, None, {}, [], False, T0)["wb_max_kw"] == 22, "no prices, no limit")
+    check(w(dict(ok, last_stufe=2), {"auto_kw": {T0: 5.9}})["wb_max_kw"] == 0, "overload comes first")
+
+
+def test_compare():
+    cfg = {"ww_enabled": True, "ww_kw": 1.0}
+    now, book = T0 + 6 * 3600 + 60, {}
+    for i in range(6):
+        plan = {"auto_kw": {T0 + 3600: 5.0}, "zeiten": [("Warmwasser heizen", [T0 + 2 * 3600], {})], "heizung": {"h": {T0 + i * 3600: 1.0}}}
+        rows = [dict(r, ts=T0 + i * 3600) for r in _hours([30 if i > 3 else 15])]
+        check(vergleich.remember(book, rows, plan, cfg, T0 + i * 3600 + 60) and not vergleich.remember(book, rows, plan, cfg, T0 + i * 3600 + 120), "once per hour")
+    check(not vergleich.remember({}, rows, plan, cfg, T0 + 5 * 3600 + 1800), "too late in the hour")
+    days = {}
+    t = heizung.temperatures({T0 + 3600: 4.0}, 3.0, T0 + 60)
+    check(t[T0] == 3.0 and heizung.temperatures({T0 + 3600: 4.0}, None, T0 + 60)[T0] == 4.0, "forecast starts with the next hour")
+    for i in range(6):
+        d = datetime.fromtimestamp(T0 + i * 3600)
+        e = days.setdefault(d.date().isoformat(), {"load": [8.0] * 24, "bezug": [8.0] * 24, "netz_n": 288, "geraete": {k: {"h": [0.0] * 24, "n": 288} for k in ("autos", "wwpower", "wp1")}})
+        e["geraete"]["wp1"]["h"][d.hour] = 0.8
+        e["geraete"]["wwpower"]["h"][d.hour] = 1.0 if i == 2 else 0.0
+        e["geraete"]["autos"]["h"][d.hour] = 4.0 if i == 5 else 0.0
+    names = {"auto": "Autos", "ww": "<W>", "heiz": "Heizung"}
+    r = vergleich.evaluate(book, days, now, names)
+    by = {x["art"]: x for x in r["zeilen"]}
+    check((by["auto"]["treffer"], by["auto"]["mehr"], by["auto"]["soll"], by["auto"]["ist"]) == (0, 0.6, 5.0, 4.0) and by["ww"]["treffer"] == 100 and by["heiz"]["treffer"] == 80, "planned and measured: %s" % by)
+    check(r["werte"]["plan_mehrkosten_eur"] == 0.6 and r["werte"]["plan_ausserhalb_kwh"] == 4.0, "extra cost: %s" % r["werte"])
+    svg = vergleich.chart(r["stunden"], now)
+    check("&lt;W&gt;" in svg and "<W>" not in svg and svg.count('class="s1"') == 8, "chart")
+    none = {k: dict(e, auto=0.0) for k, e in book.items()}
+    check(vergleich.evaluate(none, days, now, names)["werte"]["plan_mehrkosten_eur"] == 0.6, "nothing planned: compared with the cheapest hour")
+    began = {d: dict(e, geraete={k: dict(g, n=(2 * 12 if d == datetime.fromtimestamp(now).date().isoformat() else 0)) for k, g in e["geraete"].items()}) for d, e in days.items()}
+    part = vergleich.evaluate(book, began, now, names)
+    check(part is None or all(x["art"] != "auto" or x["soll"] < 5 for x in part["zeilen"]), "hours before the measurement began do not count: %s" % part)
+    for e in days.values():
+        e["bezug"] = [0.0] * 24
+    check(vergleich.evaluate(book, days, now, names)["werte"]["plan_mehrkosten_eur"] == 0, "own sunshine costs nothing extra")
+    check(vergleich.evaluate({}, days, now, names) is None, "nothing remembered yet")
 
 
 def main():

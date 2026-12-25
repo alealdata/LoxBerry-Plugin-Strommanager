@@ -5,7 +5,7 @@ haben die Autos und der Speicher in welcher Stunde); das schnelle Abschalten mac
 """
 import datetime
 
-DEFAULTS = {"limit_kw": 0.0, "power_tariff": False, "power_price_eur": 0.0}
+DEFAULTS = {"limit_kw": 0.0, "power_tariff": False, "spitze_planen": True, "power_price_eur": 0.0}
 FLOATS = {"limit_kw": (0, 200), "power_price_eur": (0, 100)}
 WARN = 0.9
 TAGE = 14
@@ -132,7 +132,8 @@ def compute(cfg, limit, state, grid_now, history, totals, hours, pv_hours, car_k
         return ("%.1f kW" % x).replace(".", ",").replace("-", "−")
     if limit and q and v["last_stufe"] == 2:
         tips.append({"titel": "Jetzt Leistung reduzieren", "aktiv": True, "art": "last",
-                     "text": "Diese Viertelstunde läuft auf %s hinaus, erlaubt sind %s. Rund %s weniger halten die Grenze." % (kw(q["erwartet"]), kw(limit), kw(max(0.1, -v["leistung_frei_kw"])))})
+                     "text": "Diese Viertelstunde läuft auf %s hinaus, erlaubt sind %s. %s" % (kw(q["erwartet"]), kw(limit), "Rund %s weniger halten die Grenze." % kw(max(0.1, -v["leistung_frei_kw"])) if -v["leistung_frei_kw"] <= max(0.0, grid_now or 0.0)
+                                                                                                    else "Sie ist nicht mehr zu halten; weniger Bezug hilft der nächsten Viertelstunde.")})
     elif limit and q and v["last_stufe"] == 1:
         tips.append({"titel": "Bezugsgrenze fast erreicht", "aktiv": True, "art": "last",
                      "text": "Erwartet %s von %s. Jetzt nichts Großes dazuschalten." % (kw(q["erwartet"]), kw(limit))})
