@@ -8,6 +8,7 @@
   solarweb.py update-tarife   look for new grid tariffs
   solarweb.py sample          read the blocks chosen in Loxone (every minute)
   solarweb.py structure       blocks of the Miniserver to choose from (--refresh=1 reads them again)
+  solarweb.py devices         devices found in the network (--scan=1 searches, --host= only one address)
   solarweb.py outputs         current outputs of one block (--ms= --uuid=)
   solarweb.py template --kind=http|mqtt [--base=URL]   Loxone template
 Every command prints one JSON line. (File name and MQTT topic are historic: the plugin started as a reader for Solar.web.)
@@ -38,6 +39,7 @@ import pv  # noqa: E402
 import quellen  # noqa: E402
 import recommend  # noqa: E402
 import steuerung  # noqa: E402
+import suche  # noqa: E402
 import temperature  # noqa: E402
 import vehicles  # noqa: E402
 import warmwasser  # noqa: E402
@@ -65,6 +67,7 @@ SAMPLES = os.path.join(LOGDIR, "samples.txt")               # every grid/pv/load
 SOURCES = os.path.join(LOGDIR, "quellen.json")               # last values and errors of the MQTT and HTTP sources
 BLOCKS = os.path.join(LOGDIR, "bausteine.json")              # last values and errors of the blocks read from the Miniserver
 BLOCK_SAMPLES = os.path.join(LOGDIR, "bausteine.txt")        # their grid/pv/load values, one line each
+DEVICES = os.path.join(DATADIR, "geraete.json")              # result of the last search in the network
 STRUCTURE = os.path.join(DATADIR, "struktur.json")           # blocks of the Miniserver to choose from
 METER = os.path.join(LOGDIR, "meter.json")                  # today in progress (RAM), copied to the disk now and then
 METER_KEEP = os.path.join(DATADIR, "meter.json")
@@ -349,6 +352,10 @@ def save(text):
         if prices.parse_hm(new["car_ready"]) is None:
             raise ValueError("Autos fertig bis: Uhrzeit als HH:MM angeben")
         cfg["car_ready"] = str(new["car_ready"]).strip()
+    if "recommend_price_mode" in new:
+        if new["recommend_price_mode"] not in ("plan", "fix"):
+            raise ValueError("Netzstrom laden: Auswahl ungültig")
+        cfg["recommend_price_mode"] = new["recommend_price_mode"]
     for k in recommend.FLOATS:
         if k in new:
             try:
@@ -558,6 +565,22 @@ def structure(refresh=False):
     return {"ok": True, "ts": book["ts"], "ms": book["ms"], "controls": book["controls"], "vorschlag": loxone.suggest(book["controls"], load_config())}
 
 
+def devices(search=False, host=""):
+    """Devices of the last search; the Miniservers are left out (their login must not be tried)"""
+    book = read_json(DEVICES, {}) or {}
+    if search:
+        skip = [str(m.get("Ipaddress")) for m in ((read_json(GENERAL_JSON, {}) or {}).get("Miniserver") or {}).values() if isinstance(m, dict)]
+        found = suche.scan(host, skip)
+        if host:
+            if not found:
+                raise ValueError("Unter %s antwortet kein bekanntes Gerät" % host)
+            found += [d for d in book.get("geraete") or [] if d["ip"] != host]
+        found.sort(key=lambda d: [int(x) for x in d["ip"].split(".")])
+        book = {"ts": int(time.time()), "geraete": found}
+        write_json(DEVICES, book, 0o600)
+    return {"ok": True, "ts": book.get("ts") or 0, "geraete": book.get("geraete") or []}
+
+
 def block_outputs(nr, uuid):
     ms = servers().get(nr)
     if not ms:
@@ -711,11 +734,12 @@ def evaluate(cfg, last, values, now, force=False):
         tips = tips + (htips if cfg.get("advisor_enabled") else [])
     if json.dumps(kept, sort_keys=True) != before:
         write_json(FORECASTS, kept)
+    pics["fluss"] = charts.flow_chart(values, cfg)
     if cfg.get("advisor_enabled"):
         values.update(steuerung.compute(cfg, values, limit, plan, hours, pv_plan, now))
     if status is not None:
         status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast), station=cfg.get("grid_area") in temperature.STATIONS)
-    return pics, ltips + tips, dict(status or {}, gesehen=seen, eingaenge=live, quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
+    return pics, ltips + tips, dict(status or {}, gesehen=seen, eingaenge=live, ladeplan=sorted(t for t, kw in (plan.get("auto_kw") or {}).items() if kw > 0), quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
 
 
 def mqtt_details():
@@ -826,6 +850,7 @@ def state():
             "charts": st.get("charts") or {}, "advice": st.get("advice") or [],
             "tarife": dict(tarife_info(), geprueft=last.get("tarife_checked"), fehler=last.get("tarife_error") or ""), "grid": prices.resolve_grid(load_tarife(), cfg),
             "consumption": st.get("consumption"),
+            "preise": [{"ts": r["ts"], "ct": r["bezug"]} for r in price_series(cfg, last) or [] if r["ts"] > time.time() - 3600],
             "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis", "summe": k not in quellen.EINZELN}
                         for k, d, la, u, _, _ in quellen.KEYS],
             "ts": st.get("ts") or 0, "now": int(time.time())}
@@ -888,6 +913,8 @@ def main():
             r = {"ok": True}
         elif action == "structure":
             r = structure(args.get("refresh") == "1")
+        elif action == "devices":
+            r = devices(args.get("scan") == "1", args.get("host", ""))
         elif action == "outputs":
             r = block_outputs(args.get("ms", ""), args.get("uuid", ""))
         else:

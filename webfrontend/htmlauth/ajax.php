@@ -37,6 +37,11 @@ case 'update_tarife':
 case 'structure':
     out(sw_run('structure', empty($in['refresh']) ? array() : array('refresh' => 1), null, 60));
 
+case 'devices':
+    $host = isset($in['host']) ? trim((string)$in['host']) : '';
+    if ($host !== '' && !preg_match('/^\d{1,3}(\.\d{1,3}){3}$/', $host)) fail('Bitte eine Adresse wie 192.168.1.50 eingeben');
+    out(sw_run('devices', empty($in['scan']) ? array() : array('scan' => 1, 'host' => $host), null, 100));
+
 case 'outputs':
     $ms = isset($in['ms']) ? (string)$in['ms'] : '';
     $uuid = isset($in['uuid']) ? (string)$in['uuid'] : '';

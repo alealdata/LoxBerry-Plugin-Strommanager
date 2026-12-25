@@ -1,6 +1,5 @@
-"""Weather page for the Loxone app (one self-contained HTML file, Alealdata design system, no scripts, nothing from the internet)."""
+"""Weather page for the Loxone app (one self-contained HTML file in the style of the Loxone app, no scripts, nothing from the internet)."""
 import datetime
-import re
 from html import escape
 
 import charts
@@ -20,17 +19,16 @@ SHAPES = {
 }
 
 CSS = """
-:root{--bg:#0b1433;--surface:#121d45;--surface-2:#0f1a3e;--line:#22306a;--ink:#eef1ff;--muted:#a9b3d9;--pv:#f7e463;--pv-text:#f7e463;--forecast:#2a3a7a;--import:#ff7a5e;--battery:#8c9bff;--rain:#8c9bff;--export:#2fbf9b;--ch-ink:#a9b3d9;--ch-grid:#22306a}
-:root[data-theme=light]{--bg:#f4f6fc;--surface:#fff;--surface-2:#eef1fa;--line:#d3d9ee;--ink:#0b1433;--muted:#4a5480;--pv-text:#7a6400;--forecast:#c4cbea;--import:#c2331a;--battery:#3b4fd8;--rain:#3b4fd8;--export:#0e7c82;--ch-ink:#4a5480;--ch-grid:#d3d9ee}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 "Red Hat Text",system-ui,"Segoe UI",Roboto,sans-serif}
+:root{--bg:#000;--surface:#1c1c1e;--surface-2:#2c2c2e;--line:#3a3a3c;--ink:#fff;--muted:#a5a5aa;--pv:#5fc043;--pv-text:#5fc043;--forecast:#3a3a3c;--import:#eba53c;--battery:#5fc043;--rain:#a5a5aa;--export:#5fc043;--ch-ink:#a5a5aa;--ch-grid:#333336;--flow-bg:#1c1c1e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 system-ui,"Segoe UI",Roboto,sans-serif}
 main{max-width:1240px;margin:0 auto;padding:16px}
-h1,h2,.fig,.xl{font-family:"Red Hat Display",system-ui,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
-h1{font-size:clamp(26px,6vw,40px);line-height:1.1;font-weight:800;margin:8px 0 16px;text-wrap:balance}
-h2{font-size:22px;line-height:1.25;font-weight:700;margin:0 0 12px}
-.wrap{display:flex;flex-wrap:wrap;gap:12px}.card{background:var(--surface);border-radius:20px;padding:20px;min-width:0}
+h1,h2,.fig,.xl{font-family:system-ui,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
+h1{font-size:clamp(21px,5vw,28px);line-height:1.2;font-weight:600;margin:8px 4px 16px;text-wrap:balance}
+h2{font-size:18px;line-height:1.25;font-weight:600;margin:0 0 12px}
+.wrap{display:flex;flex-wrap:wrap;gap:12px}.card{background:var(--surface);border-radius:14px;padding:18px;margin-bottom:12px;min-width:0}
 .now{flex:1 1 300px}.pv{flex:1 1 300px}.week{flex:1 1 100%}
 .big{display:flex;align-items:center;gap:16px}.big svg{width:88px;height:88px;flex:none}
-.xl{font-size:44px;line-height:1;font-weight:800;white-space:nowrap}.fig{font-size:22px;line-height:1.2;font-weight:700;white-space:nowrap}
+.xl{font-size:36px;line-height:1.1;font-weight:600;white-space:nowrap}.fig{font-size:20px;line-height:1.3;font-weight:600;white-space:nowrap}
 .lab{color:var(--muted);font-size:14px;line-height:1.4}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:12px;margin-top:20px}
 svg{fill:none;stroke:var(--ink);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}.s{stroke:var(--pv-text)}.r{stroke:var(--rain)}
@@ -42,30 +40,15 @@ li:nth-child(odd){background:var(--surface-2)}li svg{width:36px;height:36px}li b
 .warn{border:2px solid var(--import);color:var(--import);border-radius:16px;padding:12px 16px;margin:0 0 12px}
 footer{color:var(--muted);font-size:13px;margin:16px 4px}
 .flow{flex:1 1 100%}
-.nodes{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;text-align:center}
-.nd{background:var(--surface-2);border-radius:16px;padding:14px 8px}
-.nd svg{width:32px;height:32px;margin-bottom:4px}
-.nd .v{font-family:"Red Hat Display";font-weight:800;font-size:20px;font-variant-numeric:tabular-nums}
-.nd .k{color:var(--muted);font-size:13px}
-.vpv .v{color:var(--pv-text)}.vexp .v{color:var(--export)}.vimp .v{color:var(--import)}.vbat .v{color:var(--battery)}
-.ring{width:34px;height:34px;border-radius:50%;margin:0 auto 4px;background:conic-gradient(var(--battery) calc(var(--p)*1%),var(--line) 0)}
-.ring span{display:block;width:24px;height:24px;margin:5px;border-radius:50%;background:var(--surface-2)}
 .dev{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .chip{display:flex;align-items:center;gap:8px;background:var(--surface-2);border-radius:999px;padding:6px 14px;font-size:14px}
 .cdot{width:9px;height:9px;border-radius:50%;flex:none}.con{background:var(--export)}.coff{background:var(--off,#5a6cb8)}
-.chip b{font-family:"Red Hat Display";font-variant-numeric:tabular-nums}
-.pch{--ch-a:var(--import);--ch-b:var(--export)}.ech{--ch-a:var(--pv-text);--ch-b:var(--battery)}h3{font-size:16px;margin:20px 0 8px}
+.chip b{font-variant-numeric:tabular-nums}
+.pch{--ch-a:var(--import);--ch-b:var(--export)}.ech{--ch-a:var(--export);--ch-b:var(--import)}h3{font-size:16px;margin:20px 0 8px}
 .tip{background:var(--surface-2);border-radius:16px;padding:12px 16px;margin-top:10px;border-left:4px solid var(--line)}.tip.on{border-color:var(--export)}.tip b{display:block;font-size:18px}
 .export{color:var(--export)}.import{color:var(--import)}
-@media(max-width:560px){.nodes{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:520px){li{grid-template-columns:52px 34px 38px 1fr 38px;padding:8px}li .t{display:none}.xl{font-size:38px}}
-""" + charts.CSS
-
-NODE_PV = '<svg viewBox="0 0 48 48"><g class="s"><circle cx="24" cy="24" r="8"/><path d="M24 7v4M24 37v4M7 24h4M37 24h4M12 12l3 3M33 33l3 3M36 12l-3 3M15 33l-3 3"/></g></svg>'
-NODE_EXP = '<svg viewBox="0 0 48 48"><path d="M24 6v24M14 20l10 10 10-10M10 40h28"/></svg>'
-NODE_IMP = '<svg viewBox="0 0 48 48"><path d="M24 30V6M14 16l10-10 10 10M10 40h28"/></svg>'
-NODE_HOUSE = '<svg viewBox="0 0 48 48"><path d="M10 22L24 9l14 13M13 20v18h22V20"/></svg>'
-NODE_SUN = '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="15"/><path d="M24 24V14M24 24l7 4"/></svg>'
+""" + charts.CSS + charts.FLOW_CSS
 
 
 def icon(code, label):
@@ -94,38 +77,13 @@ def headline(v):
     return s
 
 
-def energy_card(v, labels):
+def energy_card(v, flow):
     g = v.get
-    if g("verbrauch_w") is None and g("pv_w") is None and g("batterie_soc") is None:
+    if not flow:
         return ""
-    nodes = []
-    if g("pv_w") is not None:
-        nodes.append(('vpv', NODE_PV, num(g("pv_w"), 0, "W"), "PV"))
-    if g("einspeisung_w"):
-        nodes.append(('vexp', NODE_EXP, num(g("einspeisung_w"), 0, "W"), "Einspeisung"))
-    elif g("bezug_w") is not None:
-        nodes.append(('vimp', NODE_IMP, num(g("bezug_w"), 0, "W"), "Netzbezug"))
-    if g("verbrauch_w") is not None:
-        nodes.append(('', NODE_HOUSE, num(g("verbrauch_w"), 0, "W"), "Verbrauch"))
-    if g("batterie_soc") is not None:
-        bw = g("batterie_w")
-        dir_ = "Batterie" if not bw else ("Batterie lädt" if bw > 0 else "Batterie entlädt")
-        soc = max(0, min(100, g("batterie_soc")))
-        ring = '<div class="ring" style="--p:%d"><span></span></div>' % soc
-        nodes.append(('vbat', ring, num(soc, 0, "%"), dir_))
-    if g("produktion_heute") is not None:
-        nodes.append(('', NODE_SUN, num(g("produktion_heute"), 1, "kWh"), "heute erzeugt"))
-    cells = "".join('<div class="nd %s">%s<div class="v">%s</div><div class="k">%s</div></div>'
-                    % (c, ic, escape(val), escape(k)) for c, ic, val, k in nodes)
-    chips = []
-    for key, name in (("wp1_kw", None), ("wp2_kw", None), ("ww_leistung_kw", "Warmwasser"), ("autos_kw", "Autoladen")):
-        if g(key) is not None:
-            name = name or re.sub(r" Leistung$", "", (labels or {}).get(key) or "Wärmepumpe")
-            chips.append('<span class="chip"><i class="cdot %s"></i>%s <b>%s</b></span>' % ("con" if g(key) > 0.01 else "coff", escape(name), num(g(key), 1, "kW")))
-    if g("autark") is not None:
-        chips.append('<span class="chip"><i class="cdot con"></i>%s autark</span>' % num(g("autark"), 0))
-    dev = ('<div class="dev">%s</div>' % "".join(chips)) if chips else ""
-    return '<section class="card flow"><h2>Jetzt im Haus</h2><div class="nodes">%s</div>%s</section>' % (cells, dev)
+    facts = [(a, num(g(k), 1 if u == "kWh" else 0, u)) for a, k, u in (("Verbrauch gesamt", "verbrauch_w", "W"), ("autark", "autark", "%"), ("heute erzeugt", "produktion_heute", "kWh")) if g(k) is not None]
+    return ('<section class="card flow"><h2>Energiefluss</h2>%s<div class="facts">%s</div></section>'
+            % (flow, "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, escape(b)) for a, b in facts)))
 
 
 def advice_card(tips):
@@ -274,7 +232,7 @@ def recommend_card(v):
         main.append('<div><div class="lab">Quelle</div><div class="fig">%s</div></div>' % escape(str(quelle)))
     grund = ('<p class="lab">%s</p>' % escape(str(g("laden_grund")))) if g("laden_grund") else ""
     return ('<section class="card flow"><h2>Ladeempfehlung Auto</h2><div class="two">%s</div>%s'
-            '<p class="lab">Signal <code>laden_jetzt</code> / <code>laden_empfehlung</code> für Wallbox bzw. EnergyManager.</p></section>'
+            '</section>'
             % ("".join(main), grund))
 
 
@@ -286,14 +244,13 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None):
     if not g("daten_ok"):
         out.append('<p class="warn">Die Daten sind nicht aktuell%s</p>' % (": " + escape(error) if error else "."))
     out.append(advice_card(tips))
-    out.append(energy_card(v, labels))
+    out.append(energy_card(v, (pics or {}).get("fluss")))
+    out.append(recommend_card(v))
     out.append(storage_card(v))
     out.append(price_card(v))
     out.append(consumption_card(v, labels))
     out.append(charts_card(pics or {}))
     out.append(stats_card(v))
-    if not tips:
-        out.append(recommend_card(v))
     if g("wetter_text") is not None:
         facts = [("Wind", num(g("wind"), 1, "m/s")), ("Niederschlag", num(g("niederschlag"), 1, "mm")), ("Einstrahlung", num(g("einstrahlung"), 0, "W/m²")),
                  ("Sonnenaufgang", g("sonnenaufgang") or "–"), ("Sonnenuntergang", g("sonnenuntergang") or "–")]

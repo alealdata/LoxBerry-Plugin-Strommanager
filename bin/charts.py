@@ -1,12 +1,65 @@
-"""Zwei Diagramme als SVG (ohne Skript): Preise und Strombilanz je Stunde. Farben kommen als CSS-Variablen von der Seite."""
+"""Diagramme als SVG (ohne Skript): Energiefluss, Preise und Strombilanz je Stunde. Farben kommen als CSS-Variablen von der Seite."""
 import datetime
+import math
+from html import escape
 
 W, H, L, R, T, B = 720, 240, 40, 12, 12, 28
 CSS = (".ch{overflow-x:auto}.ch svg{display:block;width:100%;min-width:600px;height:auto;stroke:none;font:11px system-ui,sans-serif}.ch text{fill:var(--ch-ink);stroke:none}"
        ".ch .g{stroke:var(--ch-grid);stroke-width:1;fill:none}.ch .z{stroke:var(--ch-ink);stroke-width:1;fill:none}.ch .l{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:butt}"
-       ".ch .a{stroke:var(--ch-a)}.ch .b{stroke:var(--ch-b)}.ch .now{stroke:var(--ch-ink);stroke-width:1;stroke-dasharray:3 3}.ch .hit{fill:transparent;stroke:none}"
+       ".ch .f{fill:var(--ch-a);fill-opacity:.18;stroke:none}.ch .a{stroke:var(--ch-a)}.ch .b{stroke:var(--ch-b)}.ch .now{stroke:var(--ch-ink);stroke-width:1;stroke-dasharray:3 3}.ch .hit{fill:transparent;stroke:none}"
        ".ch .hit:hover{fill:var(--ch-ink);fill-opacity:.12}.chl{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;margin:0 0 6px}"
        ".chl i{display:inline-block;width:16px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}")
+
+
+FLOW_CSS = (".fl{display:block;width:100%;max-width:680px;margin:0 auto;height:auto;font-family:system-ui,'Segoe UI',Roboto,sans-serif;fill:none;stroke-linecap:round;stroke-linejoin:round}"
+            ".fl .c,.fl .w{stroke:#808086;stroke-width:3}.fl .c{fill:var(--flow-bg,#1c1c1e)}.fl .cons{stroke:#eba53c}.fl .prod{stroke:#5fc043}.fl .hub{fill:#8a8a90;stroke:none}"
+            ".fl .i{stroke:#fff;stroke-width:1.6}.fl .i.idle{stroke:#a5a5aa}.fl .v{fill:#fff;stroke:none;font-size:22px;font-weight:600}.fl .n{fill:#a5a5aa;stroke:none;font-size:17px}"
+            "@media(max-width:560px){.fl .v{font-size:28px}.fl .n{font-size:22px;transform:translateY(5px)}}")
+ICONS = {
+    "netz": "M12 2v20M6 7h12M4 12h16M8 22l4-15 4 15", "pv": "M5 5h14l2 11H3zM12 5v11M4 10.5h16M12 16v4M8 20h8", "akku": "M3 8h15v9H3zM18 11h3v3h-3M7 10.5v4M10.5 10.5v4",
+    "auto": "M4 17v-5l2-5h12l2 5v5zM4 12h16M7 17v2M17 17v2M7 14.5h1M16 14.5h1", "ww": "M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z",
+    "wp": "M7 4c-3 4 3 5 0 9-1.5 2.5-1 4 0 7M12 4c-3 4 3 5 0 9-1.5 2.5-1 4 0 7M17 4c-3 4 3 5 0 9-1.5 2.5-1 4 0 7", "haus": "M4 11l8-7 8 7M6 9.5V20h12V9.5",
+}
+
+
+def flow_chart(v, cfg):
+    """Energy flow in the style of the Loxone app: orange = consumption and grid import, green = production and feed-in, grey = nothing"""
+    g = v.get
+    if g("netz_w") is None and g("pv_w") is None and g("verbrauch_w") is None:
+        return ""
+    nodes, rest = [], g("verbrauch_w")
+
+    def node(icon, name, kw, kind):
+        nodes.append((icon, name if len(name) <= 16 else name[:15] + "…", abs(kw), kind if abs(kw) >= 0.02 else "idle"))
+    if g("netz_w") is not None:
+        node("netz", "Einspeisung" if g("netz_w") < 0 else "Netz", g("netz_w") / 1000.0, "prod" if g("netz_w") < 0 else "cons")
+    if g("pv_w") is not None:
+        node("pv", "PV", max(0, g("pv_w")) / 1000.0, "prod")
+    if g("batterie_soc") is not None or g("batterie_w") is not None:
+        kw = (g("batterie_w") or 0) / 1000.0
+        node("akku", "Speicher" + ("" if g("batterie_soc") is None else " %d %%" % round(g("batterie_soc"))), kw, "cons" if kw > 0 else "prod")
+    for icon, key, name in (("auto", "autos_kw", "Autos"), ("ww", "ww_leistung_kw", "Warmwasser"), ("wp", "wp1_kw", cfg.get("wp1_name") or "Wärmepumpe"), ("wp", "wp2_kw", cfg.get("wp2_name") or "Wärmepumpe 2")):
+        if g(key) is not None:
+            node(icon, name, g(key), "cons")
+            rest = None if rest is None else rest - g(key) * 1000
+    if rest is not None:
+        node("haus", "Haus" if rest == g("verbrauch_w") else "übriges Haus", max(0, rest) / 1000.0, "cons")
+    w, h, r, rx, ry = 700, 430, 36, 165, 128
+    cx, cy = w / 2.0, h / 2.0
+    lines, dots = [], []
+    for i, (icon, name, kw, kind) in enumerate(nodes):
+        a = -math.pi / 2 + 2 * math.pi * i / len(nodes)
+        dx, dy = math.cos(a), math.sin(a)
+        x, y = cx + rx * dx, cy + ry * dy
+        lines.append('<path class="w %s" d="M%.0f %.0fL%.0f %.0f"/>' % (kind, cx, cy, x, y))
+        if abs(dy) < 0.8 and abs(dx) > 0.3:
+            tx, ty, anchor = x + (r + 12 if dx > 0 else -r - 12), y - 2, "start" if dx > 0 else "end"
+        else:
+            tx, ty, anchor = x, y - r - 30 if dy < 0 else y + r + 24, "middle"
+        dots.append('<circle class="c %s" cx="%.0f" cy="%.0f" r="%d"/><path class="i %s" transform="translate(%.1f %.1f) scale(1.6)" d="%s"/>' % (kind, x, y, r, kind, x - 19.2, y - 19.2, ICONS[icon])
+                    + '<text class="v" x="%.0f" y="%.0f" text-anchor="%s">%s kW</text><text class="n" x="%.0f" y="%.0f" text-anchor="%s">%s</text>' % (tx, ty, anchor, _de(kw, 1 if kw >= 10 else 2), tx, ty + 21, anchor, escape(name)))
+    label = "Energiefluss: " + ", ".join("%s %s kW" % (n, _de(kw, 2)) for _, n, kw, _ in nodes)
+    return '<svg class="fl" viewBox="0 0 %d %d" role="img" aria-label="%s">%s<circle class="hub" cx="%.0f" cy="%.0f" r="9"/>%s</svg>' % (w, h, escape(label), "".join(lines), cx, cy, "".join(dots))
 
 
 def _step(lo, hi):
@@ -58,6 +111,8 @@ def chart(title, hours, name_a, name_b, unit, now, daily=False):
                 continue
             d.append("%s%.1f %.1fH%.1f" % ("L" if pen else "M", x(i), y(h[col]), x(i + 1)))
             pen = True
+        if cls == "a" and d and all(h[col] is not None for h in hours[:len(d)]):      # area under the first line: tells the two apart without colour
+            o.append('<path class="f" d="%sV%.1fH%.1fZ"/>' % ("".join(d), y(0), x(0)))
         o.append('<path class="l %s" d="%s"/>' % (cls, "".join(d)))
     if not daily and t0 <= now < t0 + n * 3600:
         nx = x((now - t0) / 3600.0)

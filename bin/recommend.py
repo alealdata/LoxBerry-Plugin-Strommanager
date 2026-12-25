@@ -21,11 +21,20 @@ RECOMMEND_VALUES = [
 
 DEFAULTS = {
     "recommend_enabled": False,
+    "recommend_price_mode": "plan",    # "plan" = günstigste Stunden laut Ladeplan, "fix" = immer bis recommend_price_ct
     "recommend_price_ct": 20.0,        # Netzstrom bis hier gilt als günstig (ct/kWh, Gesamtpreis)
-    "recommend_pv_surplus_w": 1400.0,  # ab so viel Einspeisung gilt es als PV-Überschuss
+    "recommend_pv_surplus_w": 1400.0,  # ab so viel Überschuss (Einspeisung + laufendes Autoladen) mit PV laden
     "recommend_soc_target": 80.0,      # unter diesem SOC braucht ein Auto Ladung
 }
 FLOATS = ("recommend_price_ct", "recommend_pv_surplus_w", "recommend_soc_target")
+
+
+def surplus_w(values):
+    """Power left for the cars: what is fed in plus what they already take. Otherwise the signal would drop as soon as a car starts."""
+    out, grid = values.get("einspeisung_w"), values.get("bezug_w")
+    if out is None and grid is None:
+        return None
+    return (out or 0) - (grid or 0) + (values.get("autos_kw") or 0) * 1000
 
 
 def compute(values, cfg):
@@ -37,15 +46,15 @@ def compute(values, cfg):
         price = g("bezug_ct")
     if price is None:
         price = g("boerse_ct")
-    export_w = g("einspeisung_w")
+    spare_w = surplus_w(values)
     socs = [g(k) for k in ("soc_auto1_proz", "soc_auto2_proz") if g(k) is not None]
     target = cfg.get("recommend_soc_target", 80.0)
     home = [g(k) for i, k in ((1, "soc_auto1_proz"), (2, "soc_auto2_proz")) if g(k) is not None and g("auto%d_zuhause" % i) != 0]
     need = (not socs) or any(s < target for s in home)        # kein SOC bekannt -> Bedarf annehmen
-    pv_ok = export_w is not None and export_w >= cfg.get("recommend_pv_surplus_w", 1400.0)
+    pv_ok = spare_w is not None and spare_w >= cfg.get("recommend_pv_surplus_w", 1400.0)
     cheap = price is not None and price <= cfg.get("recommend_price_ct", 20.0)
     plan = [g("auto%d_laden_jetzt" % i) for i in (1, 2) if g("auto%d_laden_jetzt" % i) is not None]
-    if plan:                                                  # der Ladeplan kennt die Preise der nächsten Stunden
+    if plan and cfg.get("recommend_price_mode") != "fix":                                                  # der Ladeplan kennt die Preise der nächsten Stunden
         cheap = any(plan)
 
     if not need:
@@ -56,9 +65,9 @@ def compute(values, cfg):
         level, quelle, grund = 0, "", "warten – Bezugsgrenze erreicht"
     elif cheap:
         level, quelle = 1, "Netz"
-        grund = "günstiger Strom (%.1f ct)" % price if price is not None else "günstiger Strom"
+        grund = ("günstiger Strom (%.1f ct)" % price).replace(".", ",") if price is not None else "günstiger Strom"
     else:
-        level, quelle, grund = 0, "", "warten – günstigere Stunden kommen noch" if plan else "warten – kein PV-Überschuss, Strom teuer"
+        level, quelle, grund = 0, "", "warten – günstigere Stunden kommen noch" if plan and cfg.get("recommend_price_mode") != "fix" else "warten – kein PV-Überschuss, Strom teuer"
 
     out = {"laden_empfehlung": level, "laden_jetzt": 1 if level > 0 else 0, "laden_grund": grund}
     if quelle:

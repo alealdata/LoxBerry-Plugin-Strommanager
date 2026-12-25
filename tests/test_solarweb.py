@@ -22,6 +22,7 @@ import charts  # noqa: E402
 import heizung  # noqa: E402
 import lastmanager  # noqa: E402
 import loxone  # noqa: E402
+import suche  # noqa: E402
 import meter  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
@@ -223,6 +224,14 @@ def test_recommend():
     check(r["laden_empfehlung"] == 0 and "Zielladung" in r["laden_grund"], "all cars at target -> no charge")
     r = recommend.compute({"gesamt_ct": 12, "einspeisung_w": 200}, on)
     check(r["laden_empfehlung"] == 1, "no SOC known -> assume need")
+    r = recommend.compute({"gesamt_ct": 30, "einspeisung_w": 0, "bezug_w": 100, "autos_kw": 3.0, "soc_auto1_proz": 40}, on)
+    check(r["laden_empfehlung"] == 2, "a car charging with surplus keeps the signal")
+    r = recommend.compute({"gesamt_ct": 30, "einspeisung_w": 0, "bezug_w": 11000, "autos_kw": 11.0, "soc_auto1_proz": 40}, on)
+    check(r["laden_empfehlung"] == 0, "a car charging from the grid is no surplus")
+    planned = {"gesamt_ct": 12, "soc_auto1_proz": 40, "auto1_laden_jetzt": 0}
+    check(recommend.compute(planned, on)["laden_jetzt"] == 0 and recommend.compute(planned, dict(on, recommend_price_mode="fix"))["laden_jetzt"] == 1, "fixed price instead of the plan")
+    r = recommend.compute({"gesamt_ct": 25, "soc_auto1_proz": 40, "auto1_laden_jetzt": 1}, dict(on, recommend_price_mode="fix"))
+    check(r["laden_jetzt"] == 0 and "teuer" in r["laden_grund"], "fixed price: too expensive although planned")
 
 
 def _history(end, n, base=1.0, charge_every=0):
@@ -713,6 +722,63 @@ def test_loxone():
     check(not v and denied and len(asked) == 1 and len(e) == 6, "refused login: only one attempt")
 
 
+def test_suche():
+    net = {
+        "10.0.0.4": {"/solar_api/GetAPIVersion.cgi": {"APIVersion": 1}, "/solar_api/v1/GetPowerFlowRealtimeData.fcgi": {"Body": {"Data": {"Site": {"P_PV": None, "P_Grid": 1200.0, "P_Load": -1300.0}, "Inverters": {"1": {"SOC": 20}}}}}},
+        "10.0.0.7": {"/shelly": {"id": "pro3em", "gen": 2, "app": "Pro3EM"}, "/rpc/Shelly.GetStatus": {"em:0": {"total_act_power": -850.5}, "temperature:100": {"tC": 48.2}, "sys": {}, "wifi": 1}},
+        "10.0.0.8": {"/shelly": {"type": "SHEM", "auth": False}, "/status": {"emeters": [{"power": 100}, {"power": 200}], "ext_temperature": {"0": {"tC": 50.5}}}},
+        "10.0.0.9": {"/shelly": {"id": "x", "gen": 3, "auth_en": True}},
+        "10.0.0.10": {"/api/status?filter=sse,fna,typ,nrg": {"sse": "1", "fna": "Garage", "nrg": [0] * 11 + [11000]}},
+        "10.0.0.11": {"/cm?cmnd=Status%2010": {"StatusSNS": {"Time": "x", "SML": {"Power_curr": 420}, "ENERGY": {"Power": [1, 2]}}}},
+        "10.0.0.12": {"/api/livedata/status": {"inverters": [], "total": {"Power": {"v": 600}}}},
+        "10.0.0.13": {"/data.jsn": {"device": "AC ELWA 2", "power_elwa2": 3000, "temp1": 551}},
+        "10.0.0.14": {"/json": {"heatpump": [{"Name": "DHW_Temp", "Value": "47"}, {"Name": "Heat_Power_Consumption", "Value": "800"}]}},
+        "10.0.0.15": {"/shelly": [1, 2], "/json": "x"}, "10.0.0.3": {}, "10.0.0.60": {},
+    }
+    asked = []
+
+    def ask(url):
+        ip, path = re.match(r"http://([0-9.]+)(/.*)$", url).groups()
+        asked.append(ip)
+        return net[ip].get(path)
+    found = {d["ip"]: d for d in suche.scan("", ["10.0.0.3"], "10.0.0.60", ask, lambda ip, port: ip in net if port == 80 else ip == "10.0.0.20")}
+    check(sorted(found) == sorted(["10.0.0.%d" % i for i in (4, 7, 8, 9, 10, 11, 12, 13, 14, 20)]), "devices found: %s" % sorted(found))
+    check("10.0.0.3" not in asked and "10.0.0.60" not in asked, "Miniserver and LoxBerry are not asked")
+    v = {ip: [(w["v"], w["e"]) for w in d["werte"]] for ip, d in found.items()}
+    check(v["10.0.0.4"] == [(0.0, "kW"), (1.2, "kW"), (1.3, "kW"), (20.0, "%")] and v["10.0.0.7"] == [(round(-0.8505, 3), "kW"), (48.2, "°C")], "Fronius and Shelly Pro 3EM: %s" % v)
+    check(v["10.0.0.8"] == [(0.1, "kW"), (0.2, "kW"), (50.5, "°C")] and v["10.0.0.10"] == [(11.0, "kW")] and v["10.0.0.11"] == [(0.42, "kW")], "Shelly Gen1, go-e, Tasmota")
+    check(v["10.0.0.12"] == [(0.6, "kW")] and v["10.0.0.13"] == [(3.0, "kW"), (55.1, "°C")] and v["10.0.0.14"] == [(47.0, "°C"), (0.8, "kW")], "OpenDTU, my-PV, HeishaMon")
+    check(not v["10.0.0.9"] and "Passwort" in found["10.0.0.9"]["hinweis"] and "Modbus" in found["10.0.0.20"]["art"], "locked and Modbus devices are named")
+    # every value found can be saved and read again as a source and gives the same number
+    for d in found.values():
+        for w in d["werte"]:
+            k = w["passt"][0]
+            cfg = {"quellen": quellen.clean({k: {"typ": "http", "adresse": w["adresse"], "feld": w["feld"], "faktor": str(w["faktor"])}})}
+            got, err = quellen.read(cfg, None, http=lambda url: json.dumps(ask(url.replace("filter=nrg", "filter=sse,fna,typ,nrg"))))
+            check(not err and abs(got[k] - w["v"]) < 0.002, "%s %s usable as a source: %s %s" % (d["art"], w["n"], got, err))
+    for bad in ("8.8.8.8", "127.0.0.1", "169.254.1.1", "x", "10.0.0.3"):
+        try:
+            suche.scan(bad, ["10.0.0.3"], None, ask, lambda *_: True)
+            check(False, "should refuse %s" % bad)
+        except ValueError:
+            check(True, "address refused")
+
+    def locked(url):
+        asked.append(url)
+        raise suche.Stop()
+    del asked[:]
+    check(suche.probe("10.0.0.30", locked, lambda *_: True) is None and len(asked) == 1, "a device asking for a login is left alone")
+
+
+def test_flow():
+    svg = charts.flow_chart({"netz_w": -2000, "pv_w": 5000, "verbrauch_w": 3000, "batterie_soc": 60, "batterie_w": 0, "ww_leistung_kw": 1.0}, {"wp1_name": "<b>"})
+    check("Einspeisung" in svg and "übriges Haus" in svg and "2,00 kW" in svg and "Speicher 60 %" in svg and svg.count("<circle class=\"c") == 5, "energy flow")
+    check(svg.count('class="c prod"') == 2 and svg.count('class="c idle"') == 1 and charts.flow_chart({}, {}) == "", "green, grey and nothing")
+    check("<b>" not in charts.flow_chart({"netz_w": 1, "wp1_kw": 1}, {"wp1_name": "<b>"}), "names are escaped")
+    css = open(os.path.join(ROOT, "webfrontend", "htmlauth", "ui.css"), encoding="utf-8").read()
+    check(charts.CSS in css and charts.FLOW_CSS in css, "same chart styles in the plugin and on the app page")
+
+
 def test_loxone_sampling():
     _reset()
     solarweb.write_json(solarweb.GENERAL_JSON, {"Miniserver": {"1": {"Name": "Haus", "Ipaddress": "10.0.0.3", "Port": "80", "Admin_raw": "u", "Pass_raw": "geheim"}}})
@@ -876,6 +942,14 @@ def test_everything_together():
         check(not [k for k in v if k not in known], "every value has a label: %s" % [k for k in v if k not in known])
         check("secret" not in json.dumps(st), "nothing secret in the state")
         html = open(solarweb.PAGE, encoding="utf-8").read()
+        clock = time.time
+        time.time = lambda: AT                       # the test data lies at a fixed time
+        try:
+            st = solarweb.state()
+        finally:
+            time.time = clock
+        check(st["preise"] and st["preise"][0]["ct"] > 0 and isinstance(st["consumption"]["ladeplan"], list) and "class=\"fl\"" in st["charts"]["fluss"], "data for the rules page")
+        check("Energiefluss" in html, "energy flow on the app page")
         check("Was jetzt tun?" in html and "Lastmanager" in html and "Warmwasserspeicher" in html and "Gesamtstatistik" in html and "None" not in html, "app page")
         check(html.count("<section") == html.count("</section>") and html.count("<div") == html.count("</div>"), "app page well-formed")
         # RAM disk empty after a reboot: the day goes on from the copy on the disk

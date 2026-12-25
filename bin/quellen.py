@@ -112,6 +112,8 @@ def extract(text, feld=""):
             x = x[part]
         else:
             raise ValueError("Feld „%s“ nicht gefunden" % feld)
+    if x is None and feld.endswith("Site.P_PV"):          # Fronius at night
+        return 0.0
     if isinstance(x, bool):
         return float(x)
     if isinstance(x, str):

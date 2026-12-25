@@ -12,8 +12,8 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 
 ## Einrichtung
 
-1. Plugin installieren und unter **Einstellungen → Geräte und Quellen** je Wert wählen, woher er kommt.
-2. Netzgebiet, Auf- und Abschläge deines Vertrags sowie die Daten von Speicher, Warmwasser und Autos eintragen.
+1. Plugin installieren und unter **Einstellungen** auf „Passende Bausteine übernehmen“ klicken oder die **Gerätesuche** starten. Jedes Gerät hat eine eigene Kachel; dort lässt sich die Quelle jedes Werts ändern.
+2. Unter „Wann laden?“ PV-Überschuss und Preisgrenze einstellen, unter „Strompreis“ Netzgebiet und Aufschläge deines Vertrags. Dazu die Daten von Speicher, Warmwasser und Autos eintragen.
 3. Unter **Loxone & App** die Vorlage für Virtuelle Eingänge (HTTP oder MQTT) herunterladen und die App-Seite als Weblink einbinden.
 
 ### Geräte und Quellen
@@ -31,6 +31,7 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 - **Loxone-Baustein auswählen** (am einfachsten): Das Plugin liest die Struktur deines Miniservers und bietet alle Bausteine samt Ausgängen zur Auswahl an, passende werden vorgeschlagen. Gelesen wird jede Minute mit dem Zugang, der in LoxBerry eingetragen ist; in Loxone Config ist nichts zu ändern. Sichtbar sind Bausteine, die dieser Benutzer in der Loxone-App sehen darf. Wärmepumpen, Autos und Personen lassen sich aus mehreren Bausteinen addieren.
 - **Loxone per Virtuellem Ausgang:** Ein Virtueller Ausgang schickt den Wert bei jeder Änderung an die angezeigte Adresse. Am genauesten für die Viertelstunden-Spitzen.
 - **MQTT** und **HTTP:** Das Plugin liest alle 5 Minuten, wahlweise ein Feld aus einer JSON-Antwort. Bei MQTT muss der Wert „retained" sein. Für die Viertelstunden-Spitzen ist das zu ungenau.
+- **Gerätesuche:** findet im Heimnetz (/24) Shelly Gen1–4, go-e, Fronius, OpenDTU, Tasmota, my-PV und HeishaMon samt Messwerten und übernimmt sie als HTTP-Quelle. Es wird nur gelesen, der Miniserver wird ausgelassen. Geräte mit offenem Modbus TCP werden angezeigt, aber nicht direkt gelesen.
 - **Plugin Stellantis:** Ladestand und Standort von Opel, Peugeot, Citroën, Fiat.
 - Leistungen in **kW**; für Watt den Faktor `0,001` eintragen.
 
@@ -97,13 +98,13 @@ Daraus entsteht `heiz_modus`: `2` vorheizen (billige oder milde Stunden, vor ein
 
 ## Ladesignal
 
-Aus Gesamtpreis/Börse, PV-Überschuss (aktuelle Einspeisung) und den Auto-SOC leitet das Plugin ein einfaches Signal fürs Lastmanagement ab:
+Aus Gesamtpreis/Börse, PV-Überschuss (Einspeisung plus laufendes Autoladen) und den Auto-SOC leitet das Plugin ein einfaches Signal fürs Lastmanagement ab:
 
 - `laden_empfehlung` – `0` warten, `1` günstiger Netzstrom, `2` PV-Überschuss
 - `laden_jetzt` – `1`/`0` für Wallbox bzw. EnergyManager
 - `laden_quelle` / `laden_grund` – Quelle (PV/Netz) und Klartext-Begründung
 
-Einstellbar sind die Günstig-Schwelle (ct/kWh Gesamtpreis), die PV-Überschuss-Schwelle (W Einspeisung) und das SOC-Ziel (%). Empfohlen wird nur, solange ein Auto unter dem SOC-Ziel liegt (oder kein SOC bekannt ist). PV-Überschuss hat Vorrang vor günstigem Netzstrom.
+Einstellbar unter „Wann laden?“: ab welchem PV-Überschuss, das Ladeziel und wann Netzstrom genommen wird: **zur günstigsten Zeit** (laut Ladeplan bis zur Abfahrt; ohne Ladeplan gilt die Preisgrenze) oder **bis zu einem festen Preis** (ct/kWh Gesamtpreis). Empfohlen wird nur, solange ein Auto unter dem SOC-Ziel liegt (oder kein SOC bekannt ist). PV-Überschuss hat Vorrang vor günstigem Netzstrom.
 
 ## Updates
 
