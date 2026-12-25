@@ -15,6 +15,17 @@ CSS = (".fp .s1{fill:#eba53c}.fp .s2{fill:#5fc043}.fp .s3{fill:#808086}.fp .tr{f
        ".fp .top{stroke:#fff;stroke-width:1.5;stroke-dasharray:6 4;fill:none}")
 
 
+CSS += ('.tl{position:relative;margin:4px 0 8px}.tl-ax{position:relative;height:18px;font-size:12px;color:var(--ch-ink)}.tl-ax span{position:absolute;transform:translateX(-50%);wh'
+        'ite-space:nowrap}.tl-t{position:relative;height:16px;border-radius:5px;background:var(--ch-grid);overflow:hidden}.tl-t i{position:absolute;top:0;bottom:0;border-radius:4p'
+        'x;min-width:3px}.tl-t .k1{background:#eba53c}.tl-t .k2{background:#5fc043}.tl-t .k3{background:#808086}.tl-t u{position:absolute;top:0;bottom:0;width:1px;background:var(-'
+        '-ch-ink);opacity:.6}.tl-t .tl-f{width:2px;background:#fff;opacity:1}.tl-z{height:22px}.tl-z i{border-radius:0;color:#000;font-size:12px;font-style:normal;font-weight:600;'
+        'line-height:22px;text-align:center;overflow:hidden;box-shadow:inset -1px 0 var(--card,#1c1c1e)}.tl-z .p1{background:#5fc043}.tl-z .p2{background:#a3cf8f}.tl-z .p3{backgro'
+        'und:#f0cd97}.tl-z .p4{background:#eba53c}.tl-s{height:34px}.tl-s svg{position:absolute;inset:0;width:100%;height:100%}.tl-s polygon{fill:#5fc043;fill-opacity:.75;stroke:none}.tl-r{ma'
+        'rgin-top:14px}.tl-h{display:flex;justify-content:space-between;gap:12px;font-size:15px;line-height:1.35;margin-bottom:5px}.tl-h b{font-weight:600}.tl-h small{display:bloc'
+        'k;font-size:13px;color:var(--ch-ink)}.tl-h div:last-child{text-align:right;white-space:nowrap}.tl-on{color:#5fc043}.tl-n{font-size:13px;color:var(--ch-ink);margin:14px 0 '
+        '0}')
+
+
 def least(cfg, key):
     return max(1, int(round(float(cfg.get(key) or DEFAULTS[key]))))
 
@@ -60,13 +71,13 @@ def build(hours, plan, values, cfg, names, battery, ready_ts, water, now):
         return 2 if h["pv"] - h["load"] > 0.3 else 1
     if plan.get("speicher_pegel"):
         lv = plan["speicher_pegel"]
-        lanes.append({"name": battery, "h": plan["speicher_h"], "pegel": [(ts, x / 100.0, "%d %%" % round(x)) for ts, x in lv], "info": "%d %% → %d %%" % (round(lv[0][1]), round(lv[-1][1]))})
+        lanes.append({"name": battery, "h": plan["speicher_h"], "pegel": [(ts, x / 100.0, "%d %%" % round(x)) for ts, x in lv], "info": "%d %% → %d %%" % (round(lv[0][1]), round(lv[-1][1])), "kurz": "%d %% → %d %%" % (round(lv[0][1]), round(lv[-1][1]))})
     times = {x[0]: x for x in plan.get("zeiten") or []}
-    target = float(cfg.get("recommend_soc_target") or 80)
     for i in (1, 2):
         name = names.get(i) or "Auto %d" % i
         soc, need = values.get("soc_auto%d_proz" % i), values.get("auto%d_bedarf_kwh" % i)
         run = (plan.get("auto_h") or {}).get(i) or {}
+        target = float(values.get("auto%d_ziel_proz" % i) or cfg.get("recommend_soc_target") or 80)
         if soc is None and not run:
             continue
         lv, x = [(now, soc)], soc
@@ -76,14 +87,14 @@ def build(hours, plan, values, cfg, names, battery, ready_ts, water, now):
                     x = min(max(target, soc), x + run[h["ts"]] * h["part"] / need * (target - soc))
                 lv.append((h["ts"] + 3600, x))
         away = values.get("auto%d_zuhause" % i) == 0
-        lanes.append({"name": name, "h": {ts: (kw, kind(ts)) for ts, kw in run.items() if ts in by}, "frist": ready_ts if run else None,
+        lanes.append({"name": name, "kurz": "" if soc is None else "%d %%" % round(soc) + (" → %d %%" % round(lv[-1][1]) if run else ""), "h": {ts: (kw, kind(ts)) for ts, kw in run.items() if ts in by}, "frist": ready_ts if run else None,
                       "pegel": [(ts, y / 100.0, "%d %%" % round(y)) for ts, y in lv] if soc is not None else [],
                       "info": ("" if soc is None else "%d %% → %d %%" % (round(soc), round(lv[-1][1])) if run else "%d %%" % round(soc)) + (", unterwegs" if away else "")})
     if water:
         lo, hi = float(cfg["ww_min"]), float(cfg["ww_max"])
         run = (times.get("Warmwasser heizen") or ("", []))[1]
         low = min(t for _, t in water)
-        lanes.append({"name": "Warmwasser", "h": {ts: (float(cfg["ww_kw"]), kind(ts)) for ts in run if ts in by}, "pegel": [(ts, (t - lo) / max(1.0, hi - lo), "%s °C" % _de(t, 0)) for ts, t in water],
+        lanes.append({"name": "Warmwasser", "kurz": "jetzt %s °C" % _de(water[0][1], 0), "h": {ts: (float(cfg["ww_kw"]), kind(ts)) for ts in run if ts in by}, "pegel": [(ts, (t - lo) / max(1.0, hi - lo), "%s °C" % _de(t, 0)) for ts, t in water],
                       "info": "%s °C, tiefster Wert %s °C (Mindestwert %s °C)" % (_de(water[0][1], 0), _de(low, 0), _de(lo, 0))})
     warm = plan.get("heizung") or {}
     if sum((warm.get("h") or {}).values()) > 0.1:
@@ -105,6 +116,84 @@ def sun(hours, now):
         d = "heute noch" if datetime.date.fromtimestamp(h["ts"]) == today else "morgen"
         out[d] = out.get(d, 0.0) + h["pv"] * h["part"]
     return list(out.items())
+
+
+ACTION = {"Vorheizen": "", "Warmwasser heizen": "Warmwasser", "Geräte einschalten": "Geräte"}
+
+
+def overview(hours, plan, rows, lanes, zones, now):
+    """HTML: only what is planned, in the order it starts. One bar per device below its time, amount and price; fits a phone without scrolling."""
+    if len(hours) < 3 or not lanes:
+        return ""
+    t0, t1 = max(now, hours[0]["ts"]), hours[-1]["ts"] + 3600
+    pos = lambda ts: 100.0 * (min(t1, max(t0, ts)) - t0) / (t1 - t0)  # noqa: E731
+    by, info, times = {h["ts"]: h for h in hours}, {la["name"]: la for la in lanes}, {x[0]: x[1] for x in plan.get("zeiten") or []}
+    ticks = [h["ts"] for h in hours if datetime.datetime.fromtimestamp(h["ts"]).hour % 6 == 0 and h["ts"] > t0]
+    night = "".join('<u style="left:%.2f%%"></u>' % pos(ts) for ts in ticks if datetime.datetime.fromtimestamp(ts).hour == 0)
+
+    def track(stamps, kinds, tip, due=None):
+        o = []
+        for b in blocks(stamps):
+            start = 0
+            for j in range(1, len(b) + 1):
+                if j < len(b) and kinds(b[j]) == kinds(b[start]):
+                    continue
+                a, e = pos(b[start]), pos(b[j - 1] + 3600)
+                o.append('<i class="k%d" style="left:%.2f%%;width:%.2f%%" title="%s"></i>' % (kinds(b[start]), a, max(0.0, e - a), escape(tip)))
+                start = j
+        if due and t0 < due < t1:
+            o.append('<u class="tl-f" style="left:%.2f%%" title="Abfahrt"></u>' % pos(due))
+        return '<div class="tl-t" aria-hidden="true">%s%s</div>' % (night, "".join(o))
+
+    def row(name, small, right, below, bar):
+        return ('<div class="tl-r"><div class="tl-h"><div><b>%s</b><small>%s</small></div><div>%s<small>%s</small></div></div>%s</div>' % (escape(name), small, right, below, bar))
+    out = ['<div class="tl"><div class="tl-ax" aria-hidden="true">']
+    for ts in ticks:
+        if 4 < pos(ts) < 95:
+            d = datetime.datetime.fromtimestamp(ts)
+            out.append('<span style="left:%.2f%%">%s</span>' % (pos(ts), "Mitternacht" if d.hour == 0 else "%d Uhr" % d.hour))
+    out.append('</div>')
+    shown = [z for z in (zones or {}).get("heute", []) + (zones or {}).get("morgen", []) if z["bis"] > t0 and z["von"] < t1]
+    if shown:
+        out.append('<div class="tl-t tl-z">%s</div>' % "".join('<i class="p%d" style="left:%.2f%%;width:%.2f%%">%s</i>' % (
+            z["stufe"], pos(z["von"]), pos(z["bis"]) - pos(z["von"]), "%s ct" % _de(z["ct"], 0) if pos(z["bis"]) - pos(z["von"]) > 11 else "") for z in shown))
+    most = max(h["pv"] for h in hours)
+    if most > 0.3:
+        line = " ".join("%.2f,%.1f %.2f,%.1f" % (pos(h["ts"]), 30 - 28 * h["pv"] / most, pos(h["ts"] + 3600), 30 - 28 * h["pv"] / most) for h in hours)
+        spare = [h["ts"] for h in hours if h["pv"] - h["load"] > 0.3]
+        out.append(row("Sonne", "Überschuss " + _once(_spans(spare, now)) if spare else "kein Überschuss, das Haus braucht alles selbst", "%s kWh" % _de(sum(e for _, e in sun(hours, now))), "bis %s kW" % _de(most),
+                       '<div class="tl-t tl-s" aria-hidden="true">%s<svg viewBox="0 0 100 30" preserveAspectRatio="none"><polygon points="0,30 %s 100,30"/></svg></div>' % (night, line)))
+    used, heat = set(), next((la["name"] for la in lanes if la.get("saeulen")), "Heizung")
+    store = lanes[0]["name"] if plan.get("speicher_pegel") else None
+    for r in rows:
+        name = r["name"]
+        dev = store if name.startswith("Speicher") else heat if name == "Vorheizen" else ACTION.get(name) or (name[:-6] if name.endswith(" laden") else name)
+        la = info.get(dev) or {}
+        used.add(dev)
+        small = ('<span class="tl-on">läuft jetzt</span> · ' if r["jetzt"] else "") + escape(_once(r["zeit"]).replace("jetzt–", "bis ") + ("" if name == "Vorheizen" or not la.get("kurz") else " · " + la["kurz"]))
+        title = name.replace("Speicher", store, 1) if dev == store and store else name
+        out.append(row(title, small, "%s kWh" % _de(r["kwh"]) if r.get("kwh") else "", "%s ct" % _de(r["ct"]) if r.get("ct") is not None else "",
+                       track([ts for ts in times.get(name) or [] if ts in by], lambda ts: 2 if by[ts]["pv"] - by[ts]["load"] > 0.3 else 1, r["zeit"], la.get("frist"))))
+    if store and store not in used and info[store]["h"]:
+        h = info[store]["h"]
+        charge = any(k != 3 for _, k in h.values())
+        out.append(row(store, escape("%s · %s" % ("lädt und versorgt das Haus" if charge else "versorgt das Haus", info[store]["kurz"])), "", "", track(h, lambda ts: h[ts][1], store)))
+        used.add(store)
+    idle = ["%s (%s)" % (la["name"], la["kurz"].split(" → ")[0]) if la.get("kurz") else la["name"] for la in lanes if la["name"] not in used and not la.get("saeulen")]
+    if idle:
+        out.append('<p class="tl-n">Nichts geplant: %s</p>' % escape(", ".join(idle)))
+    return "".join(out) + "</div>"
+
+
+def _once(text):
+    """ "morgen 04:00–05:00, morgen 06:00–07:00" -> the day only once"""
+    head, sep, tail = text.partition("morgen ")
+    return head + sep + tail.replace("morgen ", "")
+
+
+def _spans(stamps, now):
+    import advisor                                                       # advisor imports this module
+    return advisor.spans(stamps, now)
 
 
 def chart(hours, lanes, plan, zones, now, limit=None):

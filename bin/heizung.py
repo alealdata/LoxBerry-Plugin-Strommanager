@@ -10,8 +10,8 @@ import datetime
 import advisor
 import fahrplan
 
-DEFAULTS = {"heiz_enabled": True, "heiz_grenze": 15.0, "heiz_puffer_h": 4.0, "heiz_hub_k": 1.0, "heiz_kw": 0.0, "heiz_luft": True, "heiz_cop": 4.0, "estrich_m2": 0.0, "estrich_cm": 6.5}
-FLOATS = {"heiz_grenze": (5, 25), "heiz_puffer_h": (0, 24), "heiz_hub_k": (0, 5), "heiz_kw": (0, 50), "heiz_cop": (1, 8), "estrich_m2": (0, 2000), "estrich_cm": (2, 15)}
+DEFAULTS = {"heiz_enabled": True, "heiz_grenze": 15.0, "heiz_puffer_h": 4.0, "heiz_hub_k": 1.0, "heiz_kw": 0.0, "heiz_luft": True, "heiz_cop": 4.0, "estrich_m2": 0.0, "estrich_cm": 6.5, "raum_max": 24.0}
+FLOATS = {"heiz_grenze": (5, 25), "heiz_puffer_h": (0, 24), "heiz_hub_k": (0, 5), "heiz_kw": (0, 50), "heiz_cop": (1, 8), "estrich_m2": (0, 2000), "estrich_cm": (2, 15), "raum_max": (15, 30)}
 ESTRICH_KWH = 0.0056              # heat of 1 m² screed, 1 cm thick, per K
 NAH_H = 6.0                      # the difference between measured and forecast temperature fades within these hours
 MARGE = 0.05                     # shifting must save at least this share
@@ -29,6 +29,7 @@ VALUES = [
     ("heiz_vorheizen_kwh", "Heizung Strom zum Vorheizen (geplant)", "kWh", True),
     ("estrich_kwh", "Estrich gespeicherte Wärme", "kWh", True),
     ("estrich_proz", "Estrich Füllstand", "%", True),
+    ("raum_temp", "Raumtemperatur (für das Vorheizen)", "°C", True),
     ("heiz_zeit", "Heizung beste Zeit zum Vorheizen", "", False),
 ]
 
@@ -64,7 +65,7 @@ def plan(hours, temp, k, stock, cfg):
     need = [demand(temp[h["ts"]], k, cfg) * h["part"] for h in hours]
     full = [demand(temp[h["ts"]], k, cfg) for h in hours]
     mean = sum(full) / len(full)
-    room = capacity(cfg, mean)
+    room = capacity(cfg, mean) * cfg.get("raum_frei", 1.0)
     rel = [cop_rel(temp[h["ts"]], cfg["heiz_luft"]) for h in hours]
     top = [(float(cfg["heiz_kw"]) * r if cfg.get("heiz_kw") else max(2 * mean, 1.2 * max(full))) * h["part"] for h, r in zip(hours, rel)]
     # shifted heat must not raise the quarter-hour peak
@@ -90,11 +91,16 @@ def plan(hours, temp, k, stock, cfg):
     return need, run
 
 
-def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, lauf=None, out=None, kw=None, messung=None):
+def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, lauf=None, out=None, kw=None, messung=None, raum=None):
     """hourly = {hour start: °C}; curve = heizbedarf.learn() or None; book keeps the stored heat between two runs; kw = measured power of the
-    heat pump; messung = level of the screed from estrich.compute(). `out` gets the plan: {"h": {hour: kW}, "mehr": {hour: additional kW}, "pegel": [(ts, kWh heat)], "voll": kWh}. -> (values, tips)"""
+    heat pump; messung = level of the screed from estrich.compute();
+    raum = °C in the rooms: less preheating within the last degree below raum_max, none above. `out` gets the plan: {"h": {hour: kW}, "mehr": {hour: additional kW}, "pegel": [(ts, kWh heat)], "voll": kWh}. -> (values, tips)"""
     v, tips = {}, []
     cfg = dict(cfg, heiz_kw=cfg.get("heiz_kw") or kw or 0.0, estrich_k=messung["hub"] if messung else None)
+    if raum is not None:
+        v["raum_temp"] = round(raum, 1)
+        cfg["raum_frei"] = min(1.0, max(0.0, float(cfg.get("raum_max") or 24) - raum))
+    warm = cfg.get("raum_frei") == 0
     temp = temperatures(hourly, measured, now)
     next24 = [t for ts, t in sorted(temp.items()) if ts < now + 86400]
     if len(next24) < 12:
@@ -134,7 +140,7 @@ def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, 
     part = max(rows[0]["part"], 1e-6)
     pre = [h["ts"] for h, n, r in zip(rows, need, run) if r > n * 1.2 + 0.1 * mean * h["part"]]
     ran, least = fahrplan.running(lauf, "heizung", now), fahrplan.least(cfg, "lauf_heiz_h")
-    hold = ran is not None and ran < least and rows[0]["ts"] not in pre      # just started: keep going
+    hold = ran is not None and ran < least and not warm and rows[0]["ts"] not in pre      # just started: keep going
     if hold:
         pre.insert(0, rows[0]["ts"])
     pre = [ts for b in fahrplan.blocks(pre) if len(b) >= least or (b[0] == rows[0]["ts"] and ran is not None) for ts in b]      # too short to be worth a start
@@ -170,6 +176,8 @@ def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, 
         tips.append({"titel": "Heizung: jetzt vorheizen", "aktiv": True, "art": "heizung", "text": "%s Wärme ist %s am günstigsten." % (look, v["heiz_zeit"])})
     elif v["heiz_modus"] == 0:
         tips.append({"titel": "Heizung: absenken möglich", "aktiv": True, "art": "heizung", "text": look + " Das Haus ist vorgeheizt, der Strom gerade teurer."})
+    elif warm:
+        tips.append({"titel": "Heizung: nicht vorheizen", "aktiv": False, "art": "heizung", "text": "%s In den Räumen sind es schon %s °C." % (look, ("%.1f" % raum).replace(".", ","))})
     elif pre:
         tips.append({"titel": "Heizung: später vorheizen", "aktiv": False, "art": "heizung", "text": "%s Günstigste Zeit zum Vorheizen: %s." % (look, v["heiz_zeit"])})
     return v, tips

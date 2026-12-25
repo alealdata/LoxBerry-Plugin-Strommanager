@@ -23,9 +23,9 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 | Netz | `grid` Leistung (+ Bezug, − Lieferung), `limit` max. Bezugsleistung, `load` Hausverbrauch |
 | PV | `pv` Leistung |
 | Speicher | `soc` Ladestand |
-| Warmwasser | `ww` Temperatur, `wwpower` Leistung |
-| Wärmepumpen | `wp1`, `wp2` Leistung, `heizvl` Vorlauf, `heizrl` Rücklauf |
-| E-Autos | `soc1`, `home1`, `soc2`, `home2`, `autos` Ladeleistung |
+| Warmwasser | `ww` Temperatur, `wwpower` Leistung; Wärmezähler (nur Loxone-Zähler mit Aufzeichnung) |
+| Wärmepumpen | `wp1`, `wp2` Leistung, `heizvl` Vorlauf, `heizrl` Rücklauf, `raum` Raumtemperatur; Wärmezähler (nur Loxone-Zähler mit Aufzeichnung) |
+| E-Autos | `soc1`, `home1`, `ziel1`, `soc2`, `home2`, `ziel2`, `autos` Ladeleistung |
 | Anwesenheit | `presence`, `persons` |
 
 - **Loxone-Baustein auswählen** (am einfachsten): Das Plugin liest die Struktur deines Miniservers und bietet alle Bausteine samt Ausgängen zur Auswahl an, passende werden vorgeschlagen. Gelesen wird jede Minute mit dem Zugang, der in LoxBerry eingetragen ist; in Loxone Config ist nichts zu ändern. Sichtbar sind Bausteine, die dieser Benutzer in der Loxone-App sehen darf. Wärmepumpen, Autos und Personen lassen sich aus mehreren Bausteinen addieren.
@@ -90,6 +90,14 @@ Aus Inhalt, Mindest- und Höchsttemperatur berechnet das Plugin die gespeicherte
 Mit der Stundenvorhersage aus **Weather4Lox** (an den aktuellen Messwert angeglichen) berechnet das Plugin den Strombedarf der Heizung je Stunde, für 24 Stunden und für morgen.
 
 **Heizkennlinie:** Je Tag gehört zum gemessenen Strom der Wärmepumpe (kWh) das Tagesmittel der Außentemperatur. Daraus lernt das Plugin, unter welcher Temperatur geheizt wird (`heiz_grenze_gelernt`) und wie viel Strom jedes Grad kälter kostet (`heiz_je_grad_kwh`). Die Prognose wird mit den letzten sieben Tagen abgeglichen. Zeichnet der gewählte Loxone-Zähler seinen Stand auf (Statistik), werden die letzten Monate einmal übernommen und danach täglich ergänzt. Sonst dauert das Lernen sieben Tage; bis dahin gilt der Wert aus dem Verbrauchstrend. Mit Kennlinie rechnet auch die Verbrauchsprognose die Heizung getrennt vom übrigen Haus.
+
+**Werte aus Loxone übernehmen:** Kennt der Miniserver einen Wert genauer als die Einstellungen, schlägt das Plugin ihn unter „Messwerte aus Loxone“ vor: Ladeleistung der Wallbox, Warmwasser-Solltemperatur, Arbeitszahlen aus Wärme- und Stromzähler, Bezug und Lieferung im Jahr. Übernommen wird erst nach „Werte übernehmen“ und Speichern.
+
+**Raumtemperatur:** Mit einem oder mehreren Raumfühlern als Quelle wird ab `raum_max` (Standard 24 °C) nicht mehr vorgeheizt, im letzten Grad darunter weniger.
+
+**Effizienz:** Das Plugin meldet (`effizienz_warnung`, `effizienz_text`), wenn die Arbeitszahl der letzten 7 Tage unter 70 % der eingestellten liegt. Dafür Wärme- und Stromzähler als Quelle wählen. Ohne Wärmezähler vergleicht es das Warmwasser mit den Wochen davor (ab dem 1,5-Fachen) und die Heizung mit der Kennlinie (ab 25 % mehr).
+
+**Ladeziel aus dem Auto:** Mit `ziel1`/`ziel2` gilt das Ladelimit des Autos statt des festen Ladeziels.
 
 **Estrich-Füllstand messen:** Mit Vorlauf und Rücklauf als Quelle misst das Plugin den Füllstand (`estrich_proz`, `estrich_temp`): Estrich ≈ Rücklauf − 0,3 × (Vorlauf − Rücklauf), Mittel der letzten Stunde. Aus 48 Heizstunden lernt es, wie warm der Estrich bei welchem Wetter normal ist; das sind 0 %. Bis dahin und bei unbrauchbaren Werten, etwa während der Warmwasserbereitung, wird gerechnet (`estrich_gemessen` = 0). Die Umwälzpumpe muss laufen, sonst misst der Fühler die Luft im Technikraum.
 

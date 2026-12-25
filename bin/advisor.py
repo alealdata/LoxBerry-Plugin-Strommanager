@@ -321,7 +321,7 @@ def compute(hours, soc, battery_kwh, cars, names, cfg, now, limit=None, peak_ct=
     needs = {i: cars["auto%d_bedarf_kwh" % i] for i in (1, 2) if (cars.get("auto%d_bedarf_kwh" % i) or 0) >= 0.5 and cars.get("auto%d_zuhause" % i) != 0}
     whole, auto = dict(needs), cfg.get("betriebsmodus") == "autarkie"
     if auto:
-        needs = {i: grid_need(x, cars.get("soc_auto%d_proz" % i), cfg) for i, x in needs.items()}
+        needs = {i: grid_need(x, cars.get("soc_auto%d_proz" % i), dict(cfg, recommend_soc_target=cars.get("auto%d_ziel_proz" % i) or cfg.get("recommend_soc_target"))) for i, x in needs.items()}
         needs = {i: x for i, x in needs.items() if x >= 0.5}
     peak_cost = peak_ct if callable(peak_ct) else (lambda x: x * peak_ct) if peak_ct else None
     least = fahrplan.least(cfg, "lauf_auto_h")

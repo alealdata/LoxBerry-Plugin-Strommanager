@@ -19,7 +19,7 @@ def defs(names):
     for i in (1, 2):
         n = names.get(i) or "Auto %d" % i
         out += [("soc_auto%d_proz" % i, n + " Ladestand", "%", True), ("auto%d_zuhause" % i, n + " zuhause (1/0)", "", True),
-                ("auto%d_bedarf_kwh" % i, n + " Ladebedarf bis Ziel", "kWh", True)]
+                ("auto%d_ziel_proz" % i, n + " Ladeziel", "%", True), ("auto%d_bedarf_kwh" % i, n + " Ladebedarf bis Ziel", "kWh", True)]
     return out + [("auto2_reichweite_km", (names.get(2) or "Auto 2") + " Reichweite", "km", True),
                   ("auto2_laedt", (names.get(2) or "Auto 2") + " lädt (1/0)", "", True)]
 
@@ -89,13 +89,15 @@ def compute(live, stell, cfg, now):
         names[2] = stell["name"]
     cars = {1: {"soc": held(live, "soc1", now), "home": held(live, "home1", now), "kwh": cfg.get("car1_kwh")},
             2: stell if stell and cfg.get("_stellantis", True) else {"soc": held(live, "soc2", now), "home": held(live, "home2", now), "kwh": cfg.get("car2_kwh")}}
-    target = float(cfg.get("recommend_soc_target") or 80)
     for i, c in cars.items():
         if c.get("home") is not None:
             v["auto%d_zuhause" % i] = int(bool(c["home"]))
         if c.get("soc") is None:
             continue
         v["soc_auto%d_proz" % i] = round(c["soc"], 1)
+        own = held(live, "ziel%d" % i, now, 3 * 86400)                 # the car's own target, 0 = unknown
+        target = float(own if own is not None and own >= 20 else cfg.get("recommend_soc_target") or 80)
+        v["auto%d_ziel_proz" % i] = round(target)
         kwh = c.get("kwh") or cfg.get("car%d_kwh" % i) or 0
         v["auto%d_bedarf_kwh" % i] = round(max(0.0, target - c["soc"]) / 100 * kwh / LADEWIRKUNGSGRAD, 1)
     if cars[2].get("km") is not None:

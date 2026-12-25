@@ -49,9 +49,8 @@ def compute(values, cfg):
         price = g("boerse_ct")
     spare_w = surplus_w(values)
     socs = [g(k) for k in ("soc_auto1_proz", "soc_auto2_proz") if g(k) is not None]
-    target = cfg.get("recommend_soc_target", 80.0)
-    home = [g(k) for i, k in ((1, "soc_auto1_proz"), (2, "soc_auto2_proz")) if g(k) is not None and g("auto%d_zuhause" % i) != 0]
-    need = (not socs) or any(s < target for s in home)        # kein SOC bekannt -> Bedarf annehmen
+    home = [(g(k), g("auto%d_ziel_proz" % i) or cfg.get("recommend_soc_target", 80.0)) for i, k in ((1, "soc_auto1_proz"), (2, "soc_auto2_proz")) if g(k) is not None and g("auto%d_zuhause" % i) != 0]
+    need = (not socs) or any(s < ziel for s, ziel in home)        # kein SOC bekannt -> Bedarf annehmen
     pv_ok = spare_w is not None and spare_w >= cfg.get("recommend_pv_surplus_w", 1400.0)
     cheap = price is not None and price <= cfg.get("recommend_price_ct", 20.0)
     plan = [g("auto%d_laden_jetzt" % i) for i in (1, 2) if g("auto%d_laden_jetzt" % i) is not None]
@@ -59,7 +58,7 @@ def compute(values, cfg):
         cheap = any(plan)
     autark = cfg.get("betriebsmodus") == "autarkie"
     if autark:                                                # Netzstrom nur bis zum Mindestladestand, zu den Stunden des Ladeplans
-        low = any(s < cfg.get("autarkie_min_soc", 40.0) for s in home)
+        low = any(s < cfg.get("autarkie_min_soc", 40.0) for s, _ in home)
         cheap = low and (any(plan) if plan else True)
 
     # feeding in now and charging in a cheap hour can bring more than the own surplus

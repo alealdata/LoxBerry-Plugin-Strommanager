@@ -20,7 +20,7 @@ if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET
 
 // Loxone sends its measured values here (Virtual Outputs), for example:
 //   api.php?key=<key>&ingest=grid&value=-1.25    (Netzleistung in kW, + Bezug, - Lieferung)
-//   api.php?key=<key>&ingest=pv&value=3.40       (PV-Leistung in kW; weitere: soc, limit, ww, wwpower, wp1, wp2, heizvl, heizrl, autos)
+//   api.php?key=<key>&ingest=pv&value=3.40       (PV-Leistung in kW; weitere: soc, limit, ww, wwpower, wp1, wp2, heizvl, heizrl, raum, ziel1, ziel2, autos)
 //   api.php?key=<key>&ingest=presence&value=1
 //   api.php?key=<key>&ingest=load&value=2.34     (gesamte Hauslast in kW)
 //   api.php?key=<key>&ingest=persons&value=2     (Anzahl Personen, optional)
@@ -28,7 +28,7 @@ if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET
 //   api.php?key=<key>&ingest=home1&value=1       (Auto 1 zuhause; home2 = Auto 2)
 if (isset($_GET['ingest'])) {
     $metric = (string)$_GET['ingest'];
-    if (!in_array($metric, array('grid', 'limit', 'load', 'pv', 'soc', 'ww', 'wwpower', 'wp1', 'wp2', 'heizvl', 'heizrl', 'soc1', 'soc2', 'home1', 'home2', 'autos', 'presence', 'persons'), true)) sw_deny(400, 'Unbekannte Groesse');
+    if (!in_array($metric, array('grid', 'limit', 'load', 'pv', 'soc', 'ww', 'wwpower', 'wp1', 'wp2', 'heizvl', 'heizrl', 'raum', 'soc1', 'soc2', 'ziel1', 'ziel2', 'home1', 'home2', 'autos', 'presence', 'persons'), true)) sw_deny(400, 'Unbekannte Groesse');
     $raw = isset($_GET['value']) ? str_replace(',', '.', (string)$_GET['value']) : '';
     if (!is_numeric($raw)) sw_deny(400, 'Zahl erwartet');
     $file = LBPLOGDIR . '/consumption_in.json';

@@ -132,6 +132,9 @@ def parse_all(raw):
     return [(n, x) for n, x in out if x is not None]
 
 
+MITTEL = ("raum",)                # several blocks: mean instead of sum
+
+
 def outputs(ms, uuid):
     if not UUID.match(uuid or ""):
         raise LoxoneError("Baustein ungültig")
@@ -164,6 +167,8 @@ def read(servers, jobs, getter=outputs):
                 if p.get("aus", "") not in got:
                     raise LoxoneError("%s: Ausgang „%s“ liefert keine Zahl" % (p.get("name") or "Baustein", p.get("aus") or "Hauptwert"))
                 total += got[p.get("aus", "")]
+            if key in MITTEL:
+                total /= max(1, len(job["teile"]))
             values[key] = total * float(job.get("faktor") or 1)
         except LoxoneError as e:
             errors[key] = str(e)
@@ -195,6 +200,10 @@ def suggest(controls, cfg):
     for fbh in (True, False):                                            # the circuit of the floor first, then any other
         put("heizvl", "", lambda c: warm(c) and has(c, "vorlauf") and (not fbh or has(c, "fbh", "fußboden", "fussboden")))
         put("heizrl", "", lambda c: warm(c) and has(c, "rücklauf", "ruecklauf") and (not fbh or has(c, "fbh", "fußboden", "fussboden")))
+    put("wwheat", "Pf", lambda c: c["t"] == "Meter" and c.get("z") and has(c, "wärmemenge", "wärmezähler") and has(c, "warmwasser", "heißwasser", "brauchwasser", "boiler"))
+    put("wpheat", "Pf", lambda c: c["t"] == "Meter" and c.get("z") and has(c, "wärmemenge", "wärmezähler") and has(c, "heizung", "wärmepumpe", "fußboden", "fbh"))
+    for wohn in (("wohnzimmer",), ("wohn", "küche", "esszimmer")):          # the room that counts most
+        put("raum", "", lambda c: c["t"] == "InfoOnlyAnalog" and c["e"].startswith("°") and any(w in (c["r"] + " " + c["n"]).lower() for w in wohn) and has(c, "temperatur") and not has(c, "soll", "außen", "vorlauf", "boden"))
     put("autos", "Cp", lambda c: c["t"] == "WallboxManager")
     put("presence", "P", lambda c: c["t"] == "CentralPresence")
     for i in ("1", "2"):
@@ -203,5 +212,7 @@ def suggest(controls, cfg):
             continue
         here = lambda c, car=car: car in c["n"].lower() or car in c["r"].lower()  # noqa: E731
         put("soc" + i, "", lambda c: c["t"] == "InfoOnlyAnalog" and c["e"] == "%" and here(c) and has(c, "ladezustand", "ladestand", "soc") and not has(c, "ziel"))
+        for word in ("ziel-ladezustand", "ladeziel", "ziel-soc", "ladelimit"):
+            put("ziel" + i, "", lambda c: c["t"] in ("InfoOnlyAnalog", "ValueSelector", "Slider", "UpDownAnalog") and c["e"] == "%" and here(c) and has(c, word))
         put("home" + i, "", lambda c: c["t"] in ("TextState", "InfoOnlyDigital", "Switch") and here(c) and has(c, "anwesen", "zuhause", "daheim"))
     return out

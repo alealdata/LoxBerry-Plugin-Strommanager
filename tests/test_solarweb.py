@@ -17,8 +17,10 @@ for sub in ("config/plugins/bin", "data/plugins/bin", "log/plugins/bin", "config
     os.makedirs(os.path.join(LBHOME, sub), exist_ok=True)
 sys.path.insert(0, os.path.join(ROOT, "bin"))
 
+import abgleich  # noqa: E402
 import advisor  # noqa: E402
 import charts  # noqa: E402
+import effizienz  # noqa: E402
 import einspeisung  # noqa: E402
 import estrich  # noqa: E402
 import fahrplan  # noqa: E402
@@ -662,7 +664,7 @@ def test_quellen():
     check(quellen.typ({}, "soc2") == "stellantis" and quellen.typ({}, "grid") == "loxone" and quellen.read({}, lambda: {}) == ({}, {}), "standard sources")
     php = open(os.path.join(ROOT, "webfrontend", "html", "api.php"), encoding="utf-8").read()
     allowed = set(re.findall(r"'(\w+)'", re.search(r"in_array\(\$metric, array\((.*?)\), true\)\) sw_deny", php).group(1)))
-    check(allowed == set(quellen.NAMES), "api.php accepts exactly the known values")
+    check(allowed == set([k for k in quellen.NAMES if k not in quellen.NUR_BAUSTEIN]), "api.php accepts exactly the known values")
     stored = set(re.findall(r"'(\w+)'", re.search(r"if \(in_array\(\$metric, array\((.*?)\), true\)\) \{", php).group(1)))
     check(stored == set(meter.METRICS), "api.php keeps exactly the power values")
 
@@ -692,7 +694,7 @@ def test_loxone():
     check(len(ctl) == 11 and ctl[0]["r"] == "Technik" and not [c for c in ctl if c["n"] == "Taster"], "structure read, blocks without a value left out")
     s = {k: (int(x["u"][:8], 16), x["aus"]) for k, x in loxone.suggest(ctl, {"car1_name": "Enyaq", "car2_name": "Auto 2"}).items()}
     check(s == {"grid": (0, "Gpwr"), "pv": (0, "Ppwr"), "load": (0, "Cpwr"), "soc": (1, "Slvl"), "wp1": (2, "Pf"), "wwpower": (3, "Pf"), "ww": (4, ""), "limit": (5, ""), "autos": (6, "Cp"),
-                "presence": (7, "P"), "soc1": (9, ""), "home1": (10, "")}, "proposals: %s" % s)
+                "presence": (7, "P"), "soc1": (9, ""), "ziel1": (8, ""), "home1": (10, "")}, "proposals: %s" % s)
     try:
         loxone.parse_structure("<html>", 1)
         check(False, "bad structure")
@@ -1574,6 +1576,111 @@ def test_screed():
     p = loxone.suggest(ctl, {})
     check(p["heizvl"]["u"] == "WP Temp Vorlauf" and p["heizrl"]["u"] == "FBH Rücklauf", "proposals for flow and return: %s" % p)
     check(quellen.typ({}, "heizrl") == "aus", "not used until chosen")
+
+
+def test_overview():
+    names, cfg = {1: "A<b>", 2: "B"}, dict(solarweb.DEFAULTS, car_ready="09:00")
+    hrs = _hours([10] * 3 + [40] * 17, [0] * 10 + [5] * 5 + [0] * 5)
+    val = {"auto1_bedarf_kwh": 10.0, "auto1_zuhause": 1, "soc_auto1_proz": 50.0, "auto2_bedarf_kwh": 5.0, "auto2_zuhause": 0, "soc_auto2_proz": 70.0}
+    _, _, p = advisor.compute(hrs, 30, 10.0, val, names, cfg, T0)
+    lanes = fahrplan.build(hrs, p, val, cfg, names, "Akku", p["fertig"], [], T0)
+    rows = advisor.timetable(hrs, p, T0)["zeilen"]
+    html = fahrplan.overview(hrs, p, rows, lanes, None, T0)
+    import xml.dom.minidom
+    xml.dom.minidom.parseString(html)
+    check("A&lt;b&gt; laden" in html and "50 % → 80 %" in html and "Nichts geplant: B (70 %)" in html and "<b>Sonne</b>" in html and "25,0 kWh" in html, "overview: %s" % html[:3000])
+    check("Akku" in html and "läuft jetzt" in html and "nan" not in html and all(0 <= float(x) <= 100 for x in re.findall(r"(?:left|width):([-\d.]+)%", html)), "bars stay inside")
+    check(fahrplan.overview(hrs[:2], p, rows, lanes, None, T0) == "" and fahrplan.overview(hrs, p, [], [], None, T0) == "", "nothing to draw")
+    check(fahrplan._once("22:00–23:00, morgen 04:00–05:00, morgen 06:00–07:00") == "22:00–23:00, morgen 04:00–05:00, 06:00–07:00", "day named once")
+    dark = fahrplan.overview(_hours([10] * 20), {"zeiten": []}, [], [{"name": "B", "h": {}, "pegel": [], "info": "", "kurz": "70 %"}], None, T0)
+    check("Sonne" not in dark and "Nichts geplant: B (70 %)" in dark, "no sunshine, nothing planned")
+
+
+def test_hints():
+    def c(u, t, n, r="", e="", s="", z=None):
+        return {"ms": "1", "u": u, "t": t, "n": n, "r": r, "e": e, "s": s, "z": z}
+    ctl = [c("tank", "InfoOnlyAnalog", "Warmwasserspeicher", "Technik", "°"), c("pat", "ValueSelector", "Temp.Einstellung E-Patrone", "Technik", "°"), c("soll", "ValueSelector", "Temperatureinstellung WP", "Technik", "°"),
+           c("strom", "Meter", "Warmwasser", e="kW", z=["2", 1.0]), c("waerme", "Meter", "Wärmemengenzähler Heißwasser", e="kW", z=["2", 1.0]), c("heizw", "Meter", "Wärmezähler", e="kW"), c("heiz", "Meter", "Heizung", e="kW"),
+           c("netz", "Meter", "Netz", e="kW", s="bidirectional"), c("wb", "Wallbox2", "Garage", e="kW")]
+    val = {"tank": {"": 58.7}, "pat": {"": 55.0}, "soll": {"": 60.0}, "strom": {"Ry": 2341.0, "Rly": 2664.0}, "waerme": {"Ry": 6005.0, "Rly": 6929.0}, "heizw": {"Ry": 60.0, "Rly": 0.0}, "heiz": {"Ry": 3271.0, "Rly": 3372.0},
+           "netz": {"Ryc": 6323.0, "Rlyc": 5787.0, "Ryd": 17576.0, "Rlyd": 12017.0}, "wb": {"Tp": 11.0}, "ziel": {"": 80.0}}
+    src = lambda u: {"typ": "baustein", "teile": [{"ms": "1", "uuid": u, "aus": "", "name": ""}]}  # noqa: E731
+    cfg = dict(solarweb.DEFAULTS, quellen={"ww": src("tank"), "wwpower": src("strom"), "wp1": src("heiz")}, ww_min=45.0, ww_max=55.0, ww_cop=3.0, car_kw=11.0, recommend_soc_target=70.0, rechnung_bezug_kwh=6000.0, rechnung_lieferung_kwh=0.0)
+    end = int(datetime(2026, 12, 25, 20).timestamp())
+    run = lambda when=end, **x: {r["key"]: r["neu"] for r in abgleich.suggest(ctl, dict(cfg, **x), lambda b: val[b["u"]].items(), when)}  # noqa: E731
+    check(run() == {"ww_max": 60, "ww_cop": 2.6, "rechnung_bezug_kwh": 6400, "rechnung_lieferung_kwh": 17900}, "values known to the Miniserver: %s" % run())
+    check(run(int(datetime(2026, 5, 1).timestamp()))["rechnung_bezug_kwh"] == 5800, "early in the year: last year")
+    check("ww_max" not in run(ww_max=60.0), "equal values are not proposed")
+    val["tank"][""] = 45.0
+    check("ww_max" not in run(), "set temperature the tank does not reach belongs to something else")
+
+    def refuse(b):
+        raise loxone.Denied("x")
+    try:
+        abgleich.suggest(ctl, cfg, refuse, end)
+        check(False, "login refused")
+    except loxone.Denied:
+        check(True, "login refused: stop at once")
+
+
+def test_efficiency():
+    today = date(2026, 12, 25)
+    days = lambda n, x: {(today - timedelta(days=i)).isoformat(): x for i in range(1, n + 1)}  # noqa: E731
+    cfg = dict(solarweb.DEFAULTS, ww_cop=2.6, heiz_cop=4.0)
+    run = lambda books, abw=None, **x: effizienz.compute(dict(cfg, **x), books, abw, today, {"ww": "W", "heiz": "H"})  # noqa: E731
+    v, t = run({"ww_strom": days(40, 8.0), "ww_waerme": days(20, 6.0)})
+    check(v["ww_cop_7t"] == 0.75 and v["effizienz_warnung"] == 1 and "42 kWh Wärme aus 56 kWh Strom" in t[0]["text"] and "nicht möglich" in t[0]["text"] and t[0]["art"] == "warnung", "less heat than electricity: %s" % t)
+    v, t = run({"ww_strom": days(40, 8.0), "ww_waerme": days(20, 20.0)})
+    check(v["ww_cop_7t"] == 2.5 and v["effizienz_warnung"] == 0 and v["effizienz_text"] == "" and not t, "usual efficiency")
+    more = dict(days(40, 6.0), **days(7, 10.0))
+    check(run({"ww_strom": more})[0]["effizienz_warnung"] == 1 and "6,0 kWh" in run({"ww_strom": more})[1][0]["text"], "without heat meter: against the weeks before")
+    check(run({"ww_strom": days(40, 6.0)})[0]["effizienz_warnung"] == 0 and run({"ww_strom": days(7, 10.0)})[0]["effizienz_warnung"] == 0 and run({})[1] == [], "same as ever, too few days, nothing known")
+    check(run({}, 30)[0]["effizienz_warnung"] == 2 and run({}, 18)[0]["effizienz_warnung"] == 0 and run({}, 30, heiz_enabled=False)[0]["effizienz_warnung"] == 0, "heating against the line")
+    v, t = run({"heiz_strom": days(9, 20.0), "heiz_waerme": days(9, 40.0), "ww_strom": days(9, 8.0), "ww_waerme": days(9, 4.0)}, 40)
+    check(v["heiz_cop_7t"] == 2.0 and v["effizienz_warnung"] == 3 and len(t) == 2, "both, one message each: %s" % t)
+    check(run({"ww_strom": days(9, 8.0), "ww_waerme": days(3, 4.0)})[0].get("ww_cop_7t") is None, "too few days with both meters")
+    part = lambda k, u: {k: {"typ": "baustein", "teile": [{"ms": "1", "uuid": u, "aus": "Pf", "name": ""}]}}  # noqa: E731
+    now, asked = int(datetime(2026, 12, 25, 12).timestamp()), []
+
+    def fetch(nr, uuid, since, until):
+        asked.append(uuid)
+        return {"2026-12-23": [0.5] * 24, "2026-12-24": [0.25] * 24, "2026-12-25": [1.0] * 24}
+    c = dict(solarweb.DEFAULTS, quellen=dict(part("wwpower", "a"), **part("wwheat", "b")))
+    got = solarweb.efficiency_days(c, {}, now, fetch)
+    check(got["ww_strom"] == {"2026-12-23": 12.0, "2026-12-24": 6.0} and "heiz_waerme" not in got and asked == ["a", "b"], "days from the record of the meters: %s" % got)
+    solarweb.efficiency_days(c, {}, now + 300, fetch)
+    check(asked == ["a", "b"], "asked once a day")
+    try:
+        quellen.clean({"wwheat": {"typ": "mqtt", "adresse": "a/b"}})
+        check(False, "heat meter by MQTT")
+    except ValueError:
+        check(True, "heat meter only with a record in Loxone")
+
+
+def test_target_and_room():
+    live = {"soc1": {"v": 60, "ts": AT}, "ziel1": {"v": 90, "ts": AT}, "soc2": {"v": 60, "ts": AT}, "ziel2": {"v": 0, "ts": AT}}
+    v, _ = vehicles.compute(live, None, {"car1_kwh": 50, "car2_kwh": 50, "recommend_soc_target": 80}, AT)
+    check((v["auto1_ziel_proz"], v["auto2_ziel_proz"]) == (90, 80) and abs(v["auto1_bedarf_kwh"] - v["auto2_bedarf_kwh"] * 1.5) < 0.1, "target of the car, else the setting: %s" % v)
+    on = {"recommend_enabled": True, "recommend_price_ct": 20.0, "recommend_pv_surplus_w": 1400.0, "recommend_soc_target": 80.0}
+    r = lambda ziel: recommend_level(dict({"gesamt_ct": 10.0, "soc_auto1_proz": 85, "auto1_zuhause": 1}, **ziel), on)  # noqa: E731
+    check(r({}) == 0 and r({"auto1_ziel_proz": 90}) > 0, "charging signal follows the target of the car")
+    raw, _, _ = loxone.read({"1": {}}, {"raum": {"teile": [{"ms": "1", "uuid": "a"}, {"ms": "1", "uuid": "b"}]}, "wp1": {"teile": [{"ms": "1", "uuid": "a"}, {"ms": "1", "uuid": "b"}]}}, lambda m, u: [("", 20.0 if u == "a" else 24.0)])
+    check(raw == {"raum": 22.0, "wp1": 44.0}, "rooms: mean, power: sum")
+    curve, even = {"k": 2.4, "g": 15.0, "b": 0.0, "n": 30, "abw": 1.0, "punkte": []}, {T0 + i * 3600: 5.0 for i in range(48)}
+    cfg = dict(heizung.DEFAULTS, heiz_luft=False)
+    run = lambda raum: heizung.compute(cfg, even, None, curve, {}, _hours([10] * 2 + [40] * 12), {}, T0, [], {}, None, 3.0, None, raum)  # noqa: E731
+    pre = [run(x)[0]["heiz_vorheizen_kwh"] for x in (None, 21.0, 23.7, 24.5)]
+    check(pre[0] == pre[1] > pre[2] > pre[3] == 0, "warm rooms: less preheating, then none: %s" % pre)
+    v, t = run(24.5)
+    check(v["heiz_modus"] != 2 and v["raum_temp"] == 24.5 and "24,5 °C" in t[0]["text"], "reason is named: %s" % t)
+    b = lambda n, r="", e="°", t="InfoOnlyAnalog", z=None: {"ms": "1", "u": n + r, "n": n, "t": t, "e": e, "s": "", "r": r, "z": z}  # noqa: E731
+    p = loxone.suggest([b("Temperatur", "Bad"), b("Temperatur", "Wohnzimmer"), b("Ziel-Ladezustand", "Wagen", "%"), b("Ladelimit", "Wagen", "%"), b("Wärmezähler", "", "kW", "Meter", ["2", 1]), b("Wärmemengenzähler Heißwasser", "", "kW", "Meter", ["2", 1])], {"car1_name": "Wagen", "car2_name": "Auto 2"})
+    check({k: x["u"] for k, x in p.items()} == {"raum": "TemperaturWohnzimmer", "ziel1": "Ziel-LadezustandWagen", "wwheat": "Wärmemengenzähler Heißwasser"}, "proposals: %s" % p)
+
+
+def recommend_level(values, cfg):
+    import recommend
+    return recommend.compute(values, cfg)["laden_empfehlung"]
 
 
 def test_upgrade_pause():

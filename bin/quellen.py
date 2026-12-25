@@ -26,27 +26,33 @@ KEYS = [
     ("soc", "Speicher", "Ladestand Hausspeicher", "%", 0, 100),
     ("ww", "Warmwasser", "Temperatur im Speicher", "°C", 0, 100),
     ("wwpower", "Warmwasser", "Leistung Warmwasserbereitung", "kW", 0, 50),
+    ("wwheat", "Warmwasser", "Wärmezähler Warmwasser", "kW", 0, 200),
     ("wp1", "Wärmepumpen", "Leistung Wärmepumpe 1", "kW", 0, 100),
     ("wp2", "Wärmepumpen", "Leistung Wärmepumpe 2", "kW", 0, 100),
     ("heizvl", "Wärmepumpen", "Vorlauf der Fußbodenheizung", "°C", -20, 100),
     ("heizrl", "Wärmepumpen", "Rücklauf der Fußbodenheizung", "°C", -20, 100),
+    ("wpheat", "Wärmepumpen", "Wärmezähler Heizung", "kW", 0, 200),
+    ("raum", "Wärmepumpen", "Raumtemperatur (Mittel der Räume)", "°C", -20, 60),
     ("soc1", "E-Autos", "Ladestand Auto 1", "%", 0, 100),
     ("home1", "E-Autos", "Auto 1 zuhause (1/0)", "", 0, 1),
+    ("ziel1", "E-Autos", "Ladeziel Auto 1", "%", 0, 100),
     ("soc2", "E-Autos", "Ladestand Auto 2", "%", 0, 100),
     ("home2", "E-Autos", "Auto 2 zuhause (1/0)", "", 0, 1),
+    ("ziel2", "E-Autos", "Ladeziel Auto 2", "%", 0, 100),
     ("autos", "E-Autos", "Ladeleistung aller Wallboxen", "kW", 0, 200),
     ("presence", "Anwesenheit", "Jemand zuhause (1/0)", "", 0, 1),
     ("persons", "Anwesenheit", "Anzahl Personen zuhause", "", 0, 50),
 ]
 NAMES = [k[0] for k in KEYS]
-STANDARD = {"soc2": "stellantis", "home2": "stellantis", "wp2": "aus", "heizvl": "aus", "heizrl": "aus"}
+STANDARD = {"soc2": "stellantis", "home2": "stellantis", "wp2": "aus", "heizvl": "aus", "heizrl": "aus", "wwheat": "aus", "wpheat": "aus", "raum": "aus", "ziel1": "aus", "ziel2": "aus"}
+NUR_BAUSTEIN = ("wwheat", "wpheat")                         # needs the record of a meter in Loxone
 DEFAULTS = {"quellen": {}, "wp1_name": "Wärmepumpe", "wp2_name": "Wärmepumpe 2", "speicher_name": "Speicher", "ww_name": "Warmwasser"}
 SAMMEL = ("EFM", "WallboxManager", "CentralPresence")      # these blocks stand for the whole house, not for one device
 FUELLWORT = re.compile(r"(?i)\b(ladezustand|ladestand|soc|akku|batterie|anwesenheit|anwesend|zuhause|daheim|status)\b|%")
 HTTP_TIMEOUT = 4
 MQTT_WAIT = 3.0
 MAX_TEILE = 12
-EINZELN = ("grid", "limit", "load", "soc", "ww", "heizvl", "heizrl", "soc1", "soc2", "home1", "home2", "presence")     # adding up makes no sense
+EINZELN = ("grid", "limit", "load", "soc", "ww", "heizvl", "heizrl", "soc1", "soc2", "ziel1", "ziel2", "home1", "home2", "presence")     # adding up makes no sense
 
 
 def typ(cfg, key):
@@ -84,7 +90,7 @@ def labels(cfg, names):
     n = dict(namen(cfg), car1_name=names[1], car2_name=names[2])
     words = {"soc": ("Hausspeicher", "speicher_name", "Speicher"), "wp1": ("Wärmepumpe 1", "wp1_name", "Wärmepumpe"), "wp2": ("Wärmepumpe 2", "wp2_name", "")}
     for i in ("1", "2"):
-        words["soc" + i] = words["home" + i] = ("Auto " + i, "car%s_name" % i, "")
+        words["soc" + i] = words["home" + i] = words["ziel" + i] = ("Auto " + i, "car%s_name" % i, "")
     out = []
     for key, dev, label, unit, _, _ in KEYS:
         old, k, general = words.get(key, ("", "", ""))
@@ -108,7 +114,7 @@ def clean(raw):
         if not isinstance(e, dict):
             continue
         t, adr, feld = str(e.get("typ") or ""), str(e.get("adresse") or "").strip(), str(e.get("feld") or "").strip()
-        if t not in TYPES or (t == "stellantis" and key not in STANDARD):
+        if t not in TYPES or (t == "stellantis" and STANDARD.get(key) != "stellantis") or (key in NUR_BAUSTEIN and t not in ("baustein", "aus")):
             raise ValueError("%s, %s: unbekannte Quelle" % (dev, label))
         teile = []
         for p in (e.get("teile") or []) if t == "baustein" and isinstance(e.get("teile"), list) else []:

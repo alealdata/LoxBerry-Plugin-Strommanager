@@ -26,10 +26,12 @@ import time
 sys.dont_write_bytecode = True
 BINDIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BINDIR)
+import abgleich  # noqa: E402
 import advisor  # noqa: E402
 import charts  # noqa: E402
 import consumption  # noqa: E402
 import estrich  # noqa: E402
+import effizienz  # noqa: E402
 import einspeisung  # noqa: E402
 import fahrplan  # noqa: E402
 import heizbedarf  # noqa: E402
@@ -83,6 +85,7 @@ TOTALS = os.path.join(DATADIR, "totals.json")               # sums per day, kept
 TEMPERATURES = os.path.join(DATADIR, "temperatur.json")
 HEATING = os.path.join(DATADIR, "heizung.json")             # electricity of the heat pumps per day and hour
 SCREED = os.path.join(DATADIR, "estrich.json")              # hourly temperature of the screed
+METERS = os.path.join(DATADIR, "effizienz.json")            # electricity for hot water and heat of both, per day
 COMPARE = os.path.join(DATADIR, "fahrplan.json")            # the plan of every hour, to compare it with the measurement
 WATER = os.path.join(DATADIR, "warmwasser.json")            # hourly temperature of the hot water
 LIVE_KEEP = os.path.join(DATADIR, "live.json")              # last value of each Loxone input (survives a reboot)
@@ -129,7 +132,7 @@ TOTAL_DAYS = 1100
 FRESH_S = 20 * 60                    # Loxone repeats its values; older = connection lost
 METER_KEEP_EVERY = 1800
 TEMP_EVERY = 6 * 3600
-FAST = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "heizvl", "heizrl", "autos")     # change all the time: not worth a write to the disk
+FAST = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "heizvl", "heizrl", "wwheat", "wpheat", "raum", "autos")     # change all the time: not worth a write to the disk
 TARIFE_EVERY = 7 * 86400
 MONTHS_PER_RUN = 3                    # exchange prices of past months: a few per run until the last 13 are there
 MONTHS_RETRY = 3600
@@ -228,6 +231,8 @@ def value_defs(cfg):
         out += warmwasser.VALUES
     if cfg.get("heiz_enabled"):
         out += heizung.VALUES + estrich.VALUES + heizbedarf.VALUES + vergleich.VALUES
+    if cfg.get("ww_enabled") or cfg.get("heiz_enabled"):
+        out += effizienz.VALUES
     if cfg.get("advisor_enabled"):
         out += advisor.defs(names) + steuerung.VALUES
     if cfg.get("recommend_enabled"):
@@ -656,9 +661,32 @@ def read_temperatures(cfg, last, hourly, minmax, now, force=False, since=None):
 
 def heat_history(cfg, days, now, fetch=None):
     """Electricity of the heat pumps per day: record of the meter in Loxone (asked once a day), otherwise the own measurement"""
-    store, today = read_json(HEATING, {}) or {}, datetime.date.fromtimestamp(now)
+    store = read_json(HEATING, {}) or {}
     before = json.dumps(store, sort_keys=True)
-    jobs = [(k, (cfg.get("quellen") or {}).get(k) or {}) for k in heizbedarf.PUMPS if quellen.typ(cfg, k) == "baustein"]
+    store = counter_days(cfg, store, heizbedarf.PUMPS, days, now, fetch)
+    if json.dumps(store, sort_keys=True) != before:
+        write_json(HEATING, store)
+    return store
+
+
+def efficiency_days(cfg, days, now, fetch=None):
+    """the meters for the efficiency -> {"ww_strom", "ww_waerme", "heiz_waerme": {date: kWh}}"""
+    book = read_json(METERS, {}) or {}
+    before = json.dumps(book, sort_keys=True)
+    for name, key in (("ww_strom", "wwpower"), ("ww_waerme", "wwheat"), ("heiz_waerme", "wpheat")):
+        if quellen.typ(cfg, key) == "aus":
+            book.pop(name, None)
+        else:
+            book[name] = dict(counter_days(cfg, book.get(name) or {}, (key,), days, now, fetch), h={})
+    if json.dumps(book, sort_keys=True) != before:
+        write_json(METERS, book)
+    return {k: x.get("tage") or {} for k, x in book.items()}
+
+
+def counter_days(cfg, store, keys, days, now, fetch=None):
+    """store with the days of these meters brought up to date"""
+    today = datetime.date.fromtimestamp(now)
+    jobs = [(k, (cfg.get("quellen") or {}).get(k) or {}) for k in keys if quellen.typ(cfg, k) == "baustein"]
     parts = [(str(p["ms"]), p["uuid"]) for _, j in jobs for p in j.get("teile") or []]
     source = ",".join(sorted(u for _, u in parts))
     if store.get("quelle", source) != source:
@@ -681,13 +709,11 @@ def heat_history(cfg, days, now, fetch=None):
             book = read_json(BLOCKS, {}) or {}
             write_json(BLOCKS, dict(book, refused=(book.get("refused") or 0) + 1, pause=now + loxone.PAUSE_S[1]))
             store["fehler"] = str(e)
-            LOG.warning("Heizungszähler: %s", e)
+            LOG.warning("Zähler %s: %s", "/".join(keys), e)
         except (loxone.LoxoneError, ValueError) as e:
             store["fehler"] = str(e)
-            LOG.info("Heizungszähler: %s", e)
-    heizbedarf.add(store, {d: x for d, x in heizbedarf.own(days).items() if d not in (store.get("tage") or {})}, today.isoformat())
-    if json.dumps(store, sort_keys=True) != before:
-        write_json(HEATING, store)
+            LOG.info("Zähler %s: %s", "/".join(keys), e)
+    heizbedarf.add(store, {d: x for d, x in heizbedarf.own(days, keys).items() if d not in (store.get("tage") or {})}, today.isoformat())
     return store
 
 
@@ -751,6 +777,14 @@ def structure(refresh=False):
         book = {"ts": int(time.time()), "controls": found, "ms": {nr: m["name"] for nr, m in ms.items()}}
         write_json(STRUCTURE, book, 0o600)
     return {"ok": True, "ts": book["ts"], "ms": book["ms"], "controls": book["controls"], "vorschlag": loxone.suggest(book["controls"], load_config())}
+
+
+def hints():
+    """Settings the Miniserver knows better: proposals for the settings page. Reads only."""
+    cfg, ms = load_config(), servers()
+    if ((read_json(BLOCKS, {}) or {}).get("pause") or 0) > time.time():
+        raise loxone.LoxoneError("Der Miniserver hat die Anmeldung abgelehnt; der nächste Versuch folgt automatisch")
+    return {"ok": True, "werte": abgleich.suggest(structure()["controls"], cfg, lambda c: loxone.outputs(ms[c["ms"]], c["u"]) if c["ms"] in ms else [], time.time())}
 
 
 def devices(search=False, host=""):
@@ -968,7 +1002,7 @@ def evaluate(cfg, last, values, now, force=False):
             values.update(evals, estrich_gemessen=int(level is not None))
             screed_state = {"stunden": learned, "von": estrich.MIN_H}
         hvals, htips = heizung.compute(cfg, hourly, values.get("temperatur"), curve,
-                                      kept.setdefault("heizung", {}), [dict(r, platz=r["platz"] - float(cfg["ww_kw"])) if r["ts"] in hot and "platz" in r else r for r in rows], values, now, times, lauf, warmth, heizbedarf.power(warm), level)
+                                      kept.setdefault("heizung", {}), [dict(r, platz=r["platz"] - float(cfg["ww_kw"])) if r["ts"] in hot and "platz" in r else r for r in rows], values, now, times, lauf, warmth, heizbedarf.power(warm), level, slow("raum") if quellen.typ(cfg, "raum") != "aus" else None)
         values.update(hvals)
         if curve:
             pics["heizung"] = charts.heat_chart(curve, [("heute", mean), ("morgen", values.get("temperatur_morgen_mittel"))])
@@ -976,6 +1010,11 @@ def evaluate(cfg, last, values, now, force=False):
             if ts in (plan.get("last_kw") or {}):
                 plan["last_kw"][ts] += kw
         tips = tips + (htips if cfg.get("advisor_enabled") else [])
+    if cfg.get("ww_enabled") or cfg.get("heiz_enabled"):
+        evals, etips = effizienz.compute(cfg, dict(efficiency_days(cfg, days, now), heiz_strom=warm.get("tage") or {}), values.get("heiz_woche_abw_proz"), today,
+                                         {"ww": label_ww(cfg), "heiz": quellen.namen(cfg)["wp1_name"]})
+        values.update(evals)
+        tips = tips + (etips if cfg.get("advisor_enabled") else [])
     if json.dumps(kept, sort_keys=True) != before:
         write_json(FORECASTS, kept)
     zones = None
@@ -1003,7 +1042,8 @@ def evaluate(cfg, last, values, now, force=False):
             wvals.update(done.pop("werte"))
             pics["vergleich"] = vergleich.chart(done.pop("stunden"), now)
         lanes = fahrplan.build(rows, plan, values, cfg, dict(names, heizung=quellen.namen(cfg)["wp1_name"]), battery, plan.get("fertig"), course, now)
-        pics["fahrplan"] = fahrplan.chart(rows, lanes, plan, zones, now, limits)
+        pics["fahrplan"] = fahrplan.overview(rows, plan, planned["zeilen"], lanes, zones, now)
+        pics["fahrplan_detail"] = fahrplan.chart(rows, lanes, plan, zones, now, limits)
         values.update(wvals)
         best = next(r for r in weighed["zeilen"] if r["beste"])
         for t in tips:
@@ -1149,7 +1189,7 @@ def state():
             "consumption": st.get("consumption"),
             "preise": [{"ts": r["ts"], "ct": r["bezug"]} for r in price_series(cfg, last) or [] if r["ts"] > time.time() - 3600],
             "namen": dict(quellen.namen(cfg), ww_name=label_ww(cfg), car1_name=names[1], car2_name=names[2]),
-            "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis", "summe": k not in quellen.EINZELN}
+            "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis", "nur": k in quellen.NUR_BAUSTEIN, "summe": k not in quellen.EINZELN}
                         for k, d, la, u in quellen.labels(cfg, names)],
             "ts": st.get("ts") or 0, "now": int(time.time())}
 
@@ -1223,6 +1263,8 @@ def main():
             r = structure(args.get("refresh") == "1")
         elif action == "devices":
             r = devices(args.get("scan") == "1", args.get("host", ""))
+        elif action == "hints":
+            r = hints()
         elif action == "outputs":
             r = block_outputs(args.get("ms", ""), args.get("uuid", ""))
         else:

@@ -140,11 +140,11 @@ def plan_card(p, w, pic=""):
     if not p or not w or not (p["zeilen"] or not w["ueberschuss"]):
         return ""
     out = []
-    if not w["ueberschuss"]:
+    if not pic and not w["ueberschuss"]:
         out.append('<p class="lab">Derzeit kein PV-Überschuss. %s</p>' % ("Erwartet: %s." % escape(p["sonne"]) if p["sonne"] else "Bis %s wird keiner erwartet." % escape(p["bis"])))
     if pic:
         out.append(pic)
-    for r in p["zeilen"]:
+    for r in p["zeilen"] if not pic else []:
         facts = [r["zeit"]] + (["bis " + num(r["kw"], 1, "kW")] if r.get("kw") else []) + ([num(r["ct"], 1, "ct")] if r.get("ct") is not None else [])
         out.append('<div class="tip%s"><b>%s</b><span class="lab">%s</span></div>' % (" on" if r["jetzt"] else "", escape(r["name"]), escape(" · ".join(facts))))
     if p["spitze"]:

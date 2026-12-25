@@ -56,11 +56,11 @@ def add(store, hours, today):
             part.pop(d)
 
 
-def own(days):
+def own(days, keys=PUMPS):
     """complete days of the own measurement -> {date: [24 kWh]}"""
     out = {}
     for d, e in days.items():
-        dev = [x for k, x in (e.get("geraete") or {}).items() if k in PUMPS and x.get("n", 0) >= MIN_N]
+        dev = [x for k, x in (e.get("geraete") or {}).items() if k in keys and x.get("n", 0) >= MIN_N]
         if dev:
             out[d] = [sum(x["h"][i] for x in dev) for i in range(24)]
     return out
