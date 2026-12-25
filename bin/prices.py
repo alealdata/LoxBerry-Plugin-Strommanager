@@ -10,6 +10,8 @@ import json
 import urllib.error
 import urllib.request
 
+import einspeisung
+
 URL = "https://api.awattar.at/v1/marketdata"
 USER_AGENT = "LoxBerry-Plugin-Strommanager/0.8"
 TIMEOUT = 30
@@ -22,6 +24,7 @@ DEFAULTS = {
     "bezug_mwst_pct": 20.0,      # VAT on the consumption price
     "lieferung_faktor": 1.0,     # feed-in = exchange price x factor ...
     "lieferung_aufschlag_ct": 0.0,  # ... + this (may be negative, e.g. a marketing fee)
+    "lieferung_fix_ct": 0.0,     # feed-in with a fixed price (einspeisetarif = "fix")
 }
 FLOAT_KEYS = [k for k in DEFAULTS if k != "price_enabled"]
 
@@ -30,6 +33,7 @@ PRICE_VALUES = [
     ("boerse_ct", "Börsenpreis jetzt", "ct/kWh", True),
     ("bezug_ct", "Bezugspreis jetzt", "ct/kWh", True),
     ("lieferung_ct", "Lieferpreis jetzt", "ct/kWh", True),
+    *einspeisung.VALUES,
     ("tarif_fenster", "Aktives Tarif-Zeitfenster", "", False),
     ("boerse_naechste_ct", "Börsenpreis nächste Stunde", "ct/kWh", True),
     ("boerse_min_ct", "Börsenpreis Tagestief", "ct/kWh", True),
@@ -259,16 +263,16 @@ def gesamt_price(spot_ct, m, grid):
     return round((spot_ct + m["bezug_aufschlag_ct"] + sum(grid[k] for k in GRID_CT_FIELDS)) * (1 + m["bezug_mwst_pct"] / 100.0), 2)
 
 
-def series(rows, cfg, tarife, start):
+def series(rows, cfg, tarife, start, feed=None):
     """Hourly prices from `start` on: [{"ts", "boerse", "bezug", "lieferung"}]; bezug includes grid and levies when configured."""
-    out = []
+    out, feed = [], feed or einspeisung.Feed(cfg, einspeisung.merged(tarife, None))
     for r in rows or []:
         if r["start"] < start:
             continue
         dt = datetime.datetime.fromtimestamp(r["start"])
         m, _ = markups_for(cfg, dt)
         grid = resolve_grid(tarife, cfg, dt)
-        out.append({"ts": r["start"], "boerse": r["ct"], "lieferung": lieferung_price(r["ct"], m),
+        out.append({"ts": r["start"], "boerse": r["ct"], "lieferung": feed.price(r["ct"], m, dt),
                     "bezug": gesamt_price(r["ct"], m, grid) if grid else bezug_price(r["ct"], m)})
     return out
 
@@ -277,11 +281,7 @@ def bezug_price(spot_ct, m):
     return round((spot_ct + m["bezug_aufschlag_ct"]) * (1 + m["bezug_mwst_pct"] / 100.0), 2)
 
 
-def lieferung_price(spot_ct, m):
-    return round(spot_ct * m["lieferung_faktor"] + m["lieferung_aufschlag_ct"], 2)
-
-
-def compute(rows, cfg, now, grid=None):
+def compute(rows, cfg, now, grid=None, feed=None):
     """-> {key: value}. Empty when no current hour is covered (data missing or stale).
 
     grid (from resolve_grid) adds the total consumption price including grid fees and levies.
@@ -291,9 +291,11 @@ def compute(rows, cfg, now, grid=None):
     cur = next((r for r in rows if r["start"] <= now < r["end"]), None)
     if cur is None:
         return {}
-    m, fenster = markups_for(cfg, datetime.datetime.fromtimestamp(cur["start"]))
+    dt = datetime.datetime.fromtimestamp(cur["start"])
+    m, fenster = markups_for(cfg, dt)
+    feed = feed or einspeisung.Feed(cfg, einspeisung.merged(None, None))
     v = {"boerse_ct": cur["ct"], "bezug_ct": bezug_price(cur["ct"], m),
-         "lieferung_ct": lieferung_price(cur["ct"], m), "tarif_fenster": fenster}
+         "lieferung_ct": feed.price(cur["ct"], m, dt), "lieferung_tarif": feed.name(), "lieferung_geschaetzt": int(not feed.published(dt)), "tarif_fenster": fenster}
     if grid:
         fac = 1 + m["bezug_mwst_pct"] / 100.0
         v["gesamt_ct"] = gesamt_price(cur["ct"], m, grid)

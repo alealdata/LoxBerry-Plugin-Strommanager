@@ -117,6 +117,19 @@ def bill_card(b):
                "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, num(x, 0, "€")) for a, x in facts), num(y["gemessen"] if y else 0)))
 
 
+def weigh_card(w, v):
+    """Bezug oder Lieferung: was 1 kWh Überschuss jetzt wert ist"""
+    if not w:
+        return ""
+    more = w["vorteil"] >= 0
+    rows = "".join('<div class="tip%s"><b>%s</b><span class="lab">%s · %s</span></div>' % (" on" if r["beste"] else "", num(r["ct"], 1, "ct"), escape(r["name"]), escape(r["text"])) for r in w["zeilen"])
+    return ('<section class="card flow"><h2>Bezug oder Lieferung?</h2><div class="two"><div><div class="lab">Bezug kostet</div><div class="xl" style="color:var(--import)">%s</div></div>'
+            '<div><div class="lab">Lieferung bringt%s</div><div class="fig" style="color:var(--export)">%s</div></div><div><div class="lab">%s</div><div class="fig">%s</div></div></div>'
+            '<p class="lab">1 kWh Überschuss %s jetzt:</p>%s<p class="lab">Einspeisetarif: %s</p></section>'
+            % (num(w["bezug"], 1, "ct"), " (geschätzt)" if v.get("lieferung_geschaetzt") else "", num(w["lieferung"], 1, "ct"), "Vorteil Eigenverbrauch" if more else "Vorteil Einspeisen",
+               num(abs(w["vorteil"]), 1, "ct"), "bringt" if w["ueberschuss"] else "brächte", rows, escape(v.get("lieferung_tarif") or "–")))
+
+
 def storage_card(v, names=None):
     """Lastmanager und Warmwasserspeicher"""
     g, out = v.get, ""
@@ -252,7 +265,7 @@ def recommend_card(v):
             % ("".join(main), grund))
 
 
-def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None):
+def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None, weigh=None):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
            '<meta name="robots" content="noindex"><meta http-equiv="refresh" content="300"><title>Strommanager</title><style>%s</style></head>\n<body><main>' % CSS,
@@ -260,6 +273,7 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=N
     if not g("daten_ok"):
         out.append('<p class="warn">Die Daten sind nicht aktuell%s</p>' % (": " + escape(error) if error else "."))
     out.append(advice_card(tips))
+    out.append(weigh_card(weigh, v))
     out.append(energy_card(v, (pics or {}).get("fluss")))
     out.append(recommend_card(v))
     out.append(storage_card(v, names))

@@ -18,15 +18,21 @@ MIN_VORTEIL_CT = 10.0
 GERAETE_STUNDEN = 2
 MIN_LADE_KW = 1.4               # 6 A, one phase
 FEHLT_CT = 200.0                # a missing kWh in the morning is worse than any price
-MODES = {0: "Normalbetrieb", 1: "Speicher halten", 2: "Speicher aus dem Netz laden"}
+EINSPEISEN_AB_CT = 2.0          # feeding in first must pay at least this much more than storing, forecasts are never exact
+RAT = {0: "Einspeisen", 1: "Speicher", 2: "Auto", 3: "Warmwasser"}
+MODES = {0: "Normalbetrieb", 1: "Speicher halten", 2: "Speicher aus dem Netz laden", 3: "Zuerst einspeisen, Speicher später laden"}
 
 
 def defs(names):
-    out = [("speicher_modus", "Speicher-Empfehlung (0 normal/1 halten/2 Netzladen)", "", True),
+    out = [("speicher_modus", "Speicher-Empfehlung (0 normal/1 halten/2 Netzladen/3 zuerst einspeisen)", "", True),
            ("speicher_text", "Speicher-Empfehlung", "", False),
            ("speicher_netzladen_kwh", "Speicher Netzladen geplant", "kWh", True),
            ("speicher_vorteil_ct", "Speicher Vorteil gegenüber Normalbetrieb", "ct", True),
-           ("geraete_jetzt", "Geräte jetzt einschalten (1/0)", "", True), ("geraete_zeit", "Beste Zeit für Geräte", "", False)]
+           ("geraete_jetzt", "Geräte jetzt einschalten (1/0)", "", True), ("geraete_zeit", "Beste Zeit für Geräte", "", False),
+           ("eigenverbrauch_vorteil_ct", "Eigenverbrauch: Vorteil gegenüber Einspeisen", "ct/kWh", True),
+           ("speicher_wert_ct", "Speicher: Wert von 1 kWh Überschuss", "ct/kWh", True),
+           ("ueberschuss_rat", "Überschuss am besten in", "", False),
+           ("ueberschuss_rat_nr", "Überschuss (0 einspeisen/1 Speicher/2 Auto/3 Warmwasser)", "", True)]
     for i in (1, 2):
         n = names.get(i) or "Auto %d" % i
         out += [("auto%d_laden_jetzt" % i, n + " jetzt laden (1/0)", "", True), ("auto%d_laden_zeit" % i, n + " beste Ladezeit", "", False),
@@ -70,7 +76,8 @@ def _cost(grid, h):
 
 
 def plan_battery(hours, stored, usable, kw, wear, grid_charge=True):
-    """stored/usable in kWh above the reserve. -> (list of {"charge","discharge","grid_charge"}, saving in ct)"""
+    """stored/usable in kWh above the reserve. -> (list of {"charge","discharge","grid_charge","wert"}, saving in ct)
+    "wert" = what one kWh of surplus put into the battery in this hour saves later (ct), None when full"""
     n = max(1, int(round(usable / STEP)))
     step = usable / n
     start = min(n, max(0, int(round(stored / step))))
@@ -97,24 +104,28 @@ def plan_battery(hours, stored, usable, kw, wear, grid_charge=True):
                 yield -k, _cost(net - out, h) + wear * out
 
     best = [-rest_value * s * step for s in range(n + 1)]
-    choice = []
+    choice, later = [], []
     for h in reversed(hours):
+        later.append(best)
+        own = max(0.0, h["pv"] - h["load"]) * h["part"] + 1e-9
         now_best, now_choice = [], []
         for s in range(n + 1):
-            # equal cost: rather use the battery (as in normal operation), then leave it, charge last
-            c, k = min(((cost + best[s + k], k) for k, cost in options(h, s)), key=lambda x: (round(x[0], 6), x[1]))
+            # equal cost: as in normal operation, so use the battery or store the surplus; from the grid only when it pays
+            c, k = min(((cost + best[s + k], k) for k, cost in options(h, s)), key=lambda x: (round(x[0], 6), -x[1] if 0 < x[1] * step / LADEN_ETA <= own else x[1]))
             now_best.append(c)
             now_choice.append(k)
         best = now_best
         choice.append(now_choice)
     choice.reverse()
+    later.reverse()
     plan, s = [], start
-    for h, ch in zip(hours, choice):
-        k = ch[s]
+    for h, ch, rest in zip(hours, choice, later):
+        k, d = ch[s], min(4, n - s)
         net = (h["load"] - h["pv"]) * h["part"]
         need = k * step / LADEN_ETA if k > 0 else 0.0
         plan.append({"charge": need, "discharge": min(-k * step, max(net, 0.0)) if k < 0 else 0.0,
-                     "grid_charge": max(0.0, need - max(0.0, -net)), "net": net, "soc": s * step})
+                     "grid_charge": max(0.0, need - max(0.0, -net)), "net": net, "soc": s * step,
+                     "wert": (rest[s] - rest[s + d]) / (d * step) * LADEN_ETA if d else None})
         s += k
     # normal operation: surplus into the battery, demand out of the battery
     normal, b = 0.0, start * step
@@ -252,11 +263,14 @@ def compute(hours, soc, battery_kwh, cars, names, cfg, now, limit=None, peak_ct=
     if cap is not None:
         hours = [dict(h, frei=cap - max(0.0, h["load"] - h["pv"]) - used.get(h["ts"], 0.0)) for h in hours]
     first = hours[0]
+    # what the cars would have to pay later when they do not get the surplus of this hour
+    plan_out["auto_wert"] = {i: plan_car(hours[1:], x, kw, ready.timestamp(), cap)[1] for i, x in needs.items()}
     plan_out.update(auto_kw=used, cap=cap, modus=0, netz_kw=max(0.0, used.get(first["ts"], 0.0) - max(0.0, first["pv"] - first["load"])))
     end = "bis " + ("Mitternacht" if _hm(hours[-1]["ts"] + 3600) == "00:00" else _hm(hours[-1]["ts"] + 3600))
     low = float(cfg.get("battery_min_soc", 20))
     if auto and soc is not None and battery_kwh:
         v["speicher_modus"], v["speicher_vorteil_ct"], v["speicher_netzladen_kwh"] = 0, 0, 0.0
+        plan_out["speicher_frei"] = soc < 98
         v["speicher_text"] = "Der Speicher lädt nur mit Sonnenstrom und versorgt das Haus, solange er reicht."
         tips.append({"titel": MODES[0], "text": v["speicher_text"], "aktiv": False, "art": "speicher"})
     elif soc is not None and battery_kwh and battery_kwh > 1 and low < 100:
@@ -265,11 +279,13 @@ def compute(hours, soc, battery_kwh, cars, names, cfg, now, limit=None, peak_ct=
                                   bool(cfg.get("battery_grid_charge", True)))
         load_h = [h["ts"] for h, p in zip(hours, plan) if p["grid_charge"] > 0.2]
         hold_h = [h["ts"] for h, p in zip(hours, plan) if p["net"] > 0.1 and p["soc"] > 0.5 and p["discharge"] < 0.05 and p["charge"] == 0]
+        feed_h = [h["ts"] for h, p in zip(hours, plan) if p["net"] < -0.3 and p["charge"] < 0.05 and usable - p["soc"] > 1 and p["wert"] is not None and h["lieferung"] >= p["wert"] + EINSPEISEN_AB_CT]
+        plan_out["speicher_wert"] = plan[0]["wert"]
         use_h = [(h["bezug"], h["ts"]) for h, p in zip(hours, plan) if p["discharge"] > 0.2]
         kwh = sum(p["grid_charge"] for p in plan)
         mode, worth = 0, gain >= MIN_VORTEIL_CT
         if worth:
-            mode = 2 if hours[0]["ts"] in load_h else 1 if hours[0]["ts"] in hold_h else 0
+            mode = 2 if hours[0]["ts"] in load_h else 1 if hours[0]["ts"] in hold_h else 3 if hours[0]["ts"] in feed_h else 0
         plan_out["modus"] = mode
         if mode == 1:
             plan_out["ziel_soc"] = soc
@@ -286,6 +302,8 @@ def compute(hours, soc, battery_kwh, cars, names, cfg, now, limit=None, peak_ct=
             parts.append("Aus dem Netz laden: %s (%s)." % (spans(load_h, now), _kwh(kwh)))
         if worth and hold_h:
             parts.append("Halten: %s." % spans(hold_h, now))
+        if worth and feed_h:
+            parts.append("Überschuss zuerst einspeisen: %s, danach den Speicher laden." % spans(feed_h, now))
         if worth and use_h and (load_h or hold_h):
             parts.append("Entladen zu den teuren Stunden: %s." % spans([t for _, t in use_h], now))
         if worth and parts:
@@ -347,3 +365,30 @@ def compute(hours, soc, battery_kwh, cars, names, cfg, now, limit=None, peak_ct=
         tips.append({"titel": "Einspeisen kostet Geld", "text": "%s ist der Lieferpreis negativ: Überschuss selbst verbrauchen oder speichern." % spans(neg, now).capitalize(),
                      "aktiv": neg[0] <= now, "art": "einspeisung"})
     return v, tips, plan_out
+
+
+def weigh(hours, plan, names, water_ct, cfg):
+    """One kWh of surplus in this hour: where is it worth most? water_ct = price the hot water would cost later.
+    -> (values, {"bezug", "lieferung", "vorteil", "zeilen": [{"name", "ct", "text", "art"}]})"""
+    h, auto = real(hours[0]), cfg.get("betriebsmodus") == "autarkie"
+    buy = [real(x)["bezug"] for x in hours[:24] if x["load"] > x["pv"]] or [h["bezug"]]
+    mean = sum(buy) / len(buy)
+    store = plan.get("speicher_wert")
+    if auto and plan.get("speicher_frei"):
+        store = mean * LADEN_ETA - float(cfg.get("battery_wear_ct", 3))
+    rows = [{"nr": 0, "name": "Einspeisen", "ct": h["lieferung"], "text": "Erlös", "art": "einspeisung"}]
+    if store is not None:
+        rows.append({"nr": 1, "name": "Speicher laden", "ct": store, "text": "ersetzt später Netzstrom, nach Verlust und Abnutzung", "art": "speicher"})
+    for i, ct in sorted((plan.get("auto_wert") or {}).items()):
+        if ct is not None:
+            rows.append({"nr": 2, "name": "%s laden" % (names.get(i) or "Auto %d" % i), "ct": ct, "text": "sonst später zu diesem Preis", "art": "auto"})
+    if water_ct is not None:
+        rows.append({"nr": 3, "name": "Warmwasser heizen", "ct": water_ct, "text": "sonst später zu diesem Preis", "art": "ww"})
+    # equal value: rather use it at home than feed it in
+    best = max(rows, key=lambda r: ((r["nr"] > 0) if auto else 0, round(r["ct"], 1), r["nr"] > 0))
+    rows.append({"nr": -1, "name": "Geräte jetzt einschalten", "ct": mean, "text": "spart Netzstrom der nächsten 24 Stunden", "art": "geraete"})
+    v = {"eigenverbrauch_vorteil_ct": round(h["bezug"] - h["lieferung"], 1), "ueberschuss_rat": RAT[best["nr"]], "ueberschuss_rat_nr": best["nr"]}
+    if store is not None:
+        v["speicher_wert_ct"] = round(store, 1)
+    rows = [dict(r, ct=round(r["ct"], 1), beste=int(r is best)) for r in sorted(rows, key=lambda r: (r["nr"] < 0, -r["ct"]))]     # appliances last: somebody has to switch them on
+    return v, {"bezug": h["bezug"], "lieferung": h["lieferung"], "vorteil": v["eigenverbrauch_vorteil_ct"], "zeilen": rows, "ueberschuss": int(hours[0]["pv"] - hours[0]["load"] > 0.3)}

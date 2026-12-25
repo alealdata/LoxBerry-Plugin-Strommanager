@@ -109,6 +109,13 @@ def plan(hours, temp, k_h, cfg):
     return out, (cost / total if total > 0 else None)
 
 
+def later_ct(cfg, temp, store, hours):
+    """price of the electricity for hot water when nothing is heated in this hour; None when full or not needed"""
+    if temp is None or len(hours) < 4 or temp > float(cfg["ww_max"]) - 1:
+        return None
+    return plan(hours[1:], temp, rate(store)[0], cfg)[1]
+
+
 def compute(cfg, temp, power, store, hours, values, now):
     """hours = advisor.build_hours() or []. -> (values, tips)"""
     v, tips = {}, []

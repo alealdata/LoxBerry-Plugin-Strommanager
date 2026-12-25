@@ -85,9 +85,15 @@ Daraus entsteht `heiz_modus`: `2` vorheizen (billige oder milde Stunden, vor ein
 **Börsenpreise Österreich** (EPEX Spot über [aWATTar AT](https://www.awattar.at/), ohne Schlüssel)
 - Börsenpreis jetzt / nächste Stunde, Tagestief / -hoch / -mittel, „günstig jetzt" (1/0)
 - **Bezugspreis** = (Börse + Aufschlag) × (1 + MwSt / 100)
-- **Lieferpreis** = Börse × Faktor + Auf-/Abschlag
+- **Lieferpreis** laut Einspeisetarif, siehe unten; ohne Auswahl Börse × Faktor + Auf-/Abschlag
 - Die Auf-/Abschläge stellst du selbst ein, weil Netzkosten, Abgaben und Einspeiseverträge je Anbieter verschieden sind. Netto-Börsenpreis = reiner EPEX-Spot.
 - **Zeitfenster** (optional): Für Hoch-/Niedertarif oder tageszeitabhängige Netzentgelte legst du Fenster an (z. B. 22:00–06:00), in denen eigene Auf-/Abschläge für Bezug und Lieferung gelten. Leere Felder übernehmen die Grundwerte, ein Fenster darf über Mitternacht reichen, das erste passende gewinnt. Das aktuell gültige Fenster steht als Wert `tarif_fenster` auch in Loxone bereit.
+
+**Einspeisetarif** (Einstellungen, Strompreis, Lieferung)
+- **ÖMAG-Marktpreis**, **Referenzmarktwert** der E-Control, **Fixpreis** oder fertige Tarife: aWATTar SUNNY Spot, Energie AG Team Sonne Float / Loyal Float, Energie Steiermark SonnenStrom Flex / Spot, smartENERGY smartSUNHOURLY.
+- Monatspreise holt das Plugin am Monatsanfang direkt von [OeMAG](https://www.oem-ag.at/marktpreis) und [E-Control](https://www.e-control.at/referenzmarktwert). Den laufenden Monat schätzt es aus den Börsenpreisen, gewichtet mit dem Sonnenverlauf (`lieferung_geschaetzt` = 1). Beim ÖMAG-Preis gelten die gesetzlichen Grenzen: 60 bis 100 % des Quartalsmarktpreises, abzüglich Ausgleichsenergie.
+- Die Stromrechnung zeigt unter „Einspeisetarife im Vergleich“, was deine Einspeisung im Abrechnungsjahr mit jedem Tarif gebracht hätte.
+- Mengenstaffeln (z. B. Salzburg AG, LINZ AG) kennt das Plugin nicht; dort den für dich gültigen Preis als Fixpreis eintragen.
 
 **Netzkosten & Gesamtpreis** (optional)
 - Wählst du dein **Netzgebiet/Netzbetreiber**, rechnet das Plugin Netzentgelt, Netzverlust und Abgaben (Elektrizitätsabgabe, Ökostrom-Förderbeitrag, Gebrauchsabgabe) auf den Energiepreis und gibt den **Gesamtpreis** `gesamt_ct` (inkl. 20 % USt) aus, dazu `netzkosten_ct`, `abgaben_ct` und die monatlichen `fixkosten_monat_eur` (Messentgelt, Grund- und Ökostrompauschale).
@@ -106,9 +112,10 @@ Daraus entsteht `heiz_modus`: `2` vorheizen (billige oder milde Stunden, vor ein
 
 ## Handlungsempfehlungen
 
-- **Speicher** (`speicher_modus`): `0` Normalbetrieb, `1` halten, `2` aus dem Netz laden. Der günstigste Fahrplan wird mit dem Normalbetrieb verglichen; unter 10 ct Vorteil bleibt es beim Normalbetrieb.
+- **Speicher** (`speicher_modus`): `0` Normalbetrieb, `1` halten, `2` aus dem Netz laden, `3` Überschuss zuerst einspeisen und den Speicher später laden (dann ist `em_max_speicher_kw` 0,1). Der günstigste Fahrplan wird mit dem Normalbetrieb verglichen; unter 10 ct Vorteil bleibt es beim Normalbetrieb.
 - **Autos** (`auto1_laden_jetzt`, `…_laden_zeit`, `…_laden_kw`): günstigste Stunden bis zur eingestellten Uhrzeit.
 - **Geräte** (`geraete_jetzt`, `geraete_zeit`): günstigstes 2-Stunden-Fenster.
+- **Bezug oder Lieferung:** Für 1 kWh Überschuss vergleicht das Plugin Einspeisen, Speicher (nach Verlust und Abnutzung), Autos und Warmwasser. Werte: `ueberschuss_rat`, `ueberschuss_rat_nr` (0 einspeisen, 1 Speicher, 2 Auto, 3 Warmwasser), `speicher_wert_ct`, `eigenverbrauch_vorteil_ct` (negativ = Einspeisen bringt mehr, als der Bezug kostet).
 - Hinweis bei negativem Lieferpreis.
 
 ## Ladesignal
@@ -119,7 +126,7 @@ Aus Gesamtpreis/Börse, PV-Überschuss (Einspeisung plus laufendes Autoladen) un
 - `laden_jetzt` – `1`/`0` für Wallbox bzw. EnergyManager
 - `laden_quelle` / `laden_grund` – Quelle (PV/Netz) und Klartext-Begründung
 
-Einstellbar unter „Wann laden?“: ab welchem PV-Überschuss, das Ladeziel und wann Netzstrom genommen wird: **zur günstigsten Zeit** (laut Ladeplan bis zur Abfahrt; ohne Ladeplan gilt die Preisgrenze) oder **bis zu einem festen Preis** (ct/kWh Gesamtpreis). Empfohlen wird nur, solange ein Auto unter dem SOC-Ziel liegt (oder kein SOC bekannt ist). PV-Überschuss hat Vorrang vor günstigem Netzstrom.
+Einstellbar unter „Wann laden?“: ab welchem PV-Überschuss, das Ladeziel und wann Netzstrom genommen wird: **zur günstigsten Zeit** (laut Ladeplan bis zur Abfahrt; ohne Ladeplan gilt die Preisgrenze) oder **bis zu einem festen Preis** (ct/kWh Gesamtpreis). Empfohlen wird nur, solange ein Auto unter dem SOC-Ziel liegt (oder kein SOC bekannt ist). PV-Überschuss hat Vorrang vor günstigem Netzstrom, außer Einspeisen bringt mindestens 2 ct/kWh mehr, als das Laden später laut Ladeplan kostet.
 
 ## Updates
 

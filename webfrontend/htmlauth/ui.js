@@ -71,6 +71,17 @@
     function card(title, inner) { return el('<div class="sw-card"><h3>' + title + "</h3>" + inner + "</div>"); }
     function figs() { return '<div class="sw-figs">' + Array.prototype.join.call(arguments, "") + "</div>"; }
 
+    var A = cs.abwaegung, F = STATE.einspeisung || {}, est = val("lieferung_geschaetzt");
+    if (A) {
+      var top = Math.max.apply(null, A.zeilen.map(function (r) { return r.ct; }).concat([1]));
+      wrap.appendChild(card("Bezug oder Lieferung?", figs(fig("Bezug kostet", has("gesamt_ct") ? "gesamt_ct" : "bezug_ct", 1, "ct", "sw-imp"), fig("Lieferung bringt" + (est ? " (geschätzt)" : ""), "lieferung_ct", 1, "ct", "sw-exp"),
+          '<div class="sw-fig"><span class="sw-muted">' + (A.vorteil >= 0 ? "Vorteil Eigenverbrauch" : "Vorteil Einspeisen") + "</span><b>" + fnum(Math.abs(A.vorteil), 1) + " ct</b></div>")
+        + "<h4>" + (A.ueberschuss ? "Das bringt 1 kWh Überschuss jetzt" : "Das würde 1 kWh Überschuss jetzt bringen") + '</h4><div class="sw-rank">' + A.zeilen.map(function (r) {
+          return '<div class="' + (r.beste ? "on" : "") + '"><span><b>' + esc(r.name) + "</b>" + (r.beste ? ' <em class="sw-chip on">empfohlen</em>' : "") + "<small>" + esc(r.text) + '</small></span><b class="v">' + fnum(r.ct, 1) + ' ct</b><i><s style="width:' + Math.max(0, Math.min(100, r.ct / top * 100)) + '%"></s></i></div>';
+        }).join("") + "</div>"
+        + '<p class="sw-muted">Einspeisetarif: ' + esc(val("lieferung_tarif") || "–") + "." + (est ? " Der Preis dieses Monats steht erst nach Monatsende fest und ist aus den Börsenpreisen geschätzt." : "") + (autark ? " Im Modus „Max. Autarkie“ geht Eigenverbrauch immer vor." : "") + ' <a href="index.php?tab=settings">Ändern</a></p>'));
+    }
+
     if (has("pv_w") || has("verbrauch_w") || has("batterie_soc")) {
       wrap.appendChild(card("Energiefluss", (ch.fluss || "") + '<div class="sw-figs sw-center">' + fig("Verbrauch gesamt", "verbrauch_w", 0, "W") + fig("Autark", "autark", 0, "%", "sw-exp") + fig(NM.speicher_name || "Speicher", "batterie_soc", 0, "%") + fig("Warmwasser", "ww_temp", 1, "°C") + "</div>"));
     }
@@ -141,6 +152,9 @@
         + '<details class="sw-more"><summary>Zusammensetzung</summary><div class="sw-tablewrap"><table><tbody><tr><td></td><td class="n">' + esc(bm.name) + "</td>" + (by ? '<td class="n">Jahr</td>' : "") + (B.folgejahr ? '<td class="n">Folgejahr</td>' : "") + "</tr>"
         + tab.map(function (t) { var s = t[1] === "summe" || t[1] === "saldo"; return "<tr" + (s ? ' class="sw-strong"' : "") + "><td>" + t[0] + "</td>" + [bm, by, B.folgejahr].filter(Boolean).map(function (x) { return '<td class="n">' + (t[1] === "erloes" ? fnum(-x[t[1]] || 0, 2) : fnum(x[t[1]], 2)) + " €</td>"; }).join("") + "</tr>"; }).join("")
         + '<tr><td>Netzbezug</td>' + [bm, by, B.folgejahr].filter(Boolean).map(function (x) { return '<td class="n">' + fnum(x.bezug_kwh) + " kWh</td>"; }).join("") + "</tr></tbody></table></div></details>"
+        + (by && (by.einspeisung || []).length > 1 ? '<details class="sw-more"><summary>Einspeisetarife im Vergleich</summary><div class="sw-tablewrap"><table><tbody><tr><td></td><td class="n">im Schnitt</td><td class="n">Erlös im Jahr</td></tr>' + by.einspeisung.map(function (x) {
+            return "<tr" + (x.aktiv ? ' class="sw-strong"' : "") + "><td>" + esc(x.name) + (x.aktiv ? " (dein Tarif)" : "") + (x.hinweis ? '<br><span class="sw-muted">' + esc(x.hinweis) + "</span>" : "") + '</td><td class="n">' + fnum(x.ct, 2) + ' ct</td><td class="n">' + eur(x.eur) + "</td></tr>";
+          }).join("") + '</tbody></table></div><p class="sw-muted">Dieselbe Einspeisung mit den Preisen des Abrechnungsjahrs, Grundgebühr abgezogen. Noch nicht veröffentlichte Monate sind geschätzt.</p></details>' : "")
         + '<p class="sw-muted">' + bnote.map(esc).join(" ") + ' <a href="index.php?tab=settings">Einstellungen</a></p>'));
       if (bn) wrap.appendChild(card("Neues Netzentgelt ab " + datum(bn.ab), figs(bf("Netz heute, im Jahr", bn.alt), bf("Netz neu, im Jahr", bn.neu, bn.neu > bn.alt ? "sw-imp" : "sw-exp"), bf("Je kW weniger Spitze", bn.je_kw, "sw-exp"))
         + "<p>Dann zählt die höchste Viertelstunde jedes Monats: " + fnum(bn.eur_kw, 2) + " € je kW" + (bn.eur_kw_ueber10 ? ", über 10 kW " + fnum(bn.eur_kw_ueber10, 2) + " €" : "") + ". Mindestens " + fnum(bn.min_kw) + " kW werden verrechnet, die Netzpauschale entfällt.</p>"
@@ -435,6 +449,7 @@
     drawRules();
 
     // ---- Strompreis
+    var F = STATE.einspeisung || {}, MON = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
     var T = STATE.tarife || { gebiete: [] }, tab = T.abgaben || {}, tfx = T.fixkosten || {}, go_ = c.grid_override || {};
     function ovf(id, key, label, step, ph) { return field(label, '<input class="sw-input" id="' + id + '" data-ov="' + key + '" type="number" step="' + step + '" value="' + esc(nn(go_[key], "")) + '" placeholder="' + esc(ph) + '">'); }
     function pfl(id, label, step, value, hint) { return field(label, '<input class="sw-input" id="' + id + '" type="number" step="' + step + '" value="' + esc(value) + '">', hint); }
@@ -454,8 +469,13 @@
         ovf("g-nn", "netznutzung_ct", "Netznutzung (ct/kWh, netto)", 0.01, area ? area.netznutzung_ct : "Gebiet"), ovf("g-nv", "netzverlust_ct", "Netzverlust (ct/kWh)", 0.01, nn(T.netzverlust_default_ct, 0.5)), ovf("g-ea", "elektrizitaetsabgabe_ct", "Elektrizitätsabgabe (ct/kWh)", 0.01, nn(tab.elektrizitaetsabgabe_ct, 0)),
         ovf("g-of", "oekostrom_foerderbeitrag_ct", "Ökostrom-Förderbeitrag (ct/kWh)", 0.001, nn(tab.oekostrom_foerderbeitrag_ct, 0)), ovf("g-ga", "gebrauchsabgabe_ct", "Gebrauchsabgabe (ct/kWh)", 0.01, nn(tab.gebrauchsabgabe_ct, 0)), ovf("g-me", "messentgelt_monat_eur", "Messentgelt (€/Monat)", 0.01, nn(tfx.messentgelt_monat_eur, 0)),
         ovf("g-gp", "grundpauschale_jahr_eur", "Grundpauschale (€/Jahr)", 0.01, nn(tfx.grundpauschale_jahr_eur, 0)), ovf("g-op", "oekostrompauschale_jahr_eur", "Ökostrompauschale (€/Jahr)", 0.01, nn(tfx.oekostrompauschale_jahr_eur, 0)), pfl("f-bm", "USt (%)", 0.1, nn(c.bezug_mwst_pct, 20)))))));
-    preisSec.appendChild(el(card("Lieferung", grid(pfl("f-la", "Auf-/Abschlag (ct/kWh)", 0.01, nn(c.lieferung_aufschlag_ct, 0), "Abschlag mit Minus, z. B. Vermarktungsentgelt."), pfl("f-lf", "Anteil am Börsenpreis (Faktor)", 0.01, nn(c.lieferung_faktor, 1), "1 = voller Börsenpreis."), nf("lieferung_grund_eur", "Grundgebühr (€ im Monat)", 0.01, "Wird vom Erlös abgezogen.")))));
-    var MON = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+    preisSec.appendChild(el(card("Lieferung", grid(field("Einspeisetarif", '<select class="sw-input" id="f-lt">' + [["", "Börsenpreis je Stunde, eigene Werte"], ["rmw", "Referenzmarktwert der E-Control, eigene Werte"], ["fix", "Fixpreis"]].concat((F.tarife || []).map(function (x) { return [x.id, x.name]; })).map(function (x) { return '<option value="' + esc(x[0]) + '"' + ((c.einspeisetarif || "") === x[0] ? " selected" : "") + ">" + esc(x[1]) + "</option>"; }).join("") + "</select>", '<span id="f-ltinfo"></span>'),
+      '<div data-lt="fix">' + pfl("f-lx", "Fixpreis (ct/kWh)", 0.01, nn(c.lieferung_fix_ct, 0) || "", "Laut deinem Einspeisevertrag.") + '</div><div data-lt="own">' + pfl("f-la", "Auf-/Abschlag (ct/kWh)", 0.01, nn(c.lieferung_aufschlag_ct, 0), "Abschlag mit Minus, z. B. Vermarktungsentgelt.") + '</div><div data-lt="own">' + pfl("f-lf", "Anteil (Faktor)", 0.01, nn(c.lieferung_faktor, 1), "1 = voller Börsenpreis bzw. Referenzmarktwert.") + "</div>",
+      nf("lieferung_grund_eur", "Grundgebühr (€ im Monat)", 0.01, "Wird vom Erlös abgezogen."))
+      + more("Monatspreise ÖMAG und Referenzmarktwert", '<div class="sw-tablewrap"><table><tbody><tr><td></td><td class="n">ÖMAG-Marktpreis</td><td class="n">Referenzmarktwert PV</td></tr>' + (F.monate || []).slice().reverse().map(function (m) {
+          function z(x, fix) { return '<td class="n">' + (x == null ? "–" : (fix ? "" : "ca. ") + fnum(x, 2) + " ct") + "</td>"; }
+          return "<tr><td>" + MON[Number(m.monat.slice(5)) - 1] + " " + m.monat.slice(0, 4) + "</td>" + z(m.oemag, m.oemag_fix) + z(m.rmw, m.rmw_fix) + "</tr>";
+        }).join("") + '</tbody></table></div><p class="sw-muted">Quellen: OeMAG und E-Control. Neue Werte holt das Plugin am Monatsanfang selbst; „ca.“ ist aus den Börsenpreisen geschätzt.' + (F.fehler ? ' <span class="sw-err">Letzter Abruf: ' + esc(F.fehler) + "</span>" : "") + "</p>"))));
     preisSec.appendChild(el(card("Abrechnung", grid(field("Abrechnungsjahr beginnt im", '<select class="sw-input" id="f-rm">' + MON.map(function (m, i) { return '<option value="' + (i + 1) + '"' + (c.rechnung_monat_start === i + 1 ? " selected" : "") + ">" + m + "</option>"; }).join("") + "</select>", "Steht auf deiner Jahresabrechnung."),
       nf("rechnung_bezug_kwh", "Netzbezug im Jahr (kWh)", 1, "Laut letzter Abrechnung; macht die Hochrechnung genauer.", "geschätzt"), nf("rechnung_lieferung_kwh", "Einspeisung im Jahr (kWh)", 1, "", "geschätzt")))));
     function supplier(fill) {
@@ -468,13 +488,26 @@
     form.querySelector("#f-anb").addEventListener("change", function () { supplier(true); });
     form.querySelector('[data-cfg="grundgebuehr_eur"]').addEventListener("input", function () { supplier(false); });
     supplier(false);
-    var base = { ba: nn(c.bezug_aufschlag_ct, 0), bm: nn(c.bezug_mwst_pct, 20), lf: nn(c.lieferung_faktor, 1), la: nn(c.lieferung_aufschlag_ct, 0) };
-    preisSec.appendChild(el(card("", more("Tarif-Zeitfenster" + ((c.price_windows || []).length ? " (" + c.price_windows.length + ")" : " (optional)"), '<p class="sw-muted">Eigene Auf- und Abschläge zu bestimmten Zeiten, z. B. 22:00 bis 06:00. Leere Felder übernehmen die Werte von oben, das erste passende Fenster gilt.</p><div id="pw-list"></div><button type="button" class="sw-btn" id="pw-add">+ Zeitfenster hinzufügen</button>'))));
+    var ltOld;
+    function feedin(fill) {
+      var id = form.querySelector("#f-lt").value, x = (F.tarife || []).filter(function (a) { return a.id === id; })[0];
+      if (fill) {
+        var ge = form.querySelector('[data-cfg="lieferung_grund_eur"]');
+        if (x || (ltOld && Number(ge.value) === ltOld.grund_eur)) ge.value = x ? x.grund_eur : 0;     // eigene Grundgebühr bleibt stehen
+      }
+      ltOld = x;
+      form.querySelectorAll("[data-lt]").forEach(function (d) { d.hidden = d.getAttribute("data-lt") === "fix" ? id !== "fix" : !(id === "" || id === "rmw"); });
+      form.querySelector("#f-ltinfo").textContent = x ? [x.hinweis, "Stand " + datum(F.stand) + ", bitte mit deinem Vertrag vergleichen."].filter(Boolean).join(" ") : { "": "Jede Stunde zum Börsenpreis.", rmw: "Monatlicher Preis, wie ihn viele Anbieter mit Abschlag zahlen.", fix: "Das ganze Jahr derselbe Preis." }[id];
+    }
+    form.querySelector("#f-lt").addEventListener("change", function () { feedin(true); });
+    feedin(false);
+    var base = { ba: nn(c.bezug_aufschlag_ct, 0), bm: nn(c.bezug_mwst_pct, 20), lf: nn(c.lieferung_faktor, 1), la: nn(c.lieferung_aufschlag_ct, 0), lx: nn(c.lieferung_fix_ct, 0) || "–" };
+    preisSec.appendChild(el(card("", more("Tarif-Zeitfenster" + ((c.price_windows || []).length ? " (" + c.price_windows.length + ")" : " (optional)"), '<p class="sw-muted">Eigene Auf- und Abschläge zu bestimmten Zeiten, z. B. 22:00 bis 06:00. Leere Felder übernehmen die Werte von oben, das erste passende Fenster gilt. Bei Einspeisetarifen aus der Liste ändern Fenster nur den Bezug.</p><div id="pw-list"></div><button type="button" class="sw-btn" id="pw-add">+ Zeitfenster hinzufügen</button>'))));
     var pwList = preisSec.querySelector("#pw-list");
     function pwRow(w) {
       function i(cls, label, value, ph, num) { return field(label, '<input class="sw-input ' + cls + '"' + (num ? ' type="number" step="0.01"' : "") + ' value="' + esc(nn(value, "")) + '" placeholder="' + esc(ph) + '">'); }
       var row = el('<div class="sw-pwrow">' + i("pw-name", "Name", w.name, "z. B. Nacht") + i("pw-from", "Von", w.from, "22:00") + i("pw-to", "Bis", w.to, "06:00")
-        + i("pw-ba", "Bezug Aufschlag (ct)", w.bezug_aufschlag_ct, base.ba, 1) + i("pw-bm", "USt (%)", w.bezug_mwst_pct, base.bm, 1) + i("pw-lf", "Lieferung Faktor", w.lieferung_faktor, base.lf, 1) + i("pw-la", "Lieferung Aufschlag (ct)", w.lieferung_aufschlag_ct, base.la, 1)
+        + i("pw-ba", "Bezug Aufschlag (ct)", w.bezug_aufschlag_ct, base.ba, 1) + i("pw-bm", "USt (%)", w.bezug_mwst_pct, base.bm, 1) + i("pw-lf", "Lieferung Faktor", w.lieferung_faktor, base.lf, 1) + i("pw-la", "Lieferung Aufschlag (ct)", w.lieferung_aufschlag_ct, base.la, 1) + i("pw-lx", "Lieferung Fixpreis (ct)", w.lieferung_fix_ct, base.lx, 1)
         + '<button type="button" class="sw-btn pw-del">Entfernen</button></div>');
       row.querySelector(".pw-del").addEventListener("click", function () { row.remove(); mark(); });
       pwList.appendChild(row);
@@ -571,7 +604,7 @@
       function n(id, d) { var x = num(id); return x == null ? d : x; }
       var cfg = {
         mqtt_enabled: on("f-mqtt"), topic: form.querySelector("#f-topic").value.trim(), price_enabled: on("f-pe"),
-        bezug_aufschlag_ct: n("f-ba", 0), bezug_mwst_pct: n("f-bm", 20), lieferung_faktor: n("f-lf", 1), lieferung_aufschlag_ct: n("f-la", 0),
+        bezug_aufschlag_ct: n("f-ba", 0), bezug_mwst_pct: n("f-bm", 20), lieferung_faktor: n("f-lf", 1), lieferung_aufschlag_ct: n("f-la", 0), einspeisetarif: form.querySelector("#f-lt").value, lieferung_fix_ct: n("f-lx", 0),
         grid_enabled: on("g-en"), grid_snap: on("g-snap"), grid_area: form.querySelector("#g-area").value, grid_override: {}, price_windows: [], quellen: {},
         recommend_enabled: on("r-en"), betriebsmodus: form.querySelector('[name="b-mode"]:checked').value, anbieter: form.querySelector("#f-anb").value, rechnung_monat_start: Number(form.querySelector("#f-rm").value), recommend_price_mode: form.querySelector('[name="r-mode"]:checked').value, recommend_price_ct: n("r-pc", 20), recommend_pv_surplus_w: Math.round(n("r-pv", 1.4) * 1000)
       };
@@ -580,7 +613,7 @@
         function g(sel) { return row.querySelector(sel).value.trim(); }
         var w = { from: g(".pw-from"), to: g(".pw-to") };
         if (g(".pw-name")) w.name = g(".pw-name");
-        [[".pw-ba", "bezug_aufschlag_ct"], [".pw-bm", "bezug_mwst_pct"], [".pw-lf", "lieferung_faktor"], [".pw-la", "lieferung_aufschlag_ct"]].forEach(function (x) { var v = parseFloat(g(x[0]).replace(",", ".")); if (!isNaN(v)) w[x[1]] = v; });
+        [[".pw-ba", "bezug_aufschlag_ct"], [".pw-bm", "bezug_mwst_pct"], [".pw-lf", "lieferung_faktor"], [".pw-la", "lieferung_aufschlag_ct"], [".pw-lx", "lieferung_fix_ct"]].forEach(function (x) { var v = parseFloat(g(x[0]).replace(",", ".")); if (!isNaN(v)) w[x[1]] = v; });
         if (w.from || w.to) cfg.price_windows.push(w);
       });
       form.querySelectorAll("[data-cfg]").forEach(function (x) { cfg[x.getAttribute("data-cfg")] = x.type === "checkbox" ? x.checked : (x.type === "number" ? (x.value.trim() || 0) : x.value.trim()); });

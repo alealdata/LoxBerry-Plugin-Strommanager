@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "stand": "2026",
   "quelle": "E-Control SNE-V 2018 idF Novelle 2026 (BGBl. II 305/2025); Zusammenstellung stromliste.at, abgerufen 2026-12-20",
   "hinweis": "In Österreich werden die Netzentgelte pro Netzbereich (nicht pro Firma) festgelegt; mehrere Netzbetreiber können denselben Bereich teilen. Netznutzung = Arbeitspreis Netzebene 7 (Haushalt), netto in ct/kWh. Netzverlust je Bereich nicht einzeln veroeffentlicht (Spanne 0-0,70 ct netto), Vorgabewert unten. Fehlt dein Netzbetreiber, waehle das passende Gebiet und ueberschreibe die Werte aus deiner Netzabrechnung.",
@@ -1200,5 +1200,135 @@
       "grund_eur": 4.98,
       "aufschlag_ct": 1.5
     }
-  ]
+  ],
+  "einspeisung": {
+    "stand": "2026-12-25",
+    "quelle": "oem-ag.at, e-control.at, Tarifseiten der Anbieter",
+    "tarife": [
+      {
+        "id": "oemag",
+        "name": "OeMAG",
+        "tarif": "Marktpreis",
+        "art": "oemag",
+        "grund_eur": 0,
+        "hinweis": "Bis 500 kWp, Preis steht erst nach dem Monat fest."
+      },
+      {
+        "id": "awattar_spot",
+        "name": "aWATTar",
+        "tarif": "SUNNY Spot",
+        "art": "spot",
+        "abschlag_pct": 19,
+        "grund_eur": 4.79,
+        "hinweis": "Grundgebühr einmal je Adresse."
+      },
+      {
+        "id": "energieag_float",
+        "name": "Energie AG",
+        "tarif": "Team Sonne Float",
+        "art": "rmw",
+        "abschlag_ct": 1.5,
+        "min_ct": 0,
+        "grund_eur": 0,
+        "hinweis": "Bis 50 kWp."
+      },
+      {
+        "id": "energieag_loyal",
+        "name": "Energie AG",
+        "tarif": "Team Sonne Loyal Float",
+        "art": "rmw",
+        "abschlag_ct": 1.5,
+        "min_ct": 2,
+        "grund_eur": 0,
+        "hinweis": "Bis 50 kWp, nur mit Stromliefervertrag der Energie AG."
+      },
+      {
+        "id": "estmk_flex",
+        "name": "Energie Steiermark",
+        "tarif": "SonnenStrom Flex",
+        "art": "rmw",
+        "abschlag_pct": 15,
+        "abschlag_ct": 1.4,
+        "grund_eur": 0,
+        "hinweis": "Bis 50 kWp, nur mit Strombezug der Energie Steiermark."
+      },
+      {
+        "id": "estmk_spot",
+        "name": "Energie Steiermark",
+        "tarif": "SonnenStrom Spot",
+        "art": "spot",
+        "abschlag_pct": 20,
+        "abschlag_ct": 1.2,
+        "grund_eur": 0,
+        "hinweis": "Bis 200 kWp, nur mit Strombezug der Energie Steiermark."
+      },
+      {
+        "id": "smart_hourly",
+        "name": "smartENERGY",
+        "tarif": "smartSUNHOURLY",
+        "art": "spot",
+        "abschlag_pct": 20,
+        "grund_eur": 0,
+        "hinweis": "Abschlag laut Vergleichsportal, bitte am Tarifblatt prüfen."
+      }
+    ],
+    "oemag": {
+      "2025-01": 9.73,
+      "2025-02": 9.73,
+      "2025-03": 6.007,
+      "2025-04": 5.855,
+      "2025-05": 5.855,
+      "2025-06": 5.855,
+      "2025-07": 5.965,
+      "2025-08": 5.892,
+      "2025-09": 5.892,
+      "2025-10": 9.008,
+      "2025-11": 9.167,
+      "2025-12": 9.167,
+      "2026-01": 8.842,
+      "2026-02": 8.457,
+      "2026-03": 5.72,
+      "2026-04": 6.772,
+      "2026-05": 6.772,
+      "2026-06": 6.772,
+      "2026-07": 6.146,
+      "2026-08": 8.997,
+      "2026-09": 10.168,
+      "2026-10": 14.874,
+      "2026-11": 14.874
+    },
+    "rmw": {
+      "2025-01": 13.15,
+      "2025-02": 12.52,
+      "2025-03": 6.41,
+      "2025-04": 2.63,
+      "2025-05": 1.49,
+      "2025-06": 1.61,
+      "2025-07": 5.91,
+      "2025-08": 3.21,
+      "2025-09": 4.84,
+      "2025-10": 8.85,
+      "2025-11": 10.24,
+      "2025-12": 11.26,
+      "2026-01": 13.95,
+      "2026-02": 8.16,
+      "2026-03": 5.94,
+      "2026-04": 1.7,
+      "2026-05": 3.76,
+      "2026-06": 5.55,
+      "2026-07": 6.85,
+      "2026-08": 9.42,
+      "2026-09": 10.53,
+      "2026-10": 17.71,
+      "2026-11": 25.23
+    },
+    "quartal": {
+      "2026-3": 10.923,
+      "2026-4": 15.282
+    },
+    "ausgleich": {
+      "2025": 0.0,
+      "2026": 0.408
+    }
+  }
 }

@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(ROOT, "bin"))
 
 import advisor  # noqa: E402
 import charts  # noqa: E402
+import einspeisung  # noqa: E402
 import heizung  # noqa: E402
 import lastmanager  # noqa: E402
 import loxone  # noqa: E402
@@ -1097,6 +1098,143 @@ def test_names():
     check(la["wp1"] == "Leistung Wärmepumpe 1" and la["soc"] == "Ladestand Hausspeicher", "general labels without names")
     check(quellen.clean({"wp2": {"typ": "http", "adresse": "http://h/x", "name": " Shelly Pool "}})["wp2"]["name"] == "Shelly Pool", "name of the found device is kept")
     check("Akku Keller" in charts.flow_chart({"netz_w": 100, "batterie_soc": 50, "wp1_kw": 1.0}, cfg), "names in the energy flow")
+
+
+def _xlsx(rows):
+    import io
+    import zipfile
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", "<sheetData>" + "".join('<row r="%d"><c r="A%d" s="1"><v>%s</v></c><c r="B%d"><v>9</v></c><c r="D%d" s="2"><v>%s</v></c></row>' % (i, i, a, i, i, d) for i, (a, d) in enumerate(rows, 5)) + "</sheetData>")
+    return b.getvalue()
+
+
+OEMAG = """<h2>Marktpreise 2026</h2><table><tr><th>Monat</th><th>Marktpreis Photovoltaik</th></tr><tr><td>Jänner</td><td>8,842 ct/kWh</td><td>8,796 ct/kWh</td></tr>
+<tr><td>März</td><td>5,720&nbsp;ct/kWh</td><td>5,674 ct/kWh</td></tr></table><p>für Photovoltaik und andere Energieträger 0,408 ct/kWh</p>"""
+
+
+def test_feed_in_sources():
+    got = einspeisung.parse_oemag(OEMAG.encode())
+    check(got == {"oemag": {"2026-01": 8.842, "2026-03": 5.72}, "ausgleich": {"2026": 0.408}}, "OeMAG table, photovoltaics only: %s" % got)
+    q = einspeisung.parse_quartal("<b>1. Quartal 2027</b> Gültigkeit hat.<p>Dieser Marktpreis beträgt demzufolge <b>141,07 Euro/MWh *</b> (nach 152,82 Euro/MWh".encode())
+    check(q == {"quartal": {"2027-1": 14.107}}, "quarterly price: %s" % q)
+    r = einspeisung.parse_rmw(_xlsx([(46296, 17.71), (46327, 25.23), ("x", 1)]))
+    check(r == {"rmw": {"2026-10": 17.71, "2026-11": 25.23}}, "Excel file: %s" % r)
+    for f, raw in ((einspeisung.parse_oemag, b"<html>Wartung</html>"), (einspeisung.parse_quartal, b""), (einspeisung.parse_rmw, b"PK nonsense")):
+        try:
+            f(raw)
+            check(False, "broken page must not pass")
+        except ValueError:
+            check(True, "broken page")
+    markt = einspeisung.merged({"einspeisung": {"oemag": {"2026-11": 14.874}, "rmw": {"2026-11": 25.23}, "quartal": {"2026-4": 15.282}}}, {})
+    check(einspeisung.wanted(markt, date(2026, 12, 25)) == [], "nothing due in December")
+    check([x[0] for x in einspeisung.wanted(markt, date(2027, 1, 2))] == ["OeMAG-Marktpreis", "Referenzmarktwert", "Quartalsmarktpreis"], "all due in January")
+
+    def load(url):
+        if url == einspeisung.URL_RMW:
+            raise ValueError("HTTP 503")
+        return OEMAG.encode() if url == einspeisung.URL_OEMAG else b"kaputt"
+    data, err = einspeisung.update({"rmw": {"2026-11": 25.23}}, markt, date(2027, 1, 2), load)
+    check(data["oemag"]["2026-01"] == 8.842 and data["rmw"] == {"2026-11": 25.23} and "503" in err and "Quartal" in err, "one source fails, the others stay: %s %s" % (data, err))
+
+
+def _feed(tid="", data=None, spot=None, **kw):
+    cfg = dict(solarweb.DEFAULTS, einspeisetarif=tid, **kw)
+    return cfg, einspeisung.Feed(cfg, einspeisung.merged(_bundled(), data), spot)
+
+
+def test_feed_in_tariffs():
+    nov = D(2026, 11, 15, 12)
+    for tid, spot, want in (("", 20, 20), ("oemag", 20, 14.87), ("energieag_float", 20, 23.73), ("estmk_flex", 20, 21.45), ("awattar_spot", 5, 4.05), ("awattar_spot", -5, -5.95), ("estmk_spot", 2, 0.8), ("rmw", 1, 25.23)):
+        cfg, f = _feed(tid)
+        check(abs(f.price(spot, prices.markups_for(cfg, nov)[0], nov) - want) < 0.011, "%s at %s ct -> %s, got %s" % (tid, spot, want, f.price(spot, prices.markups_for(cfg, nov)[0], nov)))
+    low = {"rmw": {"2026-05": 0.9}}
+    may = D(2026, 5, 15, 12)
+    check([_feed(t, low)[1].price(5, {}, may) for t in ("energieag_float", "energieag_loyal")] == [0, 2], "lowest price of the tariffs")
+    cfg, f = _feed("fix", lieferung_fix_ct=7.5, lieferung_faktor=0.5, price_windows=[{"from": "10:00", "to": "14:00", "lieferung_fix_ct": 9}])
+    check([f.price(30, prices.markups_for(cfg, D(2026, 12, 1, h))[0], D(2026, 12, 1, h)) for h in (8, 12)] == [7.5, 9], "fixed price, also per time window")
+    # not yet published: sunshine-weighted exchange price, OeMAG between 60 and 100 % of the quarterly price less balancing energy
+    for spot, want in ((30.0, 14.874), (12.0, None), (3.0, 0.6 * 15.282 - 0.408)):
+        f = _feed("oemag", spot=lambda y, m: [spot if (y, m) == (2026, 12) else 25.23 if m == 11 else 17.71 if m == 10 else 10.53] * 24)[1]
+        ct, known = f.month("oemag", 2026, 12)
+        check(not known and abs(ct - (want if want else spot - 0.408)) < 0.01, "OeMAG estimate for %s ct: %s" % (spot, ct))
+    check(f.name() == "OeMAG Marktpreis" and not f.published(D(2026, 12, 5)) and f.published(nov), "name and state")
+    check(f.month("oemag", 2099, 3)[0] is not None, "far future: some estimate")
+    check(_feed("oemag")[1].price(11, prices.markups_for({}, nov)[0], D(2030, 1, 1)) is not None, "nothing known: exchange price")
+    svg = einspeisung.overview(_feed("oemag")[1], date(2026, 12, 25))
+    check(len(svg) == 13 and svg[-2]["oemag"] == 14.874 and svg[-2]["oemag_fix"] and not svg[-1]["oemag_fix"], "months for the page")
+    t = _bundled()["einspeisung"]["tarife"]
+    check(len({x["id"] for x in t}) == len(t) and all(x["art"] in ("spot", "rmw", "oemag") and x["id"] not in einspeisung.OWN for x in t), "table is consistent")
+    # price series and bill use the tariff
+    rows = [{"start": int(nov.timestamp()), "end": int(nov.timestamp()) + 3600, "ct": 20.0}]
+    cfg, f = _feed("oemag", price_enabled=True)
+    check(prices.series(rows, cfg, {}, 0, f)[0]["lieferung"] == 14.87 and prices.compute(rows, cfg, nov.timestamp(), None, f)["lieferung_tarif"] == "OeMAG Marktpreis", "series and current value")
+    flat = {i: ([1.0] * 24, [0.5] * 24) for i in range(1, 13)}
+    book = {"tage": {}, "boerse": {"%d-%02d" % (y, m): [20.0] * 24 for y in (2025, 2026) for m in range(1, 13)}}
+    d = rechnung.compute(cfg, book, {}, {}, None, [], flat, {"monate": {}, "typisch": 5.0}, D(2026, 12, 16, 12).timestamp(), lastmanager.power_cost, f)[1]["jahr"]
+    nm = next(x for x in d["monate"] if x["monat"] == "2026-11")
+    check(abs(nm["erloes"] - 360 * 0.1487) < 0.05, "November paid with the published price: %s" % nm)
+    e = d["einspeisung"]
+    check(len(e) == len(t) and sum(x["aktiv"] for x in e) == 1 and e == sorted(e, key=lambda x: -x["eur"]), "comparison of the tariffs: %s" % e)
+    aw = next(x for x in e if "SUNNY" in x["name"])
+    check(abs(aw["eur"] - (4380 * 0.162 - 12 * 4.79)) < 1, "with the base fee: %s" % aw)
+
+
+def test_feed_in_save():
+    solarweb.save(json.dumps({"einspeisetarif": "oemag"}))
+    check(solarweb.load_config()["einspeisetarif"] == "oemag", "tariff saved")
+    for bad in ({"einspeisetarif": "gibtsnicht"}, {"einspeisetarif": "fix", "lieferung_fix_ct": 0}):
+        try:
+            solarweb.save(json.dumps(bad))
+            check(False, "must be refused: %s" % bad)
+        except ValueError:
+            check(solarweb.load_config()["einspeisetarif"] == "oemag", "refused, nothing changed")
+    solarweb.save(json.dumps({"einspeisetarif": "fix", "lieferung_fix_ct": "7,5"}))
+    check(solarweb.load_config()["lieferung_fix_ct"] == 7.5, "fixed price saved")
+    solarweb.save(json.dumps({"einspeisetarif": ""}))
+
+
+def _feedhours(bezug, sell, pv_, load=1.0):
+    return [dict(h, lieferung=float(x)) for h, x in zip(_hours(bezug, pv_, load), sell)]
+
+
+def test_weighing():
+    cfg = dict(advisor.DEFAULTS)
+    n = D(2026, 12, 16, 0).timestamp()
+    # morning: feed-in 30 ct, noon only 5 ct, plenty of sun later: sell first, store later
+    h = _feedhours([35] * 12, [30, 30, 5, 5, 5, 5] + [5] * 6, [6, 6, 6, 6, 6, 6] + [0] * 6)
+    v, tips, p = advisor.compute(h, 20, 12.5, {}, {}, cfg, n)
+    check(v["speicher_modus"] == 3 and "zuerst einspeisen: jetzt–02:00" in v["speicher_text"], "sell first: %s" % v)
+    s = steuerung.compute(dict(solarweb.DEFAULTS), {"daten_ok": 1}, 0, p, None, None, n)
+    check(s["em_max_speicher_kw"] == 0.1 and "einspeisen" in s["em_grund"], "energy manager holds the charging back: %s" % s)
+    w, d = advisor.weigh(h, p, {}, None, cfg)
+    check(w["ueberschuss_rat_nr"] == 0 and w["eigenverbrauch_vorteil_ct"] == 5, "feeding in is worth most: %s" % w)
+    # the same price all day (OeMAG): store at once as in normal operation
+    h = _feedhours([35] * 12, [14.87] * 12, [6] * 6 + [0] * 6)
+    v, tips, p = advisor.compute(h, 20, 12.5, {}, {}, cfg, n)
+    check(v["speicher_modus"] == 0, "flat feed-in price: normal operation: %s" % v)
+    check(advisor.plan_battery(h, 0, 10, 5, 3)[0][0]["charge"] > 4, "stores the first surplus")
+    h = _feedhours([35] * 12, [14.87] * 12, [2] + [0] * 11)
+    p = advisor.compute(h, 20, 12.5, {}, {}, cfg, n)[2]
+    w, d = advisor.weigh(h, p, {}, 12.0, cfg)
+    check(w["ueberschuss_rat"] == "Speicher" and abs(w["speicher_wert_ct"] - (35 - 3) * advisor.LADEN_ETA) < 0.3, "stored kWh replaces 35 ct less losses and wear: %s" % w)
+    check([r["art"] for r in d["zeilen"]][-2:] == ["ww", "geraete"] and sum(r["beste"] for r in d["zeilen"]) == 1 and d["ueberschuss"] == 1, "ranking: %s" % d)
+    # feed-in 50 ct: worth more than anything at home
+    h = _feedhours([35] * 12, [50] * 12, [4] + [0] * 11)
+    p = advisor.compute(h, 20, 12.5, {"auto1_bedarf_kwh": 10.0, "auto1_zuhause": 1, "soc_auto1_proz": 50}, {1: "A"}, cfg, n)[2]
+    w, d = advisor.weigh(h, p, {1: "A"}, None, cfg)
+    check(w["ueberschuss_rat_nr"] == 0 and w["eigenverbrauch_vorteil_ct"] == -15 and any(r["name"] == "A laden" and r["ct"] == 35 for r in d["zeilen"]), "feed-in dearer than purchase: %s" % d)
+    auto = dict(cfg, betriebsmodus="autarkie")
+    p = advisor.compute(advisor.autark(h), 20, 12.5, {}, {}, auto, n)[2]
+    check(advisor.weigh(advisor.autark(h), p, {}, None, auto)[0]["ueberschuss_rat"] == "Speicher", "self-sufficiency never prefers feeding in")
+    p = advisor.compute(h, 100, 12.5, {}, {}, cfg, n)[2]
+    check("speicher_wert_ct" not in advisor.weigh(h, p, {}, None, cfg)[0], "full battery is no option")
+    ww = dict(warmwasser.DEFAULTS, ww_min=45, ww_max=55)
+    check(warmwasser.later_ct(ww, 55, {}, h) is None and 34 < warmwasser.later_ct(ww, 46, {}, h) < 36, "price of the hot water later")
+    r = dict(recommend.DEFAULTS, recommend_enabled=True)
+    base = {"einspeisung_w": 5000, "soc_auto1_proz": 60, "auto1_laden_jetzt": 0, "auto1_laden_ct": 18, "lieferung_ct": 25}
+    check(recommend.compute(base, r)["laden_empfehlung"] == 0 and "Einspeisen" in recommend.compute(base, r)["laden_grund"], "sell now, charge cheaper later")
+    check(recommend.compute(dict(base, lieferung_ct=15), r)["laden_empfehlung"] == 2 and recommend.compute(base, dict(r, recommend_price_mode="fix"))["laden_empfehlung"] == 2, "otherwise surplus into the car")
 
 
 def main():

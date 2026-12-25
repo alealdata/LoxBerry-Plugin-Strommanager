@@ -9,6 +9,7 @@ import calendar
 import datetime
 import math
 
+import einspeisung
 import prices
 
 DEFAULTS = {"anbieter": "", "grundgebuehr_eur": 0.0, "lieferung_grund_eur": 0.0, "rechnung_monat_start": 1,
@@ -22,7 +23,7 @@ MONATE = ("Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August
 # typical values for the populated areas of Austria: mean temperature, share of the yearly PV yield in %, sunrise and sunset (local time)
 TEMPERATUR = (0.0, 1.5, 6.0, 11.0, 15.5, 19.0, 21.0, 20.5, 16.0, 10.5, 5.0, 1.0)
 PV_ANTEIL = (3.0, 5.2, 9.0, 11.6, 13.0, 13.3, 13.8, 12.2, 8.9, 5.6, 2.6, 1.8)
-SONNE = ((7.7, 16.6), (7.1, 17.3), (6.2, 18.2), (6.3, 19.8), (5.4, 20.5), (5.0, 21.0), (5.3, 20.8), (6.0, 20.1), (6.7, 19.0), (7.3, 18.0), (7.1, 16.5), (7.7, 16.2))
+SONNE = einspeisung.SONNE
 TAGESARTEN = (0.35, 1.0, 1.65)          # dull, normal and sunny day
 
 VALUES = [
@@ -201,8 +202,10 @@ def remember(book, history, series, recent, battery, today):
 class Tariff:
     """Prices per hour, resolved once per day and tariff zone (a year has 8760 hours)"""
 
-    def __init__(self, tarife, cfg):
+    def __init__(self, tarife, cfg, feed=None):
         self.tarife, self.cfg, self.store = tarife, cfg, {}
+        self.feed = feed or einspeisung.Feed(cfg, einspeisung.merged(tarife, None))
+        self.others = [t for t in self.feed.markt["tarife"] if t is not self.feed.tarif]      # what the same feed-in would have paid elsewhere
         self.tables, self.windows = {}, bool(cfg.get("price_windows"))
         self.changes = sorted(str(e.get("gueltig_ab")) for e in (tarife or {}).get("ab") or [])
         self.edges = sorted({int(x) for z in [z for t in [tarife or {}] + list((tarife or {}).get("ab") or []) for z in t.get("zeittarife") or []]
@@ -219,8 +222,8 @@ class Tariff:
         return prices.markups_for(self.cfg, dt)[0]
 
 
-def empty():
-    return dict({p: 0.0 for p in PARTS}, erloes=0.0, bezug=0.0, lieferung=0.0, nieder=0.0)
+def empty(tariff):
+    return dict({p: 0.0 for p in PARTS}, erloes=0.0, bezug=0.0, lieferung=0.0, nieder=0.0, **{"tarif:" + t["id"]: 0.0 for t in tariff.others})
 
 
 def add_day(sums, day, imp, exp, spot, tariff, hours=range(24)):
@@ -233,7 +236,10 @@ def add_day(sums, day, imp, exp, spot, tariff, hours=range(24)):
         b, x = imp[h], exp[h]
         sums["bezug"], sums["lieferung"] = sums["bezug"] + b, sums["lieferung"] + x
         sums["energie"] += b * (spot[h] + m["bezug_aufschlag_ct"]) / 100
-        sums["erloes"] += x * prices.lieferung_price(spot[h], m) / 100
+        if x:
+            sums["erloes"] += x * tariff.feed.price(spot[h], m, dt) / 100
+            for t in tariff.others:
+                sums["tarif:" + t["id"]] += x * tariff.feed.price(spot[h], m, dt, t) / 100
         g = tariff.grid(dt)
         if g:
             sums["netz"] += b * (g["netznutzung_ct"] + g["netzverlust_ct"]) / 100
@@ -246,6 +252,8 @@ def add_fixed(sums, y, m, peak, tariff, cfg, power_cost):
     """net € per month: base fee of the supplier, flat fees of the grid, price of the highest quarter hour"""
     sums["grund"] += float(cfg.get("grundgebuehr_eur") or 0)
     sums["erloes"] -= float(cfg.get("lieferung_grund_eur") or 0)
+    for t in tariff.others:
+        sums["tarif:" + t["id"]] -= float(t.get("grund_eur") or 0)
     g = tariff.grid(datetime.datetime(y, m, 15, 12))
     if g:
         sums["netz_fix"] += g["messentgelt_monat_eur"] + g["grundpauschale_jahr_eur"] / 12.0
@@ -264,7 +272,17 @@ def finish(sums, mwst):
     return {k: round(x, 2 if not k.endswith("kwh") else 0) for k, x in out.items()}
 
 
-def compute(cfg, book, tarife, history, today_done, series, model, peaks, now, power_cost):
+def feed_in(tariff, total):
+    """the feed-in of the year with every known tariff, best first"""
+    kwh = total["lieferung"]
+    if kwh < 1:
+        return []
+    rows = [{"name": tariff.feed.name(), "eur": total["erloes"], "aktiv": 1}]
+    rows += [{"name": tariff.feed.name(t), "eur": total["tarif:" + t["id"]], "hinweis": t.get("hinweis") or "", "aktiv": 0} for t in tariff.others]
+    return [dict(r, eur=round(r["eur"]), ct=round(r["eur"] / kwh * 100, 2)) for r in sorted(rows, key=lambda r: -r["eur"])]
+
+
+def compute(cfg, book, tarife, history, today_done, series, model, peaks, now, power_cost, feed=None):
     """today_done = running day from the meter or None; peaks = {"monate": {"YYYY-MM": kW measured}, "typisch": kW}
     -> (values, details for the page) or ({}, None) while there is not enough data"""
     today = datetime.date.fromtimestamp(now)
@@ -273,13 +291,13 @@ def compute(cfg, book, tarife, history, today_done, series, model, peaks, now, p
     if not model or not (recent or book.get("boerse")):
         return {}, None
     fb, fl = scale(model, rec, cfg, today)
-    tariff, mwst = Tariff(tarife, cfg), float(cfg.get("bezug_mwst_pct") or 0)
+    tariff, mwst = Tariff(tarife, cfg, feed), float(cfg.get("bezug_mwst_pct") or 0)
     known = {r["start"]: r["ct"] for r in series}
     typical = {m: ([x * fb for x in model[m][0]], [x * fl for x in model[m][1]]) for m in model}
 
     def month(y, m):
         """-> (sums of the month, sums up to now, measured days)"""
-        total, sofar, measured = empty(), empty(), 0
+        total, sofar, measured = empty(tariff), empty(tariff), 0
         prof = spot_profile(book, recent, y, m, today)
         if not prof:
             return None
@@ -321,7 +339,7 @@ def compute(cfg, book, tarife, history, today_done, series, model, peaks, now, p
 
     def year(y, m):
         """12 months from y-m on"""
-        rows, total, measured, days = [], empty(), 0, 0
+        rows, total, measured, days = [], empty(tariff), 0, 0
         for i in range(12):
             a, b = shift(y, m, i)
             got = get(a, b)
@@ -333,7 +351,7 @@ def compute(cfg, book, tarife, history, today_done, series, model, peaks, now, p
             n = len(month_days(a, b))
             measured, days = measured + got[2], days + n
             rows.append({"monat": key(a, b), "name": MONATE[b - 1][:3], "summe": f["summe"], "erloes": f["erloes"], "gemessen": round(got[2] / float(n), 2)})
-        return dict(finish(total, mwst), monate=rows, gemessen=round(100.0 * measured / days), von="%s %d" % (MONATE[m - 1], y),
+        return dict(finish(total, mwst), einspeisung=feed_in(tariff, total), monate=rows, gemessen=round(100.0 * measured / days), von="%s %d" % (MONATE[m - 1], y),
                     bis="%s %d" % (MONATE[rows and int(rows[-1]["monat"][5:]) - 1], int(rows[-1]["monat"][:4])))
 
     this = get(today.year, today.month)

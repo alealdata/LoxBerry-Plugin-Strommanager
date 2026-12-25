@@ -38,7 +38,10 @@ def compute(cfg, values, limit, plan, hours, pv_hours, now):
         v["ueberschuss_rest_kwh"], v["ueberschuss_morgen_kwh"] = round(a, 1), round(b, 1)
     if fresh and plan:
         mode, why = plan.get("modus", 0), []
-        if mode and plan.get("ziel_soc") is not None:
+        if mode == 3:
+            v["em_max_speicher_kw"] = 0.1                    # 0 could be read as "no limit"
+            why.append("zuerst einspeisen, Speicher später laden")
+        elif mode and plan.get("ziel_soc") is not None:
             v["em_min_soc_proz"] = max(v["em_min_soc_proz"], min(100, int(round(plan["ziel_soc"]))))
             why.append("Speicher halten" if mode == 1 else "Speicher bis %d %% laden" % v["em_min_soc_proz"])
             if mode == 2 and plan.get("speicher_kw"):

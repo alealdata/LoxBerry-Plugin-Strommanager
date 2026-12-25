@@ -26,6 +26,7 @@ DEFAULTS = {
     "recommend_pv_surplus_w": 1400.0,  # ab so viel Überschuss (Einspeisung + laufendes Autoladen) mit PV laden
     "recommend_soc_target": 80.0,      # unter diesem SOC braucht ein Auto Ladung
 }
+EINSPEISEN_AB_CT = 2.0
 FLOATS = ("recommend_price_ct", "recommend_pv_surplus_w", "recommend_soc_target")
 
 
@@ -61,8 +62,15 @@ def compute(values, cfg):
         low = any(s < cfg.get("autarkie_min_soc", 40.0) for s in home)
         cheap = low and (any(plan) if plan else True)
 
+    # feeding in now and charging in a cheap hour can bring more than the own surplus
+    later = [g("auto%d_laden_ct" % i) for i in (1, 2) if g("auto%d_laden_ct" % i) is not None and g("auto%d_zuhause" % i) != 0]
+    sell = (pv_ok and not autark and cfg.get("recommend_price_mode") != "fix" and plan and not any(plan) and later and g("lieferung_ct") is not None
+            and g("lieferung_ct") > max(later) + EINSPEISEN_AB_CT)
+
     if not need:
         level, quelle, grund = 0, "", "Autos auf Zielladung" if home else "kein Auto zuhause"
+    elif sell:
+        level, quelle, grund = 0, "", ("warten – Einspeisen bringt mehr (%.1f ct)" % g("lieferung_ct")).replace(".", ",")
     elif pv_ok:
         level, quelle, grund = 2, "PV", "PV-Überschuss"
     elif cheap and g("last_stufe") == 2:
