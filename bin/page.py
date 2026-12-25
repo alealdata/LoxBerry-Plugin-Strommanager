@@ -117,6 +117,22 @@ def bill_card(b):
                "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, num(x, 0, "€")) for a, x in facts), num(y["gemessen"] if y else 0)))
 
 
+def zones_card(days):
+    """vier Preiszonen je Tag"""
+    if not days or not days.get("heute"):
+        return ""
+    color = {1: "#5fc043", 2: "#a3cf8f", 3: "#f0cd97", 4: "#eba53c"}
+    out = []
+    for name in ("heute", "morgen"):
+        if days[name]:
+            out.append('<p class="lab">%s</p>' % name.capitalize())
+        for z in days[name]:
+            if z["aktionen"] != ["vorbei"]:
+                out.append('<div class="tip" style="border-color:%s"><b>%s%s · %s</b><span class="lab">%s: %s</span></div>'
+                           % (color[z["stufe"]], z["zeit"], " (jetzt)" if z["jetzt"] else "", num(z["ct"], 1, "ct"), escape(z["text"]), escape(", ".join(z["aktionen"]))))
+    return '<section class="card flow"><h2>Preiszonen</h2>%s</section>' % "".join(out)
+
+
 def weigh_card(w, v):
     """Bezug oder Lieferung: was 1 kWh Überschuss jetzt wert ist"""
     if not w:
@@ -265,7 +281,7 @@ def recommend_card(v):
             % ("".join(main), grund))
 
 
-def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None, weigh=None):
+def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None, weigh=None, zones=None):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
            '<meta name="robots" content="noindex"><meta http-equiv="refresh" content="300"><title>Strommanager</title><style>%s</style></head>\n<body><main>' % CSS,
@@ -273,6 +289,7 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=N
     if not g("daten_ok"):
         out.append('<p class="warn">Die Daten sind nicht aktuell%s</p>' % (": " + escape(error) if error else "."))
     out.append(advice_card(tips))
+    out.append(zones_card(zones))
     out.append(weigh_card(weigh, v))
     out.append(energy_card(v, (pics or {}).get("fluss")))
     out.append(recommend_card(v))

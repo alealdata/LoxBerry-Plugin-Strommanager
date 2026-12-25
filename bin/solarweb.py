@@ -46,6 +46,7 @@ import temperature  # noqa: E402
 import vehicles  # noqa: E402
 import warmwasser  # noqa: E402
 import weather  # noqa: E402
+import zonen  # noqa: E402
 
 try:
     import fcntl  # type: ignore
@@ -112,6 +113,7 @@ DEFAULTS.update(heizung.DEFAULTS)
 DEFAULTS.update(quellen.DEFAULTS)
 DEFAULTS.update(rechnung.DEFAULTS)
 DEFAULTS.update(einspeisung.DEFAULTS)
+DEFAULTS.update(zonen.DEFAULTS)
 SCHEMA = 3
 HISTORY_DAYS = 60
 TOTAL_DAYS = 1100
@@ -210,6 +212,8 @@ def value_defs(cfg):
         out += consumption.CONSUMPTION_VALUES + temperature.TEMP_VALUES
     if cfg.get("price_enabled") and cfg.get("consumption_enabled"):
         out += rechnung.VALUES
+    if cfg.get("price_enabled"):
+        out += zonen.defs()
     out += vehicles.defs(names) + lastmanager.VALUES + [("betriebsmodus", "Betriebsmodus (0 Kosten/1 Autarkie)", "", True)]
     if cfg.get("ww_enabled"):
         out += warmwasser.VALUES
@@ -343,6 +347,7 @@ def save(text):
         cfg["einspeisetarif"] = tid
     if cfg.get("einspeisetarif") == "fix" and not 0 < cfg.get("lieferung_fix_ct", 0) < 100:
         raise ValueError("Einspeisung: Fixpreis in ct/kWh eintragen")
+    cfg.update(zonen.clean(cfg, new))
     if "price_windows" in new:
         cfg["price_windows"] = clean_windows(new["price_windows"])
     if "grid_enabled" in new:
@@ -829,6 +834,7 @@ def evaluate(cfg, last, values, now, force=False):
         avals, tips, plan = advisor.compute(rows, values.get("batterie_soc") if values["daten_ok"] else None, size, cars, names, cfg, now,
                                             limit, peak_ct, max(month) if month else None)
         values.update(avals)
+    times = plan.setdefault("zeiten", [])
     lvals, ltips, peaks = lastmanager.compute(cfg, limit, state, grid_now, days, totals, hours, pv_plan, plan.get("auto_kw") or {},
                                               (hours or {}).get("spitzen", 1.0), grid, now)
     values.update(lvals)
@@ -839,7 +845,7 @@ def evaluate(cfg, last, values, now, force=False):
         temp = slow("ww")
         if warmwasser.remember(book, temp, now):
             write_json(WATER, book)
-        water, wtips = warmwasser.compute(cfg, temp, held("wwpower"), book, rows, values, now)
+        water, wtips = warmwasser.compute(cfg, temp, held("wwpower"), book, rows, values, now, times)
         values.update(water)
         water_ct = warmwasser.later_ct(cfg, temp, book, rows)
         tips = tips + (wtips if cfg.get("advisor_enabled") else [])
@@ -847,11 +853,15 @@ def evaluate(cfg, last, values, now, force=False):
         mean = values.get("temperatur_heute_mittel")
         offset = mean - temps[today.isoformat()] if mean is not None and today.isoformat() in temps else 0.0
         heat, htips = heizung.compute(cfg, hourly, values.get("temperatur"), {d: e for d, e in days.items() if d < today.isoformat()}, temps, offset,
-                                      kept.setdefault("heizung", {}), rows, values, now)
+                                      kept.setdefault("heizung", {}), rows, values, now, times)
         values.update(heat)
         tips = tips + (htips if cfg.get("advisor_enabled") else [])
     if json.dumps(kept, sort_keys=True) != before:
         write_json(FORECASTS, kept)
+    zones = None
+    if series:
+        zvals, zones = zonen.compute(series, cfg, pv_hours, hours and hours["load"], t0, times, now)
+        values.update(zvals)
     battery = quellen.namen(cfg)["speicher_name"]
     if len(rows) >= 3:
         wvals, weighed = advisor.weigh(rows, plan, names, water_ct, cfg)
@@ -871,7 +881,7 @@ def evaluate(cfg, last, values, now, force=False):
         values.update(steuerung.compute(cfg, values, limit, plan, hours, pv_plan, now))
     if status is not None:
         status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast), station=cfg.get("grid_area") in temperature.STATIONS)
-    return pics, ltips + tips, dict(status or {}, rechnung=bdetails, abwaegung=weighed, gesehen=seen, eingaenge=live, ladeplan=sorted(t for t, kw in (plan.get("auto_kw") or {}).items() if kw > 0), quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
+    return pics, ltips + tips, dict(status or {}, rechnung=bdetails, abwaegung=weighed, zonen=zones, gesehen=seen, eingaenge=live, ladeplan=sorted(t for t, kw in (plan.get("auto_kw") or {}).items() if kw > 0), quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
 
 
 def mqtt_details():
@@ -962,7 +972,7 @@ def update(force=False, send=mqtt_send, now=None):
         err = publish(cfg, values, now, send)
         write_json(VALUES, {"ts": now, "values": values, "mqtt_error": err, "consumption": status, "charts": pics, "advice": tips})
         labels = {k: la for k, la, u, n in value_defs(cfg)}
-        write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips, dict(quellen.namen(cfg), ww_name=label_ww(cfg)), status.get("rechnung"), status.get("abwaegung")))
+        write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips, dict(quellen.namen(cfg), ww_name=label_ww(cfg)), status.get("rechnung"), status.get("abwaegung"), status.get("zonen")))
     return {"ok": True, "error": last.get("prices_error") or "" if force else ""}
 
 

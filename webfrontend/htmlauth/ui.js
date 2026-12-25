@@ -72,6 +72,17 @@
     function figs() { return '<div class="sw-figs">' + Array.prototype.join.call(arguments, "") + "</div>"; }
 
     var A = cs.abwaegung, F = STATE.einspeisung || {}, est = val("lieferung_geschaetzt");
+    var Z = cs.zonen;
+    if (Z && Z.heute.length) {
+      var zday = function (name, zs) {
+        if (!zs.length) return "<h4>" + name + '</h4><p class="sw-muted">Die Preise kommen am frühen Nachmittag.</p>';
+        return "<h4>" + name + (zs[0].flach ? " – kaum Preisunterschied" : "") + '</h4><div class="sw-zbar" aria-hidden="true">' + zs.map(function (z) { return '<span class="z' + z.stufe + (z.jetzt ? " now" : "") + '" style="flex:' + z.stunden + '">' + fnum(z.ct) + "</span>"; }).join("") + '</div><div class="sw-zones">' + zs.map(function (z) {
+          return '<div class="z' + z.stufe + (z.jetzt ? " now" : "") + (z.bis <= now ? " past" : "") + '"><div><b>' + esc(z.zeit) + "</b>" + (z.jetzt ? '<em class="sw-chip on">jetzt</em>' : "") + "</div><div><b>" + fnum(z.ct, 1) + " ct</b> " + esc(z.text) + "</div><ul>" + z.aktionen.map(function (a) { return "<li>" + esc(a) + "</li>"; }).join("") + "</ul>"
+            + (z.ueberschuss >= 0.5 ? '<div class="sw-muted">' + fnum(z.ueberschuss, 1) + " kWh PV-Überschuss, Lieferung " + fnum(z.lieferung, 1) + " ct</div>" : "") + "</div>";
+        }).join("") + "</div>";
+      };
+      wrap.appendChild(card("Preiszonen", zday("Heute", Z.heute) + zday("Morgen", Z.morgen) + '<p class="sw-muted">Bezugspreis im Schnitt je Zone, ' + (cfg.zonen_modus === "fix" ? "mit deinen festen Uhrzeiten" : "nach dem Preisverlauf des Tages eingeteilt") + '. Die Stufen vergleichen nur innerhalb eines Tages. <a href="index.php?tab=settings">Ändern</a></p>'));
+    }
     if (A) {
       var top = Math.max.apply(null, A.zeilen.map(function (r) { return r.ct; }).concat([1]));
       wrap.appendChild(card("Bezug oder Lieferung?", figs(fig("Bezug kostet", has("gesamt_ct") ? "gesamt_ct" : "bezug_ct", 1, "ct", "sw-imp"), fig("Lieferung bringt" + (est ? " (geschätzt)" : ""), "lieferung_ct", 1, "ct", "sw-exp"),
@@ -501,6 +512,11 @@
     }
     form.querySelector("#f-lt").addEventListener("change", function () { feedin(true); });
     feedin(false);
+    function zsel(i, key) { var o = ""; for (var h = i; h <= 20 + i; h++) o += "<option" + (Number(c[key]) === h ? " selected" : "") + ' value="' + h + '">' + (h < 10 ? "0" : "") + h + ":00</option>"; return field("Zone " + (i + 1) + " ab", '<select class="sw-input" id="f-z' + (i + 1) + '">' + o + "</select>"); }
+    preisSec.appendChild(el(card("Preiszonen", '<p class="sw-muted">Teilt jeden Tag in vier Zeitfenster und zeigt je Fenster die Empfehlung.</p>' + field("Einteilung", '<select class="sw-input" id="f-zm"><option value="auto">Automatisch nach dem Preisverlauf</option><option value="fix"' + (c.zonen_modus === "fix" ? " selected" : "") + '>Feste Uhrzeiten</option></select>') + '<div id="f-zfix">' + grid(zsel(1, "zone2_ab"), zsel(2, "zone3_ab"), zsel(3, "zone4_ab")) + '<p class="sw-muted">Zone 1 beginnt um 00:00, Zone 4 endet um 24:00.</p></div>')));
+    function zm() { form.querySelector("#f-zfix").hidden = form.querySelector("#f-zm").value !== "fix"; }
+    preisSec.querySelector("#f-zm").addEventListener("change", zm);
+    preisSec.querySelector("#f-zfix").hidden = c.zonen_modus !== "fix";
     var base = { ba: nn(c.bezug_aufschlag_ct, 0), bm: nn(c.bezug_mwst_pct, 20), lf: nn(c.lieferung_faktor, 1), la: nn(c.lieferung_aufschlag_ct, 0), lx: nn(c.lieferung_fix_ct, 0) || "–" };
     preisSec.appendChild(el(card("", more("Tarif-Zeitfenster" + ((c.price_windows || []).length ? " (" + c.price_windows.length + ")" : " (optional)"), '<p class="sw-muted">Eigene Auf- und Abschläge zu bestimmten Zeiten, z. B. 22:00 bis 06:00. Leere Felder übernehmen die Werte von oben, das erste passende Fenster gilt. Bei Einspeisetarifen aus der Liste ändern Fenster nur den Bezug.</p><div id="pw-list"></div><button type="button" class="sw-btn" id="pw-add">+ Zeitfenster hinzufügen</button>'))));
     var pwList = preisSec.querySelector("#pw-list");
@@ -604,7 +620,7 @@
       function n(id, d) { var x = num(id); return x == null ? d : x; }
       var cfg = {
         mqtt_enabled: on("f-mqtt"), topic: form.querySelector("#f-topic").value.trim(), price_enabled: on("f-pe"),
-        bezug_aufschlag_ct: n("f-ba", 0), bezug_mwst_pct: n("f-bm", 20), lieferung_faktor: n("f-lf", 1), lieferung_aufschlag_ct: n("f-la", 0), einspeisetarif: form.querySelector("#f-lt").value, lieferung_fix_ct: n("f-lx", 0),
+        bezug_aufschlag_ct: n("f-ba", 0), bezug_mwst_pct: n("f-bm", 20), lieferung_faktor: n("f-lf", 1), lieferung_aufschlag_ct: n("f-la", 0), einspeisetarif: form.querySelector("#f-lt").value, zonen_modus: form.querySelector("#f-zm").value, zone2_ab: n("f-z2", 6), zone3_ab: n("f-z3", 10), zone4_ab: n("f-z4", 17), lieferung_fix_ct: n("f-lx", 0),
         grid_enabled: on("g-en"), grid_snap: on("g-snap"), grid_area: form.querySelector("#g-area").value, grid_override: {}, price_windows: [], quellen: {},
         recommend_enabled: on("r-en"), betriebsmodus: form.querySelector('[name="b-mode"]:checked').value, anbieter: form.querySelector("#f-anb").value, rechnung_monat_start: Number(form.querySelector("#f-rm").value), recommend_price_mode: form.querySelector('[name="r-mode"]:checked').value, recommend_price_ct: n("r-pc", 20), recommend_pv_surplus_w: Math.round(n("r-pv", 1.4) * 1000)
       };

@@ -116,8 +116,8 @@ def later_ct(cfg, temp, store, hours):
     return plan(hours[1:], temp, rate(store)[0], cfg)[1]
 
 
-def compute(cfg, temp, power, store, hours, values, now):
-    """hours = advisor.build_hours() or []. -> (values, tips)"""
+def compute(cfg, temp, power, store, hours, values, now, times=None):
+    """hours = advisor.build_hours() or []; times = list that takes the planned hours. -> (values, tips)"""
     v, tips = {}, []
     if power is not None:
         v["ww_leistung_kw"] = round(power, 2)
@@ -138,6 +138,8 @@ def compute(cfg, temp, power, store, hours, values, now):
         v["ww_heizen_jetzt"], v["ww_solltemp"] = int(cold), lo
         return v, tips
     run, ct = plan(hours, temp, k_h, cfg)
+    if times is not None:
+        times.append(("Warmwasser heizen", list(run)))
     on = hours[0]["ts"] in run and temp < hi
     full = values.get("last_stufe") == 2
     if on and full and not cold:

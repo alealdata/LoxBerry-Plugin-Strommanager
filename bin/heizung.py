@@ -89,7 +89,7 @@ def plan(hours, temp, k, stock, cfg):
     return need, run
 
 
-def compute(cfg, hourly, measured, days, temps, offset, book, hours, values, now):
+def compute(cfg, hourly, measured, days, temps, offset, book, hours, values, now, times=None):
     """hourly = {hour start: °C}; offset = local minus station temperature; book keeps the stored heat between two runs. -> (values, tips)"""
     v, tips = {}, []
     temp = temperatures(hourly, measured, now)
@@ -131,6 +131,8 @@ def compute(cfg, hourly, measured, days, temps, offset, book, hours, values, now
     pre = [h["ts"] for h, n, r in zip(rows, need, run) if r > n * 1.2 + 0.1 * mean * h["part"]]
     if pre:
         v["heiz_zeit"] = advisor.spans(pre, now)
+        if times is not None:
+            times.append(("Vorheizen", pre))
     full = values.get("last_stufe") == 2
     if rows[0]["ts"] in pre and not full:
         v["heiz_modus"] = 2

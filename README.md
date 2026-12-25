@@ -118,6 +118,13 @@ Daraus entsteht `heiz_modus`: `2` vorheizen (billige oder milde Stunden, vor ein
 - **Bezug oder Lieferung:** Für 1 kWh Überschuss vergleicht das Plugin Einspeisen, Speicher (nach Verlust und Abnutzung), Autos und Warmwasser. Werte: `ueberschuss_rat`, `ueberschuss_rat_nr` (0 einspeisen, 1 Speicher, 2 Auto, 3 Warmwasser), `speicher_wert_ct`, `eigenverbrauch_vorteil_ct` (negativ = Einspeisen bringt mehr, als der Bezug kostet).
 - Hinweis bei negativem Lieferpreis.
 
+## Preiszonen
+
+- Jeder Tag wird in vier Zeitfenster geteilt: automatisch nach dem Preisverlauf (mindestens 2 Stunden je Zone) oder mit festen Uhrzeiten (Einstellungen, Strompreis).
+- Jede Zone zeigt den mittleren Bezugspreis, den erwarteten PV-Überschuss, die Stufe (1 günstigste bis 4 teuerste **dieses Tages**) und was laut Plan von Speicher, Autos, Warmwasser, Heizung und Geräten zu tun ist.
+- Werte für Loxone: `zone_nr`, `zone_stufe`, `zone_ende`, `zone_rat` für jetzt sowie `heute_zone1_zeit`, `…_stufe`, `…_ct`, `…_rat` bis `morgen_zone4_…`. Stufe 0 = Preise noch nicht bekannt (morgen erst ab dem frühen Nachmittag).
+- Nicht verwechseln mit den Tarif-Zeitfenstern: Die ändern den Preis, die Preiszonen werten ihn nur aus.
+
 ## Ladesignal
 
 Aus Gesamtpreis/Börse, PV-Überschuss (Einspeisung plus laufendes Autoladen) und den Auto-SOC leitet das Plugin ein einfaches Signal fürs Lastmanagement ab:

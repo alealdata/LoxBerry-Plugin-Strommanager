@@ -34,6 +34,7 @@ import temperature  # noqa: E402
 import vehicles  # noqa: E402
 import warmwasser  # noqa: E402
 import weather  # noqa: E402
+import zonen  # noqa: E402
 import solarweb  # noqa: E402
 
 PASS = [0]
@@ -1235,6 +1236,42 @@ def test_weighing():
     base = {"einspeisung_w": 5000, "soc_auto1_proz": 60, "auto1_laden_jetzt": 0, "auto1_laden_ct": 18, "lieferung_ct": 25}
     check(recommend.compute(base, r)["laden_empfehlung"] == 0 and "Einspeisen" in recommend.compute(base, r)["laden_grund"], "sell now, charge cheaper later")
     check(recommend.compute(dict(base, lieferung_ct=15), r)["laden_empfehlung"] == 2 and recommend.compute(base, dict(r, recommend_price_mode="fix"))["laden_empfehlung"] == 2, "otherwise surplus into the car")
+
+
+def test_zones():
+    cfg = dict(solarweb.DEFAULTS)
+    t0 = int(D(2026, 12, 16).timestamp())
+    p = [10] * 6 + [30] * 4 + [15] * 6 + [40] * 8
+    check(zonen.split(p) == [0, 6, 10, 16], "borders where the price changes: %s" % zonen.split(p))
+    lens = [b - a for a, b in zip(zonen.split([5, 50] + [20] * 22), zonen.split([5, 50] + [20] * 22)[1:] + [24])]
+    check(len(lens) == 4 and min(lens) >= 2, "no zone below two hours: %s" % lens)
+    check(len(zonen.split([7] * 23)) == 4 and len(zonen.split(list(range(25)))) == 4, "flat day and days of the clock change")
+    s = [dict(h, boerse=0) for h in _hours(p + [20] * 24)]
+    pv_, load = [0.0] * 11 + [4.0] * 3 + [0.0] * 34, [1.0] * 48
+    now = t0 + 7 * 3600 + 60
+    acts = [("Auto laden", [t0 + 12 * 3600, t0 + 13 * 3600, t0 + 23 * 3600]), ("Speicher entladen", [t0 + i * 3600 for i in range(16, 24)]), ("Warmwasser heizen", [t0 + 3600])]
+    v, d = zonen.compute(s, cfg, pv_, load, t0, acts, now)
+    z = d["heute"]
+    check([x["stufe"] for x in z] == [1, 3, 2, 4] and [x["zeit"] for x in z] == ["00:00–06:00", "06:00–10:00", "10:00–16:00", "16:00–24:00"], "levels and times: %s" % z)
+    check([x["rat"] for x in z] == ["vorbei", "Normalbetrieb", "Auto laden 12:00–14:00", "Auto laden 23:00–24:00; Speicher entladen"], "plans per zone: %s" % [x["rat"] for x in z])
+    check(z[2]["ueberschuss"] == 9.0 and v["zone_nr"] == 2 and v["zone_stufe"] == 3 and v["zone_ende"] == "10:00", "current zone: %s" % v)
+    check(d["morgen"][0]["flach"] == 1 and all(x["rat"] == "Normalbetrieb" for x in d["morgen"]), "flat day: nothing to shift")
+    check(all(k in v for k, *_ in zonen.defs()) and len(v) == len(zonen.defs()), "every described value is delivered")
+    v, d = zonen.compute(s[:24], dict(cfg, zonen_modus="fix", zone2_ab=5, zone3_ab=12, zone4_ab=20), None, None, t0, [], now)
+    check([x["zeit"] for x in d["heute"]] == ["00:00–05:00", "05:00–12:00", "12:00–20:00", "20:00–24:00"], "fixed times")
+    check(d["heute"][3]["rat"] == "Große Verbraucher vermeiden" and d["morgen"] == [] and v["morgen_zone1_stufe"] == 0, "hint without a plan, tomorrow unknown")
+    check(zonen.compute([], cfg, None, None, t0, [], now)[0]["zone_stufe"] == 0, "no prices")
+    solarweb.save(json.dumps({"zonen_modus": "fix", "zone2_ab": "7", "zone3_ab": 11, "zone4_ab": 18}))
+    check([solarweb.load_config()[k] for k in zonen.STARTS] == [7, 11, 18], "times saved")
+    for bad in ({"zone2_ab": 12}, {"zone4_ab": 24}, {"zonen_modus": "x"}, {"zone3_ab": "a"}):
+        try:
+            solarweb.save(json.dumps(bad))
+            check(False, "must be refused: %s" % bad)
+        except ValueError:
+            check(True, "refused")
+    solarweb.save(json.dumps({"zonen_modus": "auto"}))
+    html = page.zones_card(zonen.compute(s, cfg, pv_, load, t0, acts, now)[1])
+    check("vorbei" not in html and "10:00–16:00" in html and page.zones_card(None) == "", "card of the app page")
 
 
 def main():
