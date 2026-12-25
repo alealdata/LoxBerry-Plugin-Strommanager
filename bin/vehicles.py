@@ -6,6 +6,8 @@ ersatzweise ebenfalls aus Loxone (soc2 / home2). Hier wird nur gelesen, nie gesc
 import json
 import os
 
+import quellen
+
 MAX_AGE = 7 * 86400            # Loxone sends on change only: a parked car keeps its value for days
 DEFAULTS = {"car1_name": "Auto 1", "car1_kwh": 77.0, "car2_name": "Auto 2", "car2_kwh": 50.0}
 FLOATS = ("car1_kwh", "car2_kwh")
@@ -82,7 +84,7 @@ def home_at(trips, ts):
 
 def compute(live, stell, cfg, now):
     """-> (values, names)"""
-    v, names = {}, {1: cfg.get("car1_name") or "Auto 1", 2: cfg.get("car2_name") or "Auto 2"}
+    v, names = {}, {i: quellen.namen(cfg)["car%d_name" % i] for i in (1, 2)}
     if stell and cfg.get("_stellantis", True) and names[2] == DEFAULTS["car2_name"]:
         names[2] = stell["name"]
     cars = {1: {"soc": held(live, "soc1", now), "home": held(live, "home1", now), "kwh": cfg.get("car1_kwh")},

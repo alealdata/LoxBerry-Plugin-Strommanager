@@ -70,15 +70,17 @@ def plan(hours, temp, k_h, cfg):
     n = max(10, int(round((hi - lo) / STEP)))
     price = [advisor._eff(h, kw) for h in hours]
     cheap = sorted(price)[:max(1, len(price) // 4)]
-    rest_value = max(0.0, sum(cheap) / len(cheap)) * per_k * STEP
+    later = advisor.AUTARK_CT if hours and "echt" in hours[0] else max(0.0, sum(cheap) / len(cheap))      # heat left over saves this price later
+    rest_value = later * per_k * STEP
     best, choice = [-rest_value * s for s in range(n + 1)], []
     for h, ct in zip(reversed(hours), reversed(price)):
         loss, gain = k_h * h["part"] / STEP, kw * h["part"] / per_k / STEP
+        sunless = "echt" in h and h["pv"] <= h["load"]                  # self-sufficiency: the grid only keeps the minimum
         row, act = [], []
         for s in range(n + 1):
             opts = []
             for up in (0.0, min(gain, n - s + loss)):
-                if up and up * STEP < min(1.0, gain * STEP):              # no heating for less than one degree
+                if up and (sunless or up * STEP < min(1.0, gain * STEP)):  # no heating for less than one degree
                     continue
                 x = s + up - loss
                 miss = max(0.0, -x) * STEP
@@ -93,7 +95,7 @@ def plan(hours, temp, k_h, cfg):
         choice.append(act)
     choice.reverse()
     out, cost, s = {}, 0.0, (temp - lo) / STEP
-    for h, ct, act in zip(hours, price, choice):
+    for h, ct, act in zip(hours, [advisor._eff(advisor.real(h), kw) for h in hours], choice):
         below = max(0.0, -s)
         gain = kw * h["part"] / per_k / STEP
         up = act[int(round(min(n, max(0.0, s))))]
@@ -139,7 +141,7 @@ def compute(cfg, temp, power, store, hours, values, now):
         v["ww_strom_ct"] = round(ct, 1)
     if cfg.get("ww_patrone_kw"):
         # heating element: 1 kWh of electricity = 1 kWh of heat, the heat pump needs only 1/COP of it at the best price
-        v["ww_patrone_freigabe"] = int(temp < hi and not full and hours[0]["lieferung"] < min(h["bezug"] for h in hours) / cop)
+        v["ww_patrone_freigabe"] = int(temp < hi and not full and hours[0]["lieferung"] < min(h["bezug"] for h in hours) / cop and ("echt" not in hours[0] or hours[0]["pv"] > hours[0]["load"]))
     state = "Speicher %d °C, reicht noch rund %d h." % (round(temp), round(v["ww_reicht_h"]))
     if cold:
         tips.append({"titel": "Warmwasser: jetzt aufheizen", "aktiv": True, "art": "ww", "text": "Mit %d °C unter der Mindesttemperatur von %d °C." % (round(temp), lo)})
@@ -153,5 +155,5 @@ def compute(cfg, temp, power, store, hours, values, now):
                      "text": "%s Heizzeit %s, im Schnitt %s/kWh Strom." % (state, v["ww_zeit"], advisor._ct(ct))})
     if v.get("ww_patrone_freigabe"):
         tips.append({"titel": "E-Patrone für PV-Überschuss freigeben", "aktiv": True, "art": "ww",
-                     "text": "Einspeisen bringt gerade nur %s/kWh. Als Wärme im Speicher ist der Überschuss mehr wert." % advisor._ct(hours[0]["lieferung"])})
+                     "text": "Einspeisen bringt gerade nur %s/kWh. Als Wärme im Speicher ist der Überschuss mehr wert." % advisor._ct(advisor.real(hours[0])["lieferung"])})
     return v, tips

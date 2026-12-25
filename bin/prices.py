@@ -230,7 +230,7 @@ def resolve_grid(tarife, cfg, dt=None):
         "stand": str(tarife.get("stand", "")),
         "hinweis": " ".join(x for x in (tarife.get("hinweis") if tarife.get("gueltig_ab") else "", area.get("hinweis")) if x),
         "netzverlust_ct": _f(area.get("netzverlust_ct", tarife.get("netzverlust_default_ct")), 0.0),
-        "niedertarif": "", "leistung_eur_kw": 0.0, "leistung_ueber10_eur_kw": None,
+        "niedertarif": "", "leistung_eur_kw": 0.0, "leistung_ueber10_eur_kw": None, "leistung_min_kw": 0.0,
     }
     metered = area.get("gemessen") if cfg.get("power_tariff") else None
     if metered:                                   # tariff with measured power: price per kW instead of the flat fee, cheaper kWh
@@ -242,6 +242,7 @@ def resolve_grid(tarife, cfg, dt=None):
         g[k] = _f(area.get(k, fx.get(k)), 0.0)
     g["leistung_eur_kw"] = _f(area.get("leistung_eur_kw"), 0.0)
     g["leistung_ueber10_eur_kw"] = area.get("leistung_ueber10_eur_kw")
+    g["leistung_min_kw"] = _f(area.get("leistung_min_kw"), 0.0)
     if _f(cfg.get("power_price_eur"), 0.0) > 0:
         g["leistung_eur_kw"], g["leistung_ueber10_eur_kw"] = _f(cfg["power_price_eur"], 0.0), None
     ov = cfg.get("grid_override") or {}
@@ -300,7 +301,7 @@ def compute(rows, cfg, now, grid=None):
         v["netzkosten_ct"] = round(grid["netznutzung_ct"] + grid["netzverlust_ct"], 3)
         v["abgaben_ct"] = round(grid["elektrizitaetsabgabe_ct"] + grid["oekostrom_foerderbeitrag_ct"] + grid["gebrauchsabgabe_ct"], 3)
         v["fixkosten_monat_eur"] = round((grid["messentgelt_monat_eur"]
-                                          + (grid["grundpauschale_jahr_eur"] + grid["oekostrompauschale_jahr_eur"]) / 12.0) * fac, 2)
+                                          + (grid["grundpauschale_jahr_eur"] + grid["oekostrompauschale_jahr_eur"]) / 12.0 + _f(cfg.get("grundgebuehr_eur"), 0.0)) * fac, 2)
     nxt = next((r for r in rows if r["start"] >= cur["end"]), None)
     if nxt:
         v["boerse_naechste_ct"] = nxt["ct"]

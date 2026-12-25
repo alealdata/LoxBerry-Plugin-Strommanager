@@ -44,12 +44,14 @@ def compute(cfg, values, limit, plan, hours, pv_hours, now):
             if mode == 2 and plan.get("speicher_kw"):
                 v["em_max_speicher_kw"] = round(min(v["em_max_speicher_kw"], plan["speicher_kw"]), 1)
         water = float(cfg.get("ww_kw") or 0) if values.get("ww_heizen_jetzt") else 0.0
+        if cfg.get("betriebsmodus") == "autarkie" and values.get("ww_temp", 0) >= float(cfg.get("ww_min") or 0):
+            water = 0.0                                      # heat with sunshine only, unless the water gets too cold
         buy = (plan.get("netz_kw") or 0.0) + water
         if limit:
             buy = min(buy, max(0.0, values.get("leistung_frei_kw", limit) + (values.get("bezug_w") or 0) / 1000.0))
         if buy >= 0.1 and values.get("last_stufe", 0) < 2:
             v["em_offset_kw"] = round(buy, 1)
-            why.append("günstiger Netzstrom für %s erlaubt" % (" und ".join(["Autos"] * bool(plan.get("netz_kw")) + ["Warmwasser"] * bool(water))))
+            why.append("%s für %s erlaubt" % ("Netzstrom" if cfg.get("betriebsmodus") == "autarkie" else "günstiger Netzstrom", " und ".join(["Autos"] * bool(plan.get("netz_kw")) + ["Warmwasser"] * bool(water))))
         if why:
             v["em_grund"] = ", ".join(why)
             v["em_grund"] = v["em_grund"][0].upper() + v["em_grund"][1:]

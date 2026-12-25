@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "stand": "2026",
   "quelle": "E-Control SNE-V 2018 idF Novelle 2026 (BGBl. II 305/2025); Zusammenstellung stromliste.at, abgerufen 2026-12-20",
   "hinweis": "In Österreich werden die Netzentgelte pro Netzbereich (nicht pro Firma) festgelegt; mehrere Netzbetreiber können denselben Bereich teilen. Netznutzung = Arbeitspreis Netzebene 7 (Haushalt), netto in ct/kWh. Netzverlust je Bereich nicht einzeln veroeffentlicht (Spanne 0-0,70 ct netto), Vorgabewert unten. Fehlt dein Netzbetreiber, waehle das passende Gebiet und ueberschreibe die Werte aus deiner Netzabrechnung.",
@@ -372,10 +372,11 @@
           "netznutzung_ct": 5.68,
           "netznutzung_snap_ct": 4.54,
           "netzverlust_ct": 0.629,
-          "hinweis": "Neuer Tarif nach gemessener Leistung (Leistungspreis je kW und Monat). Annahme: der höhere Preis gilt nur für den Teil über 10 kW.",
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW.",
           "leistung_eur_kw": 2.5,
           "leistung_ueber10_eur_kw": 3.75,
-          "grundpauschale_jahr_eur": 0.0
+          "grundpauschale_jahr_eur": 0.0,
+          "leistung_min_kw": 2.0
         },
         "wien": {
           "netznutzung_ct": 6.58,
@@ -436,10 +437,11 @@
           "netznutzung_ct": 7.79,
           "netznutzung_snap_ct": 6.23,
           "netzverlust_ct": 0.667,
-          "hinweis": "Neuer Tarif nach gemessener Leistung (Leistungspreis je kW und Monat). Annahme: der höhere Preis gilt nur für den Teil über 10 kW.",
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW.",
           "leistung_eur_kw": 3.51,
           "leistung_ueber10_eur_kw": 5.27,
-          "grundpauschale_jahr_eur": 0.0
+          "grundpauschale_jahr_eur": 0.0,
+          "leistung_min_kw": 2.0
         },
         "kleinwalsertal": {
           "netznutzung_ct": 16.67,
@@ -536,10 +538,11 @@
           "netznutzung_ct": 5.18,
           "netznutzung_snap_ct": 4.14,
           "netzverlust_ct": 0.494,
-          "hinweis": "Neuer Tarif nach gemessener Leistung (Leistungspreis je kW und Monat). Annahme: der höhere Preis gilt nur für den Teil über 10 kW.",
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW.",
           "leistung_eur_kw": 2.1,
           "leistung_ueber10_eur_kw": 3.15,
-          "grundpauschale_jahr_eur": 0.0
+          "grundpauschale_jahr_eur": 0.0,
+          "leistung_min_kw": 2.0
         },
         "tirol": {
           "netznutzung_ct": 6.66,
@@ -556,10 +559,11 @@
           "netznutzung_ct": 5.68,
           "netznutzung_snap_ct": 4.54,
           "netzverlust_ct": 0.629,
-          "hinweis": "Neuer Tarif nach gemessener Leistung (Leistungspreis je kW und Monat). Annahme: der höhere Preis gilt nur für den Teil über 10 kW.",
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW.",
           "leistung_eur_kw": 2.5,
           "leistung_ueber10_eur_kw": 3.75,
-          "grundpauschale_jahr_eur": 0.0
+          "grundpauschale_jahr_eur": 0.0,
+          "leistung_min_kw": 2.0
         },
         "wien": {
           "netznutzung_ct": 6.58,
@@ -620,10 +624,11 @@
           "netznutzung_ct": 7.79,
           "netznutzung_snap_ct": 6.23,
           "netzverlust_ct": 0.667,
-          "hinweis": "Neuer Tarif nach gemessener Leistung (Leistungspreis je kW und Monat). Annahme: der höhere Preis gilt nur für den Teil über 10 kW.",
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW.",
           "leistung_eur_kw": 3.51,
           "leistung_ueber10_eur_kw": 5.27,
-          "grundpauschale_jahr_eur": 0.0
+          "grundpauschale_jahr_eur": 0.0,
+          "leistung_min_kw": 2.0
         },
         "kleinwalsertal": {
           "netznutzung_ct": 16.67,
@@ -637,6 +642,563 @@
           }
         }
       }
+    },
+    {
+      "gueltig_ab": "2028-01-01",
+      "stand": "2028 (Entwurf)",
+      "quelle": "E-Control Netzentgelt-Check check.stromnetztarife.at (Stand 16.12.2026): neues System mit Leistungspreis, Netzebene 7",
+      "hinweis": "Abgaben für 2028 sind noch nicht beschlossen, gerechnet wird mit den Werten von 2027.",
+      "abgaben": {
+        "elektrizitaetsabgabe_ct": 1.5,
+        "oekostrom_foerderbeitrag_ct": 0.0,
+        "gebrauchsabgabe_ct": 0.0
+      },
+      "fixkosten": {
+        "messentgelt_monat_eur": 0.0,
+        "grundpauschale_jahr_eur": 82.8,
+        "oekostrompauschale_jahr_eur": 0.0
+      },
+      "zeittarife": [
+        {
+          "name": "Sommer-Nieder-Arbeitspreis",
+          "von_monat": 4,
+          "bis_monat": 9,
+          "von": "10:00",
+          "bis": "16:00",
+          "gueltig_ab": "2027-04-01"
+        },
+        {
+          "name": "Winter-Nieder-Arbeitspreis",
+          "von_monat": 10,
+          "bis_monat": 3,
+          "von": "23:00",
+          "bis": "05:00",
+          "gueltig_ab": "2027-10-01"
+        }
+      ],
+      "gebiete": {
+        "vorarlberg": {
+          "netznutzung_ct": 3.77,
+          "netznutzung_snap_ct": 3.02,
+          "netzverlust_ct": 0.487,
+          "leistung_eur_kw": 2.0,
+          "leistung_ueber10_eur_kw": 3.0,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "graz": {
+          "netznutzung_ct": 5.17,
+          "netznutzung_snap_ct": 4.14,
+          "netzverlust_ct": 0.707,
+          "leistung_eur_kw": 2.28,
+          "leistung_ueber10_eur_kw": 3.42,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "linz": {
+          "netznutzung_ct": 5.28,
+          "netznutzung_snap_ct": 4.22,
+          "netzverlust_ct": 0.306,
+          "leistung_eur_kw": 2.57,
+          "leistung_ueber10_eur_kw": 3.86,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "oberoesterreich": {
+          "netznutzung_ct": 5.41,
+          "netznutzung_snap_ct": 4.33,
+          "netzverlust_ct": 0.559,
+          "leistung_eur_kw": 2.41,
+          "leistung_ueber10_eur_kw": 3.62,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "salzburg": {
+          "netznutzung_ct": 5.18,
+          "netznutzung_snap_ct": 4.14,
+          "netzverlust_ct": 0.494,
+          "leistung_eur_kw": 2.1,
+          "leistung_ueber10_eur_kw": 3.15,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW."
+        },
+        "tirol": {
+          "netznutzung_ct": 4.98,
+          "netznutzung_snap_ct": 3.98,
+          "netzverlust_ct": 0.514,
+          "leistung_eur_kw": 2.45,
+          "leistung_ueber10_eur_kw": 3.68,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "klagenfurt": {
+          "netznutzung_ct": 5.68,
+          "netznutzung_snap_ct": 4.54,
+          "netzverlust_ct": 0.629,
+          "leistung_eur_kw": 2.5,
+          "leistung_ueber10_eur_kw": 3.75,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW."
+        },
+        "wien": {
+          "netznutzung_ct": 5.58,
+          "netznutzung_snap_ct": 4.46,
+          "netzverlust_ct": 0.588,
+          "leistung_eur_kw": 2.46,
+          "leistung_ueber10_eur_kw": 3.69,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "innsbruck": {
+          "netznutzung_ct": 6.74,
+          "netznutzung_snap_ct": 5.39,
+          "netzverlust_ct": 0.612,
+          "leistung_eur_kw": 3.26,
+          "leistung_ueber10_eur_kw": 4.89,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "burgenland": {
+          "netznutzung_ct": 6.6,
+          "netznutzung_snap_ct": 5.28,
+          "netzverlust_ct": 0.0,
+          "leistung_eur_kw": 3.4,
+          "leistung_ueber10_eur_kw": 5.1,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "niederoesterreich": {
+          "netznutzung_ct": 6.11,
+          "netznutzung_snap_ct": 4.89,
+          "netzverlust_ct": 0.269,
+          "leistung_eur_kw": 2.61,
+          "leistung_ueber10_eur_kw": 3.92,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "steiermark": {
+          "netznutzung_ct": 6.59,
+          "netznutzung_snap_ct": 5.27,
+          "netzverlust_ct": 0.346,
+          "leistung_eur_kw": 3.21,
+          "leistung_ueber10_eur_kw": 4.82,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "kaernten": {
+          "netznutzung_ct": 7.79,
+          "netznutzung_snap_ct": 6.23,
+          "netzverlust_ct": 0.667,
+          "leistung_eur_kw": 3.51,
+          "leistung_ueber10_eur_kw": 5.27,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW."
+        },
+        "kleinwalsertal": {
+          "netznutzung_ct": 16.67,
+          "netznutzung_snap_ct": 13.34,
+          "netzverlust_ct": 0.35,
+          "gemessen": {
+            "leistung_eur_kw": 14.31,
+            "netznutzung_ct": 10.72,
+            "netznutzung_snap_ct": 8.58,
+            "grundpauschale_jahr_eur": 0.0
+          }
+        }
+      }
+    },
+    {
+      "gueltig_ab": "2028-07-01",
+      "stand": "2028 (Entwurf)",
+      "quelle": "E-Control Netzentgelt-Check check.stromnetztarife.at (Stand 16.12.2026): neues System mit Leistungspreis, Netzebene 7",
+      "hinweis": "Abgaben für 2028 sind noch nicht beschlossen, gerechnet wird mit den Werten von 2027.",
+      "abgaben": {
+        "elektrizitaetsabgabe_ct": 1.5,
+        "oekostrom_foerderbeitrag_ct": 0.0,
+        "gebrauchsabgabe_ct": 0.0
+      },
+      "fixkosten": {
+        "messentgelt_monat_eur": 0.0,
+        "grundpauschale_jahr_eur": 82.8,
+        "oekostrompauschale_jahr_eur": 0.0
+      },
+      "zeittarife": [
+        {
+          "name": "Sommer-Nieder-Arbeitspreis",
+          "von_monat": 4,
+          "bis_monat": 9,
+          "von": "10:00",
+          "bis": "16:00",
+          "gueltig_ab": "2027-04-01"
+        },
+        {
+          "name": "Winter-Nieder-Arbeitspreis",
+          "von_monat": 10,
+          "bis_monat": 3,
+          "von": "23:00",
+          "bis": "05:00",
+          "gueltig_ab": "2027-10-01"
+        }
+      ],
+      "gebiete": {
+        "vorarlberg": {
+          "netznutzung_ct": 3.77,
+          "netznutzung_snap_ct": 3.02,
+          "netzverlust_ct": 0.487,
+          "leistung_eur_kw": 2.0,
+          "leistung_ueber10_eur_kw": 3.0,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "graz": {
+          "netznutzung_ct": 5.17,
+          "netznutzung_snap_ct": 4.14,
+          "netzverlust_ct": 0.707,
+          "leistung_eur_kw": 2.28,
+          "leistung_ueber10_eur_kw": 3.42,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "linz": {
+          "netznutzung_ct": 5.28,
+          "netznutzung_snap_ct": 4.22,
+          "netzverlust_ct": 0.306,
+          "leistung_eur_kw": 2.57,
+          "leistung_ueber10_eur_kw": 3.86,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "oberoesterreich": {
+          "netznutzung_ct": 5.41,
+          "netznutzung_snap_ct": 4.33,
+          "netzverlust_ct": 0.559,
+          "leistung_eur_kw": 2.41,
+          "leistung_ueber10_eur_kw": 3.62,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "salzburg": {
+          "netznutzung_ct": 5.18,
+          "netznutzung_snap_ct": 4.14,
+          "netzverlust_ct": 0.494,
+          "leistung_eur_kw": 2.1,
+          "leistung_ueber10_eur_kw": 3.15,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW."
+        },
+        "tirol": {
+          "netznutzung_ct": 4.98,
+          "netznutzung_snap_ct": 3.98,
+          "netzverlust_ct": 0.514,
+          "leistung_eur_kw": 2.45,
+          "leistung_ueber10_eur_kw": 3.68,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "klagenfurt": {
+          "netznutzung_ct": 5.68,
+          "netznutzung_snap_ct": 4.54,
+          "netzverlust_ct": 0.629,
+          "leistung_eur_kw": 2.5,
+          "leistung_ueber10_eur_kw": 3.75,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW."
+        },
+        "wien": {
+          "netznutzung_ct": 5.58,
+          "netznutzung_snap_ct": 4.46,
+          "netzverlust_ct": 0.588,
+          "leistung_eur_kw": 2.46,
+          "leistung_ueber10_eur_kw": 3.69,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "innsbruck": {
+          "netznutzung_ct": 6.74,
+          "netznutzung_snap_ct": 5.39,
+          "netzverlust_ct": 0.612,
+          "leistung_eur_kw": 3.26,
+          "leistung_ueber10_eur_kw": 4.89,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "burgenland": {
+          "netznutzung_ct": 6.6,
+          "netznutzung_snap_ct": 5.28,
+          "netzverlust_ct": 0.0,
+          "leistung_eur_kw": 3.4,
+          "leistung_ueber10_eur_kw": 5.1,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "niederoesterreich": {
+          "netznutzung_ct": 6.11,
+          "netznutzung_snap_ct": 4.89,
+          "netzverlust_ct": 0.269,
+          "leistung_eur_kw": 2.61,
+          "leistung_ueber10_eur_kw": 3.92,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "steiermark": {
+          "netznutzung_ct": 6.59,
+          "netznutzung_snap_ct": 5.27,
+          "netzverlust_ct": 0.346,
+          "leistung_eur_kw": 3.21,
+          "leistung_ueber10_eur_kw": 4.82,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        },
+        "kaernten": {
+          "netznutzung_ct": 7.79,
+          "netznutzung_snap_ct": 6.23,
+          "netzverlust_ct": 0.667,
+          "leistung_eur_kw": 3.51,
+          "leistung_ueber10_eur_kw": 5.27,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW."
+        },
+        "kleinwalsertal": {
+          "netznutzung_ct": 11.1,
+          "netznutzung_snap_ct": 8.88,
+          "netzverlust_ct": 0.35,
+          "leistung_eur_kw": 5.83,
+          "leistung_ueber10_eur_kw": 8.75,
+          "leistung_min_kw": 2.0,
+          "grundpauschale_jahr_eur": 0.0,
+          "hinweis": "Neuer Tarif nach gemessener Leistung: höchste Viertelstunde je Monat, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW. Preise laut Begutachtungsentwurf vom 29.10.2026; die Verordnung für 2028 kann davon abweichen."
+        }
+      }
+    }
+  ],
+  "anbieter_stand": "2026-12-24",
+  "anbieter_quelle": "Tarifkatalog gridbert.at/stromtarife (24.12.2026) und Seiten der Anbieter; netto, ohne Gewähr. Es gilt dein Preisblatt.",
+  "anbieter": [
+    {
+      "id": "awattar",
+      "name": "aWATTar",
+      "tarif": "HOURLY",
+      "grund_eur": 4.79,
+      "aufschlag_ct": 1.5
+    },
+    {
+      "id": "smartcontrol",
+      "name": "smartENERGY",
+      "tarif": "smartCONTROL",
+      "grund_eur": 2.49,
+      "aufschlag_ct": 1.2
+    },
+    {
+      "id": "estmk_spot",
+      "name": "Energie Steiermark",
+      "tarif": "SteirerStrom Spot",
+      "grund_eur": 3.18,
+      "aufschlag_ct": 1.2
+    },
+    {
+      "id": "energieag_spot",
+      "name": "Energie AG Oberösterreich",
+      "tarif": "Ökostrom SPOT",
+      "grund_eur": 4.5,
+      "aufschlag_ct": 2.5,
+      "hinweis": "Boni abziehen: Online-Rechnung 0,83 €, Bankeinzug 0,42 € im Monat, erstes Jahr 0,83 ct/kWh. Abrechnung je Viertelstunde."
+    },
+    {
+      "id": "vkw_dyn",
+      "name": "illwerke vkw",
+      "tarif": "Strom Dynamisch",
+      "grund_eur": 3.1,
+      "aufschlag_ct": 1.24,
+      "hinweis": "Abrechnung je Viertelstunde."
+    },
+    {
+      "id": "evn_voll",
+      "name": "EVN",
+      "tarif": "Optima Voll Aktiv",
+      "grund_eur": 6.25,
+      "aufschlag_ct": null,
+      "hinweis": "Aufschlag laut Preisblatt eintragen."
+    },
+    {
+      "id": "verbund_spot",
+      "name": "VERBUND",
+      "tarif": "V-Strom SPOT",
+      "grund_eur": 3.99,
+      "aufschlag_ct": null,
+      "hinweis": "Aufschlag laut Preisblatt eintragen."
+    },
+    {
+      "id": "aae_20",
+      "name": "AAE Naturstrom",
+      "tarif": "Natur.spot 2.0",
+      "grund_eur": 1.8,
+      "aufschlag_ct": 1.3
+    },
+    {
+      "id": "kittel",
+      "name": "Anton Kittel Mühle",
+      "tarif": "Strompreis Flex",
+      "grund_eur": 3.5,
+      "aufschlag_ct": 1.5
+    },
+    {
+      "id": "goesting",
+      "name": "E-Werk Gösting",
+      "tarif": "Franz Market",
+      "grund_eur": 5.99,
+      "aufschlag_ct": 4.99
+    },
+    {
+      "id": "e1",
+      "name": "E1 Erste Energie",
+      "tarif": "Spotter H",
+      "grund_eur": 5.99,
+      "aufschlag_ct": 3.89
+    },
+    {
+      "id": "efriends",
+      "name": "eFriends",
+      "tarif": "der bessere Flex",
+      "grund_eur": 4.99,
+      "aufschlag_ct": 1.9
+    },
+    {
+      "id": "bgld_voll",
+      "name": "Energie Burgenland",
+      "tarif": "Optima Voll Aktiv",
+      "grund_eur": 5.51,
+      "aufschlag_ct": 1.42
+    },
+    {
+      "id": "graz_smart",
+      "name": "Energie Graz",
+      "tarif": "Graz Strom Smart Flex",
+      "grund_eur": 3.5,
+      "aufschlag_ct": 1.5
+    },
+    {
+      "id": "ried",
+      "name": "Energie Ried",
+      "tarif": "INN4TLER POWER SPOT",
+      "grund_eur": 5.0,
+      "aufschlag_ct": 1.49
+    },
+    {
+      "id": "hofer",
+      "name": "HOFER GRÜNSTROM",
+      "tarif": "SPOT",
+      "grund_eur": 4.13,
+      "aufschlag_ct": 1.583
+    },
+    {
+      "id": "gutmann",
+      "name": "Gutmann",
+      "tarif": "Ökostrom Spot",
+      "grund_eur": 5.0,
+      "aufschlag_ct": 1.5
+    },
+    {
+      "id": "kelag",
+      "name": "Kelag",
+      "tarif": "Strom Pro",
+      "grund_eur": 4.5,
+      "aufschlag_ct": 1.6
+    },
+    {
+      "id": "m4",
+      "name": "M4Energy",
+      "tarif": "Strom Dynamisch",
+      "grund_eur": 6.7,
+      "aufschlag_ct": 2.5
+    },
+    {
+      "id": "montana",
+      "name": "MONTANA",
+      "tarif": "ÖkoStrom Dynamic +",
+      "grund_eur": 2.5,
+      "aufschlag_ct": 5.0
+    },
+    {
+      "id": "mvm",
+      "name": "MVM ONEnergy",
+      "tarif": "Stromflex",
+      "grund_eur": 5.0,
+      "aufschlag_ct": 2.5
+    },
+    {
+      "id": "oekostrom",
+      "name": "oekostrom AG",
+      "tarif": "oeko Spot+",
+      "grund_eur": 1.8,
+      "aufschlag_ct": 1.5
+    },
+    {
+      "id": "polsterer",
+      "name": "Polsterer Kerres Ruttin",
+      "tarif": "Strom Markt",
+      "grund_eur": 4.3,
+      "aufschlag_ct": 1.7
+    },
+    {
+      "id": "spotty",
+      "name": "Spotty",
+      "tarif": "Smart Active",
+      "grund_eur": 2.0,
+      "aufschlag_ct": 1.49
+    },
+    {
+      "id": "pullstrom",
+      "name": "Stadtwerke Klagenfurt",
+      "tarif": "Pullstrom ORA",
+      "grund_eur": 1.85,
+      "aufschlag_ct": 1.33
+    },
+    {
+      "id": "sturm",
+      "name": "STURM ENERGIE",
+      "tarif": "Einfach.Smart.",
+      "grund_eur": 5.48,
+      "aufschlag_ct": 2.029
+    },
+    {
+      "id": "tiwag",
+      "name": "TIWAG",
+      "tarif": "flex privat",
+      "grund_eur": 2.5,
+      "aufschlag_ct": 1.2
+    },
+    {
+      "id": "wuester",
+      "name": "wüsterstrom",
+      "tarif": "spot",
+      "grund_eur": 4.98,
+      "aufschlag_ct": 1.5
     }
   ]
 }

@@ -38,7 +38,9 @@ KEYS = [
 ]
 NAMES = [k[0] for k in KEYS]
 STANDARD = {"soc2": "stellantis", "home2": "stellantis", "wp2": "aus"}
-DEFAULTS = {"quellen": {}, "wp1_name": "Wärmepumpe", "wp2_name": "Wärmepumpe 2"}
+DEFAULTS = {"quellen": {}, "wp1_name": "Wärmepumpe", "wp2_name": "Wärmepumpe 2", "speicher_name": "Speicher", "ww_name": "Warmwasser"}
+SAMMEL = ("EFM", "WallboxManager", "CentralPresence")      # these blocks stand for the whole house, not for one device
+FUELLWORT = re.compile(r"(?i)\b(ladezustand|ladestand|soc|akku|batterie|anwesenheit|anwesend|zuhause|daheim|status)\b|%")
 HTTP_TIMEOUT = 4
 MQTT_WAIT = 3.0
 MAX_TEILE = 12
@@ -48,6 +50,44 @@ EINZELN = ("grid", "limit", "load", "soc", "ww", "soc1", "soc2", "home1", "home2
 def typ(cfg, key):
     t = ((cfg.get("quellen") or {}).get(key) or {}).get("typ")
     return t if t in TYPES else STANDARD.get(key, "loxone")
+
+
+def device_name(cfg, key):
+    """Name of the device behind a source: the Loxone block or the device found by the search; "" if there is none"""
+    e = (cfg.get("quellen") or {}).get(key) or {}
+    if e.get("typ") == "http":
+        return str(e.get("name") or "")[:30]
+    teile = e.get("teile") or [] if e.get("typ") == "baustein" else []
+    if len(teile) != 1:
+        return ""
+    parts = str(teile[0].get("name") or "").split(" · ")
+    return "" if parts[-1] in SAMMEL else parts[0].strip()[:30]
+
+
+def namen(cfg):
+    """Names for display: own entry first, then the name of the chosen source, else a general word"""
+    out = {}
+    for k, key in (("wp1_name", "wp1"), ("wp2_name", "wp2"), ("speicher_name", "soc"), ("ww_name", "ww")):
+        own = str(cfg.get(k) or "")
+        out[k] = own if own and own != DEFAULTS[k] else device_name(cfg, key) or DEFAULTS[k]
+    for i in (1, 2):
+        own = str(cfg.get("car%d_name" % i) or "")
+        found = FUELLWORT.sub(" ", device_name(cfg, "soc%d" % i)).strip(" -–:_·")
+        out["car%d_name" % i] = own if own and own != "Auto %d" % i else " ".join(found.split()) or "Auto %d" % i
+    return out
+
+
+def labels(cfg, names):
+    """[(key, device, label, unit)] with the names of the devices"""
+    n = dict(namen(cfg), car1_name=names[1], car2_name=names[2])
+    words = {"soc": ("Hausspeicher", "speicher_name", "Speicher"), "wp1": ("Wärmepumpe 1", "wp1_name", "Wärmepumpe"), "wp2": ("Wärmepumpe 2", "wp2_name", "")}
+    for i in ("1", "2"):
+        words["soc" + i] = words["home" + i] = ("Auto " + i, "car%s_name" % i, "")
+    out = []
+    for key, dev, label, unit, _, _ in KEYS:
+        old, k, general = words.get(key, ("", "", ""))
+        out.append((key, dev, label.replace(old, n[k]) if old and n[k] != general else label, unit))
+    return out
 
 
 def from_loxone(cfg, key):
@@ -93,6 +133,8 @@ def clean(raw):
                 out[key] = {"typ": t, "teile": teile, "faktor": faktor}
                 continue
             out[key] = {"typ": t, "adresse": adr[:300], "feld": feld[:100], "faktor": faktor}
+            if t == "http" and e.get("name"):
+                out[key]["name"] = str(e["name"]).strip()[:30]
         elif t != STANDARD.get(key, "loxone"):
             out[key] = {"typ": t}
     return out

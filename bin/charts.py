@@ -3,11 +3,14 @@ import datetime
 import math
 from html import escape
 
+import quellen
+
 W, H, L, R, T, B = 720, 240, 40, 12, 12, 28
 CSS = (".ch{overflow-x:auto}.ch svg{display:block;width:100%;min-width:600px;height:auto;stroke:none;font:11px system-ui,sans-serif}.ch text{fill:var(--ch-ink);stroke:none}"
        ".ch .g{stroke:var(--ch-grid);stroke-width:1;fill:none}.ch .z{stroke:var(--ch-ink);stroke-width:1;fill:none}.ch .l{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:butt}"
        ".ch .f{fill:var(--ch-a);fill-opacity:.18;stroke:none}.ch .a{stroke:var(--ch-a)}.ch .b{stroke:var(--ch-b)}.ch .now{stroke:var(--ch-ink);stroke-width:1;stroke-dasharray:3 3}.ch .hit{fill:transparent;stroke:none}"
        ".ch .hit:hover{fill:var(--ch-ink);fill-opacity:.12}.chl{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;margin:0 0 6px}"
+       ".ch .ba{fill:var(--ch-a);stroke:none}.ch .bb{fill:var(--ch-b);stroke:none}.ch .est{fill-opacity:.45}"
        ".chl i{display:inline-block;width:16px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}")
 
 
@@ -27,7 +30,7 @@ def flow_chart(v, cfg):
     g = v.get
     if g("netz_w") is None and g("pv_w") is None and g("verbrauch_w") is None:
         return ""
-    nodes, rest = [], g("verbrauch_w")
+    nodes, rest, n = [], g("verbrauch_w"), quellen.namen(cfg)
 
     def node(icon, name, kw, kind):
         nodes.append((icon, name if len(name) <= 16 else name[:15] + "…", abs(kw), kind if abs(kw) >= 0.02 else "idle"))
@@ -37,8 +40,8 @@ def flow_chart(v, cfg):
         node("pv", "PV", max(0, g("pv_w")) / 1000.0, "prod")
     if g("batterie_soc") is not None or g("batterie_w") is not None:
         kw = (g("batterie_w") or 0) / 1000.0
-        node("akku", "Speicher" + ("" if g("batterie_soc") is None else " %d %%" % round(g("batterie_soc"))), kw, "cons" if kw > 0 else "prod")
-    for icon, key, name in (("auto", "autos_kw", "Autos"), ("ww", "ww_leistung_kw", "Warmwasser"), ("wp", "wp1_kw", cfg.get("wp1_name") or "Wärmepumpe"), ("wp", "wp2_kw", cfg.get("wp2_name") or "Wärmepumpe 2")):
+        node("akku", n["speicher_name"][:11] + ("" if g("batterie_soc") is None else " %d %%" % round(g("batterie_soc"))), kw, "cons" if kw > 0 else "prod")
+    for icon, key, name in (("auto", "autos_kw", "Autos"), ("ww", "ww_leistung_kw", "Warmwasser"), ("wp", "wp1_kw", n["wp1_name"]), ("wp", "wp2_kw", n["wp2_name"])):
         if g(key) is not None:
             node(icon, name, g(key), "cons")
             rest = None if rest is None else rest - g(key) * 1000
@@ -146,6 +149,33 @@ def energy_chart(start, pv, load, now):
     pv, load = pv or [None] * 48, load or [None] * 48
     n = 48 if any(x is not None for x in pv[24:] + load[24:]) else 24
     return chart("PV und Verbrauch je Stunde", [(start + i * 3600, pv[i], load[i]) for i in range(n)], "PV-Prognose", "Verbrauch", "kWh", now)
+
+
+def bill_chart(rows):
+    """bill and feed-in revenue per month; pale = estimated"""
+    if len(rows) < 2:
+        return ""
+    lo, hi = min([0.0] + [r["erloes"] for r in rows]), max([1.0] + [x for r in rows for x in (r["summe"], r["erloes"])])
+    s = next((x for x in (5, 10, 20, 50, 100, 200, 500, 1000) if (hi - lo) / x <= 5), 2000)
+    lo, hi = s * (lo // s), s * -(-hi // s)
+    pw = (W - L - R) / float(len(rows))
+
+    def y(v):
+        return T + (hi - v) / (hi - lo) * (H - T - B)
+    o, k = ['<svg viewBox="0 0 %d %d" role="img" aria-label="Stromrechnung und Einspeiseerlös je Monat">' % (W, H)], lo
+    while k <= hi + 1e-9:
+        o.append('<path class="%s" d="M%d %.1fH%d"/><text x="%d" y="%.1f" text-anchor="end">%s</text>' % ("z" if abs(k) < 1e-9 else "g", L, y(k), W - R, L - 6, y(k) + 4, _de(k, 0)))
+        k += s
+    for i, r in enumerate(rows):
+        x, w = L + i * pw, (pw - 12) / 2
+        for j, (cls, v) in enumerate((("ba", r["summe"]), ("bb", r["erloes"]))):
+            a, b = sorted((y(v), y(0)))
+            o.append('<rect class="%s%s" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2"/>' % (cls, "" if r["gemessen"] >= 0.5 else " est", x + 5 + j * (w + 2), a, w, max(0.0, b - a)))
+        o.append('<text x="%.1f" y="%d" text-anchor="middle">%s</text>' % (x + pw / 2, H - 8, r["name"]))
+        o.append('<rect class="hit" x="%.1f" y="%d" width="%.1f" height="%d"><title>%s %s\nRechnung: %s €\nEinspeisung: %s €\n%s</title></rect>'
+                 % (x, T, pw, H - T - B, r["name"], r["monat"][:4], _de(r["summe"], 0), _de(r["erloes"], 0), "geschätzt" if r["gemessen"] == 0 else "%d %% gemessen" % round(100 * r["gemessen"])))
+    return ('<div class="ch"><div class="chl"><span><i style="background:var(--ch-a)"></i>Stromrechnung</span><span><i style="background:var(--ch-b)"></i>Einspeiseerlös</span>'
+            '<span>€ je Monat, blass = geschätzt</span></div>%s</svg></div>' % "".join(o))
 
 
 def peaks_chart(peaks, limit, today, now):

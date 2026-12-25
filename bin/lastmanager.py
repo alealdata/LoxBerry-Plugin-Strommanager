@@ -33,7 +33,8 @@ def limit_of(cfg, sent):
 
 
 def power_cost(kw, grid, mwst):
-    """monthly cost of a peak in € incl. VAT"""
+    """monthly cost of a peak in € incl. VAT. The new grid tariff bills at least leistung_min_kw and has a higher price above 10 kW."""
+    kw = max(kw, float(grid.get("leistung_min_kw") or 0))
     a, b = grid.get("leistung_eur_kw") or 0, grid.get("leistung_ueber10_eur_kw")
     net = kw * a if not b else min(kw, 10) * a + max(0.0, kw - 10) * b
     return net * (1 + mwst / 100.0)

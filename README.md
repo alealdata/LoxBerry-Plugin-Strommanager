@@ -33,6 +33,7 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 - **MQTT** und **HTTP:** Das Plugin liest alle 5 Minuten, wahlweise ein Feld aus einer JSON-Antwort. Bei MQTT muss der Wert „retained" sein. Für die Viertelstunden-Spitzen ist das zu ungenau.
 - **Gerätesuche:** findet im Heimnetz (/24) Shelly Gen1–4, go-e, Fronius, OpenDTU, Tasmota, my-PV und HeishaMon samt Messwerten und übernimmt sie als HTTP-Quelle. Es wird nur gelesen, der Miniserver wird ausgelassen. Geräte mit offenem Modbus TCP werden angezeigt, aber nicht direkt gelesen.
 - **Plugin Stellantis:** Ladestand und Standort von Opel, Peugeot, Citroën, Fiat.
+- **Namen:** Speicher, Warmwasser, Wärmepumpen und Autos heißen wie ihr Loxone-Baustein, das Gerät aus der Gerätesuche oder das Auto im Stellantis-Plugin. Ein eigener Name geht vor.
 - Leistungen in **kW**; für Watt den Faktor `0,001` eintragen.
 
 ## Lastmanager
@@ -40,7 +41,21 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 - Mittelwert der laufenden **Viertelstunde**, erwarteter Endwert und noch freie Leistung (`leistung_…`), Ampel `last_stufe` (0 frei, 1 knapp, 2 über der Grenze).
 - Tages- und Monatsspitze, erwartete Spitze heute und morgen. Tage ohne eigene Messung zeigen die höchste Stunde.
 - Alle Ladepläne und die Verbrauchsprognose bleiben unter der maximalen Bezugsleistung. Verschobenes Autoladen erscheint in der Prognose zur späteren Stunde.
-- **Leistungspreis:** Mit „Netztarif mit Leistungsmessung" rechnet das Plugin die Kosten der Monatsspitze und lädt langsamer, wenn eine neue Spitze teurer käme als die günstige Stunde bringt. Annahme: Die höchste Viertelstunde des Monats zählt; eine zweite Preisstufe gilt nur für den Teil über 10 kW. Bitte mit der Netzrechnung vergleichen.
+- **Leistungspreis:** Mit „Netztarif mit Leistungsmessung" rechnet das Plugin die Kosten der Monatsspitze und lädt langsamer, wenn eine neue Spitze teurer käme als die günstige Stunde bringt. Regeln laut [Netzentgelt-Check der E-Control](https://check.stromnetztarife.at/): Es zählt die höchste Viertelstunde des Monats, mindestens 2 kW; der höhere Preis gilt nur für den Teil über 10 kW.
+- **Neues Netzentgelt:** gilt ab 1.7.2027 in Kärnten und Klagenfurt, ab 1.10.2027 in Salzburg, ab 1.1.2028 in den übrigen Gebieten (Kleinwalsertal ab 1.7.2028). Die Übersicht vergleicht es mit dem alten Tarif. Die Preise für 2028 stammen aus dem Begutachtungsentwurf und können sich ändern.
+
+## Betriebsmodus
+
+- **Kostenoptimiert:** Speicher, Warmwasser und Autos nutzen auch günstigen Netzstrom, wenn es sich lohnt.
+- **Max. Autarkie:** Alles folgt der Sonne. Der Speicher lädt nie aus dem Netz. Autos bekommen Netzstrom nur bis zum einstellbaren Mindestladestand (Standard 40 %), Warmwasser nur unter der Mindesttemperatur.
+- Wert für Loxone: `betriebsmodus` (0 Kosten, 1 Autarkie).
+
+## Stromrechnung
+
+- Rechnet Monat, Abrechnungsjahr und Folgejahr hoch: Energie, Grundgebühr des Lieferanten, Netz, Leistungspreis, Abgaben, USt und Einspeiseerlös (`rechnung_…`).
+- Gemessene Stunden zählen mit ihrem echten Preis. Fehlende Tage schätzt das Plugin aus Verbrauch, Heizbedarf, PV-Ertrag und den Börsenpreisen desselben Monats im letzten Jahr.
+- Die Auswahl des Stromlieferanten trägt Grundgebühr und Aufschlag von 28 Stundentarifen ein (Stand siehe Einstellungen). Bitte mit dem eigenen Vertrag vergleichen; Rabatte, Boni und Fixpreistarife sind nicht berücksichtigt.
+- Am genauesten wird es mit Netzbezug und Einspeisung aus der letzten Jahresabrechnung.
 
 ## Anbindung an Energiemanager und Lastmanager
 
@@ -118,7 +133,7 @@ Neue Versionen meldet und installiert die **LoxBerry-Pluginverwaltung**; dort l�
 
 ## Datenquellen
 
-Börsenpreise: [aWATTar AT](https://www.awattar.at/). Netzpreise: Verordnungen der [E-Control](https://www.e-control.at/). Temperaturen: [GeoSphere Austria](https://data.hub.geosphere.at/) (CC BY 4.0). Adresse oder Koordinaten werden nicht übertragen.
+Börsenpreise: [aWATTar AT](https://www.awattar.at/). Netzpreise: Verordnungen der [E-Control](https://www.e-control.at/). Stromlieferanten: [gridbert](https://www.gridbert.at/stromtarife), Angaben der Anbieter. Temperaturen: [GeoSphere Austria](https://data.hub.geosphere.at/) (CC BY 4.0). Adresse oder Koordinaten werden nicht übertragen.
 
 ## Entwicklung
 

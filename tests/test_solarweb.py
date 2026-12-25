@@ -162,7 +162,7 @@ def test_bundled_tarife_valid():
     g = prices.resolve_grid(t, ooe, D(2027, 1, 1))
     check((g["netznutzung_ct"], g["netzverlust_ct"], g["elektrizitaetsabgabe_ct"], g["messentgelt_monat_eur"], g["grundpauschale_jahr_eur"]) == (6.42, 0.559, 1.5, 0.0, 82.8), "2027 values start on 1 January")
     for when, low in ((D(2027, 3, 31, 12), 0), (D(2027, 4, 1, 10), 1), (D(2027, 4, 1, 16), 0), (D(2027, 9, 30, 15), 1), (D(2027, 2, 1, 2), 0),
-                      (D(2027, 10, 1, 2), 1), (D(2027, 12, 31, 23), 1), (D(2028, 1, 1, 5), 0), (D(2028, 1, 1, 4), 1)):
+                      (D(2027, 10, 1, 2), 1), (D(2027, 12, 31, 23), 1), (D(2027, 12, 31, 5), 0)):
         g = prices.resolve_grid(t, ooe, when)
         check(g["netznutzung_ct"] == (5.14 if low else 6.42) and bool(g["niedertarif"]) == bool(low), "low tariff at %s" % when)
     check(prices.resolve_grid(t, dict(ooe, grid_snap=False), D(2027, 5, 1, 12))["netznutzung_ct"] == 6.42, "low tariff can be switched off")
@@ -208,6 +208,7 @@ def test_clean_grid_override():
 
 
 import consumption  # noqa: E402
+import rechnung  # noqa: E402
 import recommend  # noqa: E402
 
 
@@ -863,7 +864,7 @@ def test_save_state_template():
     raw = json.load(open(solarweb.CONFIG, encoding="utf-8"))
     check(raw["schema"] == 3 and raw["quellen"] == {"pv": {"typ": "aus"}} and not [k for k in raw if k.startswith("_") or k in ("user", "password", "pv_id")], "config file is clean")
     check(solarweb.save("{}")["key"] == cfg["key"], "key kept")
-    for bad in ({"topic": "a b"}, {"battery_kw": "x"}, {"battery_min_soc": 99}, {"car_ready": "25:00"}, {"ww_min": 60, "ww_max": 55}, {"limit_kw": -1}, {"grid_area": "gibtsnicht"}, {"quellen": {"pv": {"typ": "x"}}}):
+    for bad in ({"topic": "a b"}, {"battery_kw": "x"}, {"battery_min_soc": 99}, {"car_ready": "25:00"}, {"ww_min": 60, "ww_max": 55}, {"betriebsmodus": "x"}, {"anbieter": "gibtsnicht"}, {"rechnung_monat_start": 13}, {"autarkie_min_soc": 101}, {"limit_kw": -1}, {"grid_area": "gibtsnicht"}, {"quellen": {"pv": {"typ": "x"}}}):
         try:
             solarweb.save(json.dumps(bad))
             check(False, "save should reject %s" % bad)
@@ -929,7 +930,7 @@ def test_everything_together():
             push(now - 3600 + i, grid=2.0, pv=1.0, load=2.5, soc=60, wp1=0.8, autos=0.0, ww=50.0, wwpower=0.0, soc1=50, home1=1, presence=1, persons=3, limit=11)
             check(solarweb.update(send=lambda m: "", now=now - 3600 + i + 60)["ok"], "update %d" % i)
         solarweb.update(send=lambda m: "", now=now)
-        check(net.calls[0] < now - 29 * 86400 and len(net.calls) == 2 - (len(net.calls) == 1), "price history loaded once: %d" % len(net.calls))
+        check(sum(1 for c in net.calls if c < now - 390 * 86400) == 1 and len(net.calls) == 14, "price history and the last 13 months loaded once: %d" % len(net.calls))
         check(len(net.temp) == 1 and net.temp[0][0] == 56, "temperatures loaded once, station of the grid area")
         st = solarweb.state()
         v = st["values"]
@@ -986,6 +987,116 @@ def test_everything_together():
     _reset()
     with _offline():
         check(solarweb.update(send=lambda m: "", now=now)["ok"] and solarweb.state()["values"]["daten_ok"] == 0, "fresh installation without any source")
+
+
+def _bundled():
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "netztarife.json")
+    return json.load(open(p, encoding="utf-8"))
+
+
+def test_new_grid_tariff():
+    """reference numbers of the E-Control check: Upper Austria, 10000 kWh of which 2000 low tariff"""
+    t = _bundled()
+    ooe = {"grid_enabled": True, "grid_area": "oberoesterreich"}
+    g = prices.resolve_grid(t, ooe, D(2028, 2, 1, 12))
+    check((g["leistung_eur_kw"], g["leistung_ueber10_eur_kw"], g["leistung_min_kw"], g["grundpauschale_jahr_eur"], g["netznutzung_ct"]) == (2.41, 3.62, 2.0, 0, 5.41), "new tariff from 2028: %s" % g)
+    cost = lastmanager.power_cost
+    check(abs(12 * cost(12, g, 0) - 376.08) < 0.01 and abs(12 * cost(1, g, 0) - 57.84) < 0.01 and cost(0, g, 0) == cost(2, g, 0), "highest quarter hour, at least 2 kW")
+    old, new = prices.tarife_at(t, D(2027, 12, 31).date()), prices.tarife_at(t, D(2028, 1, 1).date())
+    a, b = old["gebiete"]["oberoesterreich"], new["gebiete"]["oberoesterreich"]
+    check(abs(rechnung.grid_year(a, old, 8000, 2000, 12, cost) - 755.09) < 1, "old tariff: %s" % rechnung.grid_year(a, old, 8000, 2000, 12, cost))
+    check(abs(rechnung.grid_year(b, new, 8000, 2000, 12, cost) - 951.38) < 0.02 and abs(rechnung.grid_year(b, new, 8000, 2000, 1, cost) - 633.14) < 0.02, "new tariff: %s" % rechnung.grid_year(b, new, 8000, 2000, 12, cost))
+    start = {}
+    for e in sorted(t["ab"], key=lambda e: e["gueltig_ab"]):
+        for k, area in e["gebiete"].items():
+            if area.get("leistung_eur_kw"):
+                start.setdefault(k, e["gueltig_ab"])
+                check(area["leistung_min_kw"] == 2.0 and area["leistung_eur_kw"] < 10, "%s %s complete" % (k, e["gueltig_ab"]))
+    check(set(start) == set(t["gebiete"]) and start["klagenfurt"] == start["kaernten"] == "2027-07-01" and start["salzburg"] == "2027-10-01" and start["kleinwalsertal"] == "2028-07-01" and start["wien"] == "2028-01-01", "start per area: %s" % start)
+    sup = t["anbieter"]
+    check(len(sup) >= 25 and len({x["id"] for x in sup}) == len(sup) and all(0 <= x["grund_eur"] < 20 and (x["aufschlag_ct"] is None or 0 <= x["aufschlag_ct"] < 6) for x in sup), "suppliers")
+    f = lambda kw: cost(kw, g, 20) * 100  # noqa: E731
+    p = advisor.compute(_hours([10] + [12] * 6), None, None, {"auto1_bedarf_kwh": 1.5}, {1: "A", 2: "B"}, dict(advisor.DEFAULTS), T0, limit=20.0, peak_ct=f, peak_now=0.0)[2]
+    check(0 < max(p["auto_kw"].values()) <= 2.5, "charging stays near the 2 kW that are billed anyway: %s" % p["auto_kw"])
+
+
+def test_bill():
+    # night consumption is covered by the battery as far as it goes
+    imp, exp = rechnung.balance([1.0] * 24, [0] * 10 + [6.0] * 4 + [0] * 10, 10.0, 5.0, 0.0)[:2]
+    check(abs(sum(imp) - sum(imp[:10]) - sum(imp[14:])) < 1e-6 and sum(imp) < 14 and sum(exp) > 0, "battery covers part of the night: %s %s" % (sum(imp), sum(exp)))
+    check(sum(rechnung.balance([1.0] * 24, [0] * 24, 0, 5.0, 0.0)[0]) == 24, "without battery and sun everything comes from the grid")
+    now = D(2026, 12, 16, 12).timestamp()
+    cfg = dict(solarweb.DEFAULTS, bezug_mwst_pct=20, grid_enabled=False, bezug_aufschlag_ct=1.0, grundgebuehr_eur=5.0, consumption_enabled=True)
+    flat = {i: ([1.0] * 24, [0.5] * 24) for i in range(1, 13)}
+    book = {"tage": {}, "boerse": {"%d-%02d" % (y, m): [9.0] * 24 for y in (2025, 2026) for m in range(1, 13)}}
+    cost = lastmanager.power_cost
+    v, d = rechnung.compute(cfg, book, {}, {}, None, [], flat, {"monate": {}, "typisch": 5.0}, now, cost)
+    # December: 744 kWh x 10 ct + 5 EUR, plus VAT; feed-in 372 kWh x 9 ct
+    check(abs(v["rechnung_monat_eur"] - (74.4 + 5) * 1.2) < 0.01 and abs(v["rechnung_monat_erloes_eur"] - 33.48) < 0.01, "month: %s" % v)
+    check(abs(v["rechnung_jahr_eur"] - (876 + 60) * 1.2) < 0.01 and v["rechnung_jahr_bezug_kwh"] == 8760 and v["rechnung_jahr_gemessen_proz"] == 0, "year: %s" % v)
+    check(abs(sum(x["summe"] for x in d["jahr"]["monate"]) - v["rechnung_jahr_eur"]) < 0.1 and len(d["jahr"]["monate"]) == 12, "months add up")
+    m = d["monat"]
+    check(abs(m["energie"] + m["grund"] + m["netz"] + m["leistung"] + m["abgaben"] + m["ust"] - m["summe"]) < 0.02, "parts add up")
+    got = rechnung.compute(dict(cfg, rechnung_bezug_kwh=4380.0, rechnung_lieferung_kwh=1000.0), book, {}, {}, None, [], flat, {"monate": {}, "typisch": 5.0}, now, cost)[0]
+    check(abs(got["rechnung_jahr_bezug_kwh"] - 4380) < 2, "last yearly bill calibrates the estimate: %s" % got["rechnung_jahr_bezug_kwh"])
+    start = rechnung.compute(dict(cfg, rechnung_monat_start=7), book, {}, {}, None, [], flat, {"monate": {}, "typisch": 5.0}, now, cost)[1]["jahr"]
+    check((start["von"], start["bis"]) == ("Juli 2026", "Juni 2027"), "billing year")
+    book["tage"]["2026-12-15"] = {"b": [2.0] * 24, "l": [0.0] * 24, "p": [19.0] * 24, "m": 1}
+    v2, d2 = rechnung.compute(cfg, book, {}, {}, None, [], flat, {"monate": {}, "typisch": 5.0}, now, cost)
+    check(abs(v2["rechnung_monat_eur"] - v["rechnung_monat_eur"] - (48 * 0.2 - 24 * 0.1) * 1.2) < 0.02 and d2["jahr"]["monate"][11]["gemessen"] > 0, "measured day counts with its own price")
+    grid = dict(cfg, grid_enabled=True, grid_area="oberoesterreich")
+    v3, d3 = rechnung.compute(grid, book, _bundled(), {}, None, [], flat, {"monate": {}, "typisch": 11.0}, now, cost)
+    n = d3["netz_neu"]
+    check(v3["rechnung_jahr_eur"] > v2["rechnung_jahr_eur"] + 600 and n["ab"] == "2028-01-01" and n["entwurf"] and n["je_kw"] > 40, "grid costs and comparison: %s" % n)
+    m = rechnung.compute(dict(grid, power_tariff=True), book, _bundled(), {}, None, [], flat, {"monate": {}, "typisch": 11.0}, now, cost)[1]["netz_neu"]
+    check(m["neu"] == n["neu"] and m["alt"] != n["alt"], "comparison also for the metered tariff: %s" % m)
+    check(rechnung.compute(cfg, {}, {}, {}, None, [], flat, {"monate": {}, "typisch": 5}, now, cost) == ({}, None), "no prices, no bill")
+    svg = charts.bill_chart(d3["jahr"]["monate"])
+    check(svg.count("<title>") == 12 and "nan" not in svg and charts.bill_chart([]) == "", "chart of the bill")
+
+
+def test_autarky():
+    n = D(2026, 12, 16, 0).timestamp()
+    cfg = dict(advisor.DEFAULTS, betriebsmodus="autarkie", recommend_soc_target=80, autarkie_min_soc=40)
+    night = _hours([10] * 6 + [50] * 12)
+    v, tips, _ = advisor.compute(advisor.autark(night), 20, 12.5, {}, {}, cfg, n)
+    check(v["speicher_modus"] == 0 and v["speicher_netzladen_kwh"] == 0, "battery never charges from the grid")
+    names = {1: "A", 2: "B"}
+    car = {"auto1_bedarf_kwh": 40.0, "auto1_zuhause": 1, "soc_auto1_proz": 50}
+    v, tips, p = advisor.compute(advisor.autark(night), None, None, car, names, cfg, n)
+    check(v["auto1_laden_jetzt"] == 0 and p["auto_kw"] == {} and any("Sonnenstrom" in t["titel"] for t in tips), "full enough: the car waits for the sun")
+    v, tips, p = advisor.compute(advisor.autark(_hours([12, 10] + [30] * 10)), None, None, dict(car, soc_auto1_proz=20), names, cfg, n)
+    check(abs(sum(p["auto_kw"].values()) - 40 / 3.0) < 0.2 and v["auto1_laden_ct"] < 13, "only up to the minimum level, at real prices: %s %s" % (v, p["auto_kw"]))
+    sun = [0] * 10 + [12, 12, 0]
+    v, _, _ = advisor.compute(advisor.autark(_hours([5] * 13, sun)), None, None, dict(car, soc_auto1_proz=20), names, dict(cfg, car_ready="13:00"), n)
+    check(v["auto1_laden_zeit"].startswith("10:00") and v["geraete_zeit"] == "10:00–12:00", "sunshine before cheap grid power: %s" % v)
+    r = dict(recommend.DEFAULTS, recommend_enabled=True, betriebsmodus="autarkie", autarkie_min_soc=40)
+    check(recommend.compute({"gesamt_ct": 1, "auto1_laden_jetzt": 0, "soc_auto1_proz": 60}, r)["laden_jetzt"] == 0, "cheap price does not count")
+    check(recommend.compute({"gesamt_ct": 30, "auto1_laden_jetzt": 1, "soc_auto1_proz": 20}, r)["laden_jetzt"] == 1, "below the minimum level the plan counts")
+    check(recommend.compute({"einspeisung_w": 5000, "soc_auto1_proz": 60}, r)["laden_empfehlung"] == 2, "surplus always")
+    ww = dict(warmwasser.DEFAULTS, ww_min=45, ww_max=55)
+    run, _ = warmwasser.plan(advisor.autark(_hours([10] * 6 + [30] * 6)), 51.0, 0.2, ww)
+    check(not run, "warm enough: no heating from the grid: %s" % run)
+    run, _ = warmwasser.plan(advisor.autark(_hours([10] * 12, [0] * 8 + [6] * 4)), 51.0, 0.2, ww)
+    check(run and min(run) >= n + 8 * 3600, "heating waits for the sun: %s" % run)
+    check(min(warmwasser.plan(advisor.autark(_hours([10] * 6)), 44.0, 0.2, ww)[0]) == n, "too cold: heated at once")
+    h = advisor.autark(_hours([10]))[0]
+    check(advisor.real(h)["bezug"] == 10 and h["lieferung"] == 0, "real prices kept")
+
+
+def test_names():
+    block = lambda n, typ="Meter": {"typ": "baustein", "teile": [{"ms": "1", "uuid": "x", "aus": "", "name": n + " · Technik · " + typ}]}  # noqa: E731
+    cfg = dict(solarweb.DEFAULTS, quellen={"soc": block("Akku Keller"), "wp1": block("Heizung"), "soc1": block("Ladezustand Flitzer", "InfoOnlyAnalog"), "wp2": {"typ": "http", "adresse": "http://h/x", "name": "Shelly Pool"}, "ww": block("Haus", "EFM")})
+    n = quellen.namen(cfg)
+    check((n["speicher_name"], n["wp1_name"], n["wp2_name"], n["car1_name"], n["car2_name"], n["ww_name"]) == ("Akku Keller", "Heizung", "Shelly Pool", "Flitzer", "Auto 2", "Warmwasser"), "names of blocks and devices: %s" % n)
+    n = quellen.namen(dict(cfg, wp1_name="Sole", car1_name="Blitz"))
+    check(n["wp1_name"] == "Sole" and n["car1_name"] == "Blitz", "own name first")
+    la = {k: x for k, _, x, _ in quellen.labels(cfg, {1: "Flitzer", 2: "Auto 2"})}
+    check(la["soc"] == "Ladestand Akku Keller" and la["wp1"] == "Leistung Heizung" and la["home1"] == "Flitzer zuhause (1/0)" and la["soc2"] == "Ladestand Auto 2", "labels: %s" % la)
+    la = {k: x for k, _, x, _ in quellen.labels(solarweb.DEFAULTS, {1: "Auto 1", 2: "Auto 2"})}
+    check(la["wp1"] == "Leistung Wärmepumpe 1" and la["soc"] == "Ladestand Hausspeicher", "general labels without names")
+    check(quellen.clean({"wp2": {"typ": "http", "adresse": "http://h/x", "name": " Shelly Pool "}})["wp2"]["name"] == "Shelly Pool", "name of the found device is kept")
+    check("Akku Keller" in charts.flow_chart({"netz_w": 100, "batterie_soc": 50, "wp1_kw": 1.0}, cfg), "names in the energy flow")
 
 
 def main():

@@ -57,9 +57,10 @@
     if (STATE.temp_error) wrap.appendChild(el('<div class="sw-state warn">' + esc(STATE.temp_error) + "</div>"));
     if (STATE.prices_error) wrap.appendChild(el('<div class="sw-state warn">Börsenpreise: ' + esc(STATE.prices_error) + "</div>"));
 
+    var NM = STATE.namen || {}, B = (STATE.consumption || {}).rechnung, autark = cfg.betriebsmodus === "autarkie";
     var adv = STATE.advice || [], ch = STATE.charts || {}, T = STATE.tarife || {};
     if (adv.length) {
-      wrap.appendChild(el('<div class="sw-card"><h3>Was jetzt tun?</h3><div class="sw-tips">' + adv.map(function (t) {
+      wrap.appendChild(el('<div class="sw-card"><div class="sw-rulehead sw-gap"><h3>Was jetzt tun?</h3><span class="sw-chip on">' + (autark ? "Max. Autarkie" : "Kostenoptimiert") + '</span></div><div class="sw-tips">' + adv.map(function (t) {
         return '<div class="sw-tip' + (t.aktiv ? " on" : "") + '"><b>' + esc(t.titel) + "</b>" + esc(t.text) + "</div>";
       }).join("") + '</div><p class="sw-muted">Berechnet aus Strompreis, PV- und Verbrauchsprognose sowie den Speicherständen von Batterie, Warmwasser und Autos. Das Plugin schaltet nichts selbst; Loxone kann die Werte an Energiemanager und Lastmanager übernehmen.</p></div>'));
     } else if (cfg.advisor_enabled && has("boerse_ct")) {
@@ -71,13 +72,13 @@
     function figs() { return '<div class="sw-figs">' + Array.prototype.join.call(arguments, "") + "</div>"; }
 
     if (has("pv_w") || has("verbrauch_w") || has("batterie_soc")) {
-      wrap.appendChild(card("Energiefluss", (ch.fluss || "") + '<div class="sw-figs sw-center">' + fig("Verbrauch gesamt", "verbrauch_w", 0, "W") + fig("Autark", "autark", 0, "%", "sw-exp") + fig("Speicher", "batterie_soc", 0, "%") + fig("Warmwasser", "ww_temp", 1, "°C") + "</div>"));
+      wrap.appendChild(card("Energiefluss", (ch.fluss || "") + '<div class="sw-figs sw-center">' + fig("Verbrauch gesamt", "verbrauch_w", 0, "W") + fig("Autark", "autark", 0, "%", "sw-exp") + fig(NM.speicher_name || "Speicher", "batterie_soc", 0, "%") + fig("Warmwasser", "ww_temp", 1, "°C") + "</div>"));
     }
 
     if (has("laden_empfehlung")) {
       var le = val("laden_empfehlung"), fixp = cfg.recommend_price_mode === "fix";
       wrap.appendChild(card("Autos laden", '<div class="sw-signal' + (le ? " on" : "") + '"><b>' + ["Warten", "Laden mit günstigem Netzstrom", "Laden mit Sonnenstrom"][le] + "</b><span>" + esc(val("laden_grund")) + "</span></div>"
-        + '<p class="sw-muted">Sonnenstrom ab ' + fnum(cfg.recommend_pv_surplus_w / 1000, 1) + " kW Überschuss, Netzstrom " + (fixp ? "bis " + fnum(cfg.recommend_price_ct, 1) + " ct" : "zur günstigsten Zeit") + '. <a href="index.php?tab=settings">Ändern</a></p>'));
+        + '<p class="sw-muted">Sonnenstrom ab ' + fnum(cfg.recommend_pv_surplus_w / 1000, 1) + " kW Überschuss, Netzstrom " + (autark ? "nur bis " + fnum(cfg.autarkie_min_soc) + " % Ladestand" : fixp ? "bis " + fnum(cfg.recommend_price_ct, 1) + " ct" : "zur günstigsten Zeit") + '. <a href="index.php?tab=settings">Ändern</a></p>'));
     }
 
     if (has("leistung_grenze_kw") || has("leistung_15min_kw")) {
@@ -86,7 +87,7 @@
       if (stufe != null) ln.push(["Genug Leistung frei.", "Bezugsgrenze fast erreicht.", "Bezugsgrenze wird überschritten – Leistung reduzieren."][stufe]);
       if (has("spitze_monat_kw")) ln.push("Höchste Viertelstunde im Monat: " + fnum(val("spitze_monat_kw"), 1) + " kW am " + val("spitze_monat_zeit") + ".");
       if (has("leistungskosten_monat_eur")) ln.push("Leistungspreis " + fnum(val("leistungspreis_eur_kw"), 2) + " €/kW netto ergibt diesen Monat " + fnum(val("leistungskosten_monat_eur"), 2) + " € (inkl. USt).");
-      else ln.push("Dein Netztarif hat keinen Leistungspreis; die Grenze schützt nur den Anschluss.");
+      else ln.push("Dein Netztarif hat derzeit keinen Leistungspreis" + (B && B.netz_neu ? "; ab " + datum(B.netz_neu.ab) + " zählt die höchste Viertelstunde im Monat." : "; die Grenze schützt nur den Anschluss."));
       wrap.appendChild(card("Lastmanager", figs(fig("Viertelstunde bis jetzt", "leistung_15min_kw", 1, "kW", stufe === 2 ? "sw-imp" : ""), fig("Erwartet am Ende", "leistung_15min_prognose_kw", 1, "kW"),
           fig("Grenze", "leistung_grenze_kw", 1, "kW"), fig("Noch frei", "leistung_frei_kw", 1, "kW", "sw-exp"), fig("Erwartete Spitze heute", "spitze_prognose_heute_kw", 1, "kW"), fig("Erwartete Spitze morgen", "spitze_prognose_morgen_kw", 1, "kW"))
         + (gr ? '<div class="sw-bar"><i style="width:' + Math.max(0, Math.min(100, g15 / gr * 100)) + '%"></i></div>' : "")
@@ -97,7 +98,7 @@
     if (has("ww_temp")) {
       var wn = ["Nutzbar zwischen " + fnum(cfg.ww_min) + " und " + fnum(cfg.ww_max) + " °C. Beste Heizzeit: " + (val("ww_zeit") || "–") + "."];
       wn.push(has("ww_verbrauch_kwh") ? "Üblicher Wärmebedarf " + fnum(val("ww_verbrauch_kwh"), 1) + " kWh am Tag, aus dem Temperaturverlauf gelernt." : "Der tägliche Wärmebedarf wird in den ersten drei Tagen gelernt.");
-      wrap.appendChild(card("Warmwasserspeicher", figs(fig("Temperatur", "ww_temp", 1, "°C"), fig("Nutzbare Wärme", "ww_waerme_kwh", 1, "kWh"), fig("Reicht noch", "ww_reicht_h", 0, "h"), fig("Nimmt noch auf (Strom)", "ww_aufnahme_kwh", 1, "kWh", "sw-exp"))
+      wrap.appendChild(card(esc(NM.ww_name || "Warmwasserspeicher"), figs(fig("Temperatur", "ww_temp", 1, "°C"), fig("Nutzbare Wärme", "ww_waerme_kwh", 1, "kWh"), fig("Reicht noch", "ww_reicht_h", 0, "h"), fig("Nimmt noch auf (Strom)", "ww_aufnahme_kwh", 1, "kWh", "sw-exp"))
         + '<div class="sw-bar"><i style="width:' + Math.max(0, Math.min(100, val("ww_fuellung_proz") || 0)) + '%"></i></div><p class="sw-muted">' + wn.map(esc).join("<br>") + "</p>"));
     }
 
@@ -124,6 +125,26 @@
           : '<p class="sw-muted">Für den Gesamtpreis im Reiter Einstellungen dein Netzgebiet wählen.</p>'));
       if (g) pc.querySelector("#sw-tarife").addEventListener("click", updateTarife);
       wrap.appendChild(pc);
+    }
+
+    if (B) {
+      var bm = B.monat, by = B.jahr, bn = B.netz_neu, eur = function (x) { return fnum(x, 0) + " €"; }, bnote = [];
+      var tab = [["Energie", "energie"], ["Grundgebühr Lieferant", "grund"], ["Netz", "netz"], ["Leistung", "leistung"], ["Abgaben", "abgaben"], ["USt", "ust"], ["Stromrechnung", "summe"], ["Einspeisung", "erloes"], ["Unterm Strich", "saldo"]];
+      bnote.push(by && by.gemessen >= 1 ? fnum(by.gemessen) + " % des Jahres sind gemessen, der Rest ist hochgerechnet." : "Fast alles ist noch hochgerechnet: aus deinem bisherigen Verbrauch, dem PV-Ertrag und den Börsenpreisen des letzten Jahres.");
+      if (!B.angepasst) bnote.push("Genauer wird es mit den Jahreswerten deiner letzten Abrechnung (Einstellungen, Strompreis).");
+      if (cfg.power_tariff && B.folgejahr && B.folgejahr.leistung) bnote.push("„Abrechnung nach gemessener Leistung“ ist eingeschaltet und macht im Folgejahr " + eur(B.folgejahr.leistung) + " netto aus. Schalte sie aus, wenn auf deiner Netzrechnung kein Leistungspreis steht.");
+      if (!cfg.grundgebuehr_eur) bnote.push("Die Grundgebühr deines Lieferanten fehlt noch.");
+      if (!STATE.grid) bnote.push("Ohne Netzgebiet fehlen Netz und Abgaben.");
+      var bf = function (l, x, cls) { return '<div class="sw-fig ' + (cls || "") + '"><span class="sw-muted">' + esc(l) + "</span><b>" + eur(x) + "</b></div>"; };
+      wrap.appendChild(card("Stromrechnung", figs(bf(bm.name + " bisher", B.bisher.summe), bf(bm.name + " voraussichtlich", bm.summe, "sw-imp"), by ? bf("Jahr voraussichtlich", by.summe, "sw-imp") : "", by ? bf("Einspeisung im Jahr", by.erloes, "sw-exp") : "", B.folgejahr ? bf("Folgejahr", B.folgejahr.summe) : "")
+        + (ch.rechnung ? '<h4>Abrechnungsjahr ' + esc(by.von) + " bis " + esc(by.bis) + '</h4><div class="sw-pch">' + ch.rechnung + "</div>" : "")
+        + '<details class="sw-more"><summary>Zusammensetzung</summary><div class="sw-tablewrap"><table><tbody><tr><td></td><td class="n">' + esc(bm.name) + "</td>" + (by ? '<td class="n">Jahr</td>' : "") + (B.folgejahr ? '<td class="n">Folgejahr</td>' : "") + "</tr>"
+        + tab.map(function (t) { var s = t[1] === "summe" || t[1] === "saldo"; return "<tr" + (s ? ' class="sw-strong"' : "") + "><td>" + t[0] + "</td>" + [bm, by, B.folgejahr].filter(Boolean).map(function (x) { return '<td class="n">' + (t[1] === "erloes" ? fnum(-x[t[1]] || 0, 2) : fnum(x[t[1]], 2)) + " €</td>"; }).join("") + "</tr>"; }).join("")
+        + '<tr><td>Netzbezug</td>' + [bm, by, B.folgejahr].filter(Boolean).map(function (x) { return '<td class="n">' + fnum(x.bezug_kwh) + " kWh</td>"; }).join("") + "</tr></tbody></table></div></details>"
+        + '<p class="sw-muted">' + bnote.map(esc).join(" ") + ' <a href="index.php?tab=settings">Einstellungen</a></p>'));
+      if (bn) wrap.appendChild(card("Neues Netzentgelt ab " + datum(bn.ab), figs(bf("Netz heute, im Jahr", bn.alt), bf("Netz neu, im Jahr", bn.neu, bn.neu > bn.alt ? "sw-imp" : "sw-exp"), bf("Je kW weniger Spitze", bn.je_kw, "sw-exp"))
+        + "<p>Dann zählt die höchste Viertelstunde jedes Monats: " + fnum(bn.eur_kw, 2) + " € je kW" + (bn.eur_kw_ueber10 ? ", über 10 kW " + fnum(bn.eur_kw_ueber10, 2) + " €" : "") + ". Mindestens " + fnum(bn.min_kw) + " kW werden verrechnet, die Netzpauschale entfällt.</p>"
+        + '<p class="sw-muted">Gerechnet mit einer Spitze von ' + fnum(bn.spitze_kw, 1) + " kW, Netzpreise netto je kW, Jahresbeträge mit USt." + (bn.entwurf ? " Die Preise stammen aus dem Entwurf der E-Control und können sich noch ändern." : "") + ' Zum Vergleich: <a href="https://check.stromnetztarife.at/" target="_blank" rel="noopener">Netzentgelt-Check der E-Control</a></p>'));
     }
 
     if (has("pv_prognose_heute_kwh") || has("verbrauch_prognose_heute_kwh")) {
@@ -156,7 +177,7 @@
     if (has("produktion_heute") || has("produktion_monat") || has("produktion_jahr") || has("bezug_heute_kwh")) {
       wrap.appendChild(card("Gesamtstatistik", "<h4>Heute</h4>" + figs(fig("Produktion", "produktion_heute", 1, "kWh", "sw-pv"), fig("Verbrauch", "verbrauch_heute_kwh", 1, "kWh"), fig("Netzbezug", "bezug_heute_kwh", 1, "kWh", "sw-imp"),
           fig("Einspeisung", "lieferung_heute_kwh", 1, "kWh", "sw-exp"), fig("Autarkie", "autarkie_heute_proz", 0, "%", "sw-exp"), fig("Stromkosten", "kosten_heute_eur", 2, "€"), fig("Erlös", "erloes_heute", 2, "€"),
-          fig(cfg.wp1_name, "wp1_heute_kwh", 1, "kWh"), fig(cfg.wp2_name, "wp2_heute_kwh", 1, "kWh"), fig("Warmwasser", "ww_strom_heute_kwh", 1, "kWh"), fig("Autoladen", "autos_heute_kwh", 1, "kWh"))
+          fig(NM.wp1_name, "wp1_heute_kwh", 1, "kWh"), fig(NM.wp2_name, "wp2_heute_kwh", 1, "kWh"), fig("Warmwasser", "ww_strom_heute_kwh", 1, "kWh"), fig("Autoladen", "autos_heute_kwh", 1, "kWh"))
         + "<h4>Monat und Jahr</h4>" + figs(fig("Produktion Monat", "produktion_monat", 0, "kWh", "sw-pv"), fig("Produktion Jahr", "produktion_jahr", 0, "kWh", "sw-pv"), fig("Netzbezug Monat", "bezug_monat_kwh", 0, "kWh", "sw-imp"),
           fig("Stromkosten Monat", "kosten_monat_eur", 2, "€"), fig("Erlös Monat", "erloes_monat_eur", 2, "€"))
         + '<p class="sw-muted">Kosten und Erlös aus den Stundenpreisen, ohne Fixkosten. Netzbezug und Kosten zählen ab der Umstellung auf Loxone.</p>'));
@@ -173,6 +194,8 @@
     wrap.appendChild(all);
     return wrap;
   }
+
+  function datum(iso) { return iso.split("-").reverse().map(Number).join("."); }
 
   function updateTarife(ev) {
     ev.target.disabled = true;
@@ -200,6 +223,10 @@
     function nn(x, d) { return (x === undefined || x === null) ? d : x; }
     function nf(key, label, step, hint, ph) { return field(label, '<input class="sw-input" data-cfg="' + key + '" type="number" step="' + step + '" value="' + esc(ph !== undefined && !c[key] ? "" : c[key]) + '"' + (ph !== undefined ? ' placeholder="' + esc(ph) + '"' : "") + ">", hint); }
     function tf(key, label, hint) { return field(label, '<input class="sw-input" data-cfg="' + key + '" value="' + esc(c[key]) + '">', hint); }
+    var NM = STATE.namen || {}, GEN = { car1_name: "Auto 1", car2_name: "Auto 2", wp1_name: "Wärmepumpe", wp2_name: "Wärmepumpe 2", speicher_name: "Speicher", ww_name: "Warmwasser" };
+    function nameField(key, label, hint) {       // leer = Name des Loxone-Bausteins bzw. des gefundenen Geräts
+      return field(label, '<input class="sw-input" data-cfg="' + key + '" maxlength="30" value="' + esc(c[key] === GEN[key] ? "" : c[key]) + '" placeholder="' + esc(NM[key] || GEN[key]) + '">', hint || "Leer = Name aus Loxone oder der Gerätesuche.");
+    }
     function sw(attr, on, label, hint) { return '<label class="sw-check"><span>' + label + (hint ? '<small class="sw-muted">' + hint + "</small>" : "") + '</span><input type="checkbox" ' + attr + (on ? " checked" : "") + "></label>"; }
     function cb(key, label, hint) { return sw('data-cfg="' + key + '"', c[key], label, hint); }
     function grid() { return '<div class="sw-form">' + Array.prototype.join.call(arguments, "") + "</div>"; }
@@ -222,7 +249,7 @@
         + '<div data-for="loxone" class="sw-link"><code>' + esc(u) + '</code><button type="button" class="sw-btn" data-copy="' + esc(u) + '">Kopieren</button></div>' + (HINT[q.key] ? '<div data-for="loxone" class="sw-muted">Passt zu: ' + HINT[q.key] + "</div>" : "")
         + '<div data-for="baustein" class="sw-parts"></div>' + (q.summe ? '<button type="button" class="sw-btn" data-for="baustein" data-add>+ Baustein dazuzählen</button>' : "")
         + '<div data-for="mqtt http" class="sw-srcadr">' + field("Topic oder Adresse", '<input class="sw-input" data-q="adresse" value="' + esc(e.adresse || "") + '">') + field("Feld bei JSON", '<input class="sw-input" data-q="feld" value="' + esc(e.feld || "") + '" placeholder="z. B. emeters.0.power">')
-        + "</div>" + '<div data-for="baustein mqtt http" class="sw-factor">' + field("Umrechnungsfaktor", '<input class="sw-input" data-q="faktor" value="' + esc(e.faktor == null ? "" : e.faktor) + '" placeholder="1">', q.unit === "kW" ? "Watt → kW: 0,001. Minus dreht das Vorzeichen." : "") + "</div></div></div>";
+        + "</div>" + '<div data-for="baustein mqtt http" class="sw-factor">' + field("Umrechnungsfaktor", '<input class="sw-input" data-q="faktor" data-name="' + esc(e.name || "") + '" value="' + esc(e.faktor == null ? "" : e.faktor) + '" placeholder="1">', q.unit === "kW" ? "Watt → kW: 0,001. Minus dreht das Vorzeichen." : "") + "</div></div></div>";
     }
     // Bausteine aus der Struktur des Miniservers
     var PREF = { grid: ["Gpwr", "Pf"], pv: ["Ppwr", "Pf"], load: ["Cpwr", "Pf"], soc: ["Slvl"], wwpower: ["Pf"], wp1: ["Pf"], wp2: ["Pf"], autos: ["Cp", "Pf"], presence: ["P"] };
@@ -300,13 +327,13 @@
     var DEV = {
       Netz: ["Netzanschluss", grid(nf("limit_kw", "Max. Bezugsleistung (kW)", 0.5, "Leer = gemessener Wert" + (cs.grenze_loxone ? " (derzeit " + fnum(cs.grenze_loxone, 1) + " kW)" : "") + ".", "aus Messwert"), nf("limit_expensive_kw", "In teuren Stunden höchstens (kW)", 0.5, "Senkt den Vorschlag für den Lastmanager, wenn der Strom über dem Tagesschnitt liegt.", "aus")), ""],
       PV: ["PV-Anlage", cb("solcast_enabled", "Prognose von PV Solcast NG verwenden", "falls das Plugin installiert ist"), ""],
-      Speicher: ["Stromspeicher", grid(nf("battery_kwh", "Kapazität (kWh)", 0.1, "", cs.batterie_kwh ? cs.batterie_kwh + " (ermittelt)" : "bitte eintragen"), nf("battery_min_soc", "Reserve (%)", 1, "Bleibt immer im Speicher.")) + cb("battery_grid_charge", "Darf mit günstigem Netzstrom geladen werden"),
+      Speicher: ["Stromspeicher", grid(nameField("speicher_name", "Name"), nf("battery_kwh", "Kapazität (kWh)", 0.1, "", cs.batterie_kwh ? cs.batterie_kwh + " (ermittelt)" : "bitte eintragen"), nf("battery_min_soc", "Reserve (%)", 1, "Bleibt immer im Speicher.")) + cb("battery_grid_charge", "Darf mit günstigem Netzstrom geladen werden"),
         grid(nf("battery_kw", "Lade-/Entladeleistung (kW)", 0.5), nf("battery_wear_ct", "Abnutzung (ct je entladener kWh)", 0.5, "Verhindert Empfehlungen für winzige Preisunterschiede."))],
-      Warmwasser: ["Warmwasser", cb("ww_enabled", "Als Energiespeicher einplanen") + grid(nf("ww_min", "Mindestens (°C)", 1), nf("ww_max", "Höchstens (°C)", 1, "So warm darf es mit günstigem Strom werden."), nf("ww_liter", "Inhalt (Liter)", 10)),
+      Warmwasser: ["Warmwasser", cb("ww_enabled", "Als Energiespeicher einplanen") + grid(nameField("ww_name", "Name"), nf("ww_min", "Mindestens (°C)", 1), nf("ww_max", "Höchstens (°C)", 1, "So warm darf es mit günstigem Strom werden."), nf("ww_liter", "Inhalt (Liter)", 10)),
         grid(nf("ww_kw", "Stromaufnahme der Wärmepumpe (kW)", 0.1), nf("ww_cop", "Arbeitszahl (COP)", 0.1, "Wärme je kWh Strom; reiner Elektroboiler = 1."), nf("ww_patrone_kw", "E-Patrone (kW)", 0.5, "Für PV-Überschuss; leer = keine.", "keine"))],
-      "Wärmepumpen": ["Heizung", cb("heiz_enabled", "Nach Außentemperatur und Vorhersage planen", "braucht das Plugin Weather4Lox") + grid(nf("heiz_grenze", "Heizgrenze (°C)", 0.5, "Ab dieser Außentemperatur wird nicht mehr geheizt."), nf("heiz_puffer_h", "Haus hält die Wärme (h)", 1, "Fußbodenheizung eher 6–8, Heizkörper 2–3.")),
-        cb("heiz_luft", "Luft-Wärmepumpe", "braucht bei Kälte mehr Strom je kWh Wärme") + grid(nf("heiz_hub_k", "Sollwert verschieben um (K)", 0.5), nf("heiz_kw", "Stromaufnahme maximal (kW)", 0.1, "Leer = doppelter mittlerer Bedarf.", "automatisch"), tf("wp1_name", "Name Wärmepumpe 1"), tf("wp2_name", "Name Wärmepumpe 2"))],
-      "E-Autos": ["Autos", grid(tf("car1_name", "Name Auto 1"), nf("car1_kwh", "Akku Auto 1 (kWh)", 0.1), tf("car2_name", "Name Auto 2", "Mit Stellantis-Plugin automatisch."), nf("car2_kwh", "Akku Auto 2 (kWh)", 0.1), nf("car_kw", "Ladeleistung der Wallbox (kW)", 0.1)) + '<p class="sw-muted">Ladeziel und Abfahrtszeit stehen unter „Wann laden?“.</p>', ""],
+      "Wärmepumpen": ["Heizung", cb("heiz_enabled", "Nach Außentemperatur und Vorhersage planen", "braucht das Plugin Weather4Lox") + grid(nameField("wp1_name", "Name Wärmepumpe 1"), nameField("wp2_name", "Name Wärmepumpe 2"), nf("heiz_grenze", "Heizgrenze (°C)", 0.5, "Ab dieser Außentemperatur wird nicht mehr geheizt."), nf("heiz_puffer_h", "Haus hält die Wärme (h)", 1, "Fußbodenheizung eher 6–8, Heizkörper 2–3.")),
+        cb("heiz_luft", "Luft-Wärmepumpe", "braucht bei Kälte mehr Strom je kWh Wärme") + grid(nf("heiz_hub_k", "Sollwert verschieben um (K)", 0.5), nf("heiz_kw", "Stromaufnahme maximal (kW)", 0.1, "Leer = doppelter mittlerer Bedarf.", "automatisch"), "")],
+      "E-Autos": ["Autos", grid(nameField("car1_name", "Name Auto 1"), nf("car1_kwh", "Akku " + esc(NM.car1_name || "Auto 1") + " (kWh)", 0.1), nameField("car2_name", "Name Auto 2", "Leer = Name aus dem Stellantis-Plugin, Loxone oder der Gerätesuche."), nf("car2_kwh", "Akku " + esc(NM.car2_name || "Auto 2") + " (kWh)", 0.1), nf("car_kw", "Ladeleistung der Wallbox (kW)", 0.1)) + '<p class="sw-muted">Ladeziel und Abfahrtszeit stehen unter „Wann laden?“.</p>', ""],
       Anwesenheit: ["Anwesenheit", "", ""]
     };
     var form = el("<div></div>"), secs = {};
@@ -330,8 +357,10 @@
       var t = err ? "Ein Wert kommt nicht an" : got.length ? got.slice(0, 2).map(liveText).join(" · ") : rows.length ? "noch keine Werte" : "nicht eingerichtet";
       return tile(d, DEV[d][0], esc(t), err ? "warn" : got.length ? "on" : "");
     }
-    home.innerHTML = '<h2>Regeln</h2><div class="sw-tiles">'
-      + tile("laden", "Wann laden?", c.recommend_enabled ? "PV ab " + fnum(c.recommend_pv_surplus_w / 1000, 1) + " kW · Netz " + (fix ? "bis " + fnum(c.recommend_price_ct, 1) + " ct" : "zur günstigsten Zeit") : "Ladesignal aus", c.recommend_enabled ? "on" : "")
+    var auto = c.betriebsmodus === "autarkie";
+    home.innerHTML = '<h2>Betriebsmodus</h2><div class="sw-card"><div class="sw-seg" role="radiogroup" aria-label="Betriebsmodus"><label><input type="radio" name="b-mode" value="kosten"' + (auto ? "" : " checked") + '><span>Kostenoptimiert</span></label><label><input type="radio" name="b-mode" value="autarkie"' + (auto ? " checked" : "") + '><span>Max. Autarkie</span></label></div><p class="sw-muted" id="b-text"></p></div>'
+      + '<h2>Regeln</h2><div class="sw-tiles">'
+      + tile("laden", "Wann laden?", c.recommend_enabled ? "PV ab " + fnum(c.recommend_pv_surplus_w / 1000, 1) + " kW · Netz " + (auto ? "nur unter " + fnum(c.autarkie_min_soc) + " %" : fix ? "bis " + fnum(c.recommend_price_ct, 1) + " ct" : "zur günstigsten Zeit") : "Ladesignal aus", c.recommend_enabled ? "on" : "")
       + tile("preis", "Strompreis", (has("gesamt_ct") ? "jetzt " + fnum(val("gesamt_ct"), 1) + " ct · " : "") + esc(area ? area.name : "Netzgebiet wählen"), area && c.price_enabled ? "on" : "warn")
       + tile("prognose", "Prognose und Empfehlungen", c.consumption_enabled && c.advisor_enabled ? "eingeschaltet" : "teilweise aus", c.consumption_enabled && c.advisor_enabled ? "on" : "")
       + '</div><h2>Geräte</h2><div class="sw-tiles">' + Object.keys(DEV).map(devTile).join("") + "</div>"
@@ -362,8 +391,8 @@
       + '<div class="sw-btns"><button type="button" class="sw-btn" data-pv="1.4">1-phasig: ab 1,4 kW</button><button type="button" class="sw-btn" data-pv="4.1">3-phasig: ab 4,1 kW</button></div>'
       + '<p class="sw-muted">Überschuss = Einspeisung plus das, was die Autos gerade laden. 1,4 und 4,1 kW entsprechen 6 A, dem kleinsten Ladestrom der meisten Autos.</p></div>'));
     ladenSec.appendChild(el('<div class="sw-card sw-rule"><div class="sw-rulehead"><i>2</i><h3>Mit Netzstrom laden</h3><span class="sw-chip" id="r-pcchip"></span></div>'
-      + '<p>Reicht die Sonne nicht, wird aus dem Netz geladen:</p><div class="sw-seg" role="radiogroup" aria-label="Netzstrom"><label><input type="radio" name="r-mode" value="plan"' + (fix ? "" : " checked") + '><span>zur günstigsten Zeit</span></label><label><input type="radio" name="r-mode" value="fix"' + (fix ? " checked" : "") + "><span>bis zu einem festen Preis</span></label></div>"
-      + '<div id="r-fix">' + slider("r-pc", pMin, pMax, 0.5, pWish, "ct", "Netzbezug bis") + "</div>"
+      + '<div id="r-aut"><p>Im Modus „Max. Autarkie“ kommt Netzstrom nur bis zu diesem Ladestand ins Auto, zu den günstigsten Stunden vor der Abfahrt. Den Rest lädt die Sonne.</p>' + grid(nf("autarkie_min_soc", "Mindestladestand (%)", 5)) + '</div><div id="r-kost"><p>Reicht die Sonne nicht, wird aus dem Netz geladen:</p><div class="sw-seg" role="radiogroup" aria-label="Netzstrom"><label><input type="radio" name="r-mode" value="plan"' + (fix ? "" : " checked") + '><span>zur günstigsten Zeit</span></label><label><input type="radio" name="r-mode" value="fix"' + (fix ? " checked" : "") + "><span>bis zu einem festen Preis</span></label></div>"
+      + '<div id="r-fix">' + slider("r-pc", pMin, pMax, 0.5, pWish, "ct", "Netzbezug bis") + "</div></div>"
       + '<div class="sw-hours" id="r-hours"></div><p id="r-pctext"></p><p class="sw-muted" id="r-pchint"></p></div>'));
     ladenSec.appendChild(el('<div class="sw-card sw-rule"><div class="sw-rulehead"><i>3</i><h3>Fertig, wenn</h3></div>' + grid(nf("recommend_soc_target", "Ladeziel (%)", 5, "Darüber wird nicht mehr geladen."), tf("car_ready", "Abfahrt um (HH:MM)", "Bis dahin sucht der Ladeplan die günstigsten Stunden.")) + "</div>"));
     function num(id) { var x = parseFloat(String(form.querySelector("#" + id).value).replace(",", ".")); return isNaN(x) ? null : x; }
@@ -380,6 +409,11 @@
       form.querySelector("#r-pvtext").textContent = ueber == null ? "Noch keine Netzleistung gemessen." : ueber > 0 ? "Jetzt " + fnum(ueber, 1) + " kW Überschuss." : "Jetzt kein Überschuss, das Haus bezieht " + fnum(-ueber, 1) + " kW.";
       chip("r-pvchip", ueber == null || pv == null ? null : ueber >= pv);
       form.querySelector("#r-fix").hidden = !isFix;
+      var aut = form.querySelector('[name="b-mode"]:checked').value === "autarkie";
+      if (aut) isFix = false;
+      form.querySelector("#r-aut").hidden = !aut; form.querySelector("#r-kost").hidden = aut;
+      form.querySelector("#b-text").textContent = aut ? "So wenig Netzstrom wie möglich: Speicher, Warmwasser und Geräte folgen der Sonne. Autos laden aus dem Netz nur bis " + fnum(parseFloat(form.querySelector('[data-cfg="autarkie_min_soc"]').value) || 0) + " %."
+        : "So geringe Stromkosten wie möglich: Speicher und Autos laden auch günstigen Netzstrom, wenn es sich lohnt.";
       var on = function (h) { return isFix ? pc != null && h.ct <= pc : !!plan[h.ts]; }, picked = hours.filter(on), pad = Math.max(0.5, (cMax - cMin) * 0.12), lo = cMin - pad, span = cMax + pad - lo;
       function pct(ct) { return Math.max(0, Math.min(100, (ct - lo) / span * 100)); }
       form.querySelector("#r-hours").innerHTML = hours.length ? '<div class="sw-scale"><span>Strompreis je Stunde</span><span>' + fnum(cMin, 1) + " bis " + fnum(cMax, 1) + ' ct</span></div><div class="sw-bars" role="img" aria-label="Strompreis der nächsten Stunden, Ladestunden hervorgehoben">' + hours.map(function (h) {
@@ -388,14 +422,14 @@
       var t = !hours.length ? "Noch keine Strompreise vorhanden." : isFix ? (picked.length ? picked.length + " der nächsten " + hours.length + " Stunden: " + spansOf(picked) : "In den nächsten " + hours.length + " Stunden ist der Strom nie so günstig. Tiefster Preis: " + fnum(cMin, 1) + " ct.")
         : (picked.length ? "Geplant: " + spansOf(picked) : "Derzeit ist keine Ladung geplant, zum Beispiel weil kein Auto zuhause ist oder alle voll genug sind.");
       form.querySelector("#r-pctext").textContent = t;
-      form.querySelector("#r-pchint").textContent = isFix ? "Gesamtpreis mit Netz, Abgaben und USt. Jetzt " + fnum(val("gesamt_ct"), 1) + " ct." : "Das Plugin rechnet aus Ladestand, Abfahrtszeit und Preisen die günstigsten Stunden aus. Ohne Ladeplan gilt ersatzweise die Preisgrenze " + fnum(pc, 1) + " ct.";
+      form.querySelector("#r-pchint").textContent = isFix ? "Gesamtpreis mit Netz, Abgaben und USt. Jetzt " + fnum(val("gesamt_ct"), 1) + " ct." : "Das Plugin rechnet aus Ladestand, Abfahrtszeit und Preisen die günstigsten Stunden aus. " + (aut ? "" : "Ohne Ladeplan gilt ersatzweise die Preisgrenze " + fnum(pc, 1) + " ct.");
       chip("r-pcchip", hours.length ? on(hours[0]) : null);
     }
     form.addEventListener("input", function (e) {
       var s = e.target.getAttribute && e.target.getAttribute("data-slide");
       if (s) form.querySelector("#" + s).value = e.target.value;
       else if (e.target.id === "r-pv" || e.target.id === "r-pc") form.querySelector('[data-slide="' + e.target.id + '"]').value = e.target.value;
-      if (ladenSec.contains(e.target)) drawRules();
+      if (ladenSec.contains(e.target) || e.target.name === "b-mode") drawRules();
     });
     ladenSec.querySelectorAll("[data-pv]").forEach(function (b) { b.addEventListener("click", function () { var i = form.querySelector("#r-pv"); i.value = b.getAttribute("data-pv"); i.dispatchEvent(new Event("input", { bubbles: true })); }); });
     drawRules();
@@ -411,14 +445,29 @@
     }
     preisSec.appendChild(el(card("Bezug", sw('id="f-pe"', c.price_enabled, "Börsenpreise abrufen", "EPEX Spot Österreich über aWATTar") + sw('id="g-en"', c.grid_enabled, "Netzentgelte und Abgaben einrechnen")
       + grid(field("Netzgebiet", '<select class="sw-input" id="g-area"><option value="">– Netzgebiet wählen –</option>' + (T.gebiete || []).map(function (x) { return '<option value="' + esc(x.id) + '" data-ct="' + esc(x.netznutzung_ct) + '"' + (c.grid_area === x.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("") + "</select>", "Tarif laut E-Control, Stand " + esc(T.stand || "?")),
+        field("Stromlieferant", '<select class="sw-input" id="f-anb"><option value="">– eigene Werte –</option>' + (T.anbieter || []).map(function (x) { return '<option value="' + esc(x.id) + '"' + (c.anbieter === x.id ? " selected" : "") + ">" + esc(x.name + " – " + x.tarif) + "</option>"; }).join("") + "</select>", '<span id="f-anbinfo"></span>'),
+        nf("grundgebuehr_eur", "Grundgebühr (€ im Monat, netto)", 0.01, '<span id="f-gginfo"></span>'),
         pfl("f-ba", "Aufschlag deines Lieferanten (ct/kWh, netto)", 0.01, nn(c.bezug_aufschlag_ct, 0)))
       + '<div class="sw-btns"><button type="button" class="sw-btn" id="g-upd">Netzpreise aktualisieren</button></div>'
-      + more("Leistungspreis und Niedertarif", sw('id="g-snap"', c.grid_snap, "Zeitabhängigen Netz-Niedertarif berücksichtigen", "Sommer 10–16 Uhr, ab Oktober 2027 Winter 23–5 Uhr") + cb("power_tariff", "Abrechnung nach gemessener Leistung", "Leistungspreis statt Netzpauschale") + grid(nf("power_price_eur", "Leistungspreis (€ je kW und Monat, netto)", 0.01, "Leer = Wert des Netzgebiets.", "Gebiet")))
+      + more("Leistungspreis und Niedertarif", sw('id="g-snap"', c.grid_snap, "Zeitabhängigen Netz-Niedertarif berücksichtigen", "Sommer 10–16 Uhr, ab Oktober 2027 Winter 23–5 Uhr") + cb("power_tariff", "Abrechnung nach gemessener Leistung", "Nur einschalten, wenn schon heute ein Leistungspreis (€ je kW) auf deiner Netzrechnung steht. Das neue Netzentgelt ab 2027 bzw. 2028 gilt automatisch.") + grid(nf("power_price_eur", "Leistungspreis (€ je kW und Monat, netto)", 0.01, "Leer = Wert des Netzgebiets.", "Gebiet")))
       + more("Einzelne Werte von Hand", '<p class="sw-muted">Leere Felder übernehmen die Werte des Netzgebiets. Bitte mit deiner Netzabrechnung abgleichen.</p>' + grid(
         ovf("g-nn", "netznutzung_ct", "Netznutzung (ct/kWh, netto)", 0.01, area ? area.netznutzung_ct : "Gebiet"), ovf("g-nv", "netzverlust_ct", "Netzverlust (ct/kWh)", 0.01, nn(T.netzverlust_default_ct, 0.5)), ovf("g-ea", "elektrizitaetsabgabe_ct", "Elektrizitätsabgabe (ct/kWh)", 0.01, nn(tab.elektrizitaetsabgabe_ct, 0)),
         ovf("g-of", "oekostrom_foerderbeitrag_ct", "Ökostrom-Förderbeitrag (ct/kWh)", 0.001, nn(tab.oekostrom_foerderbeitrag_ct, 0)), ovf("g-ga", "gebrauchsabgabe_ct", "Gebrauchsabgabe (ct/kWh)", 0.01, nn(tab.gebrauchsabgabe_ct, 0)), ovf("g-me", "messentgelt_monat_eur", "Messentgelt (€/Monat)", 0.01, nn(tfx.messentgelt_monat_eur, 0)),
         ovf("g-gp", "grundpauschale_jahr_eur", "Grundpauschale (€/Jahr)", 0.01, nn(tfx.grundpauschale_jahr_eur, 0)), ovf("g-op", "oekostrompauschale_jahr_eur", "Ökostrompauschale (€/Jahr)", 0.01, nn(tfx.oekostrompauschale_jahr_eur, 0)), pfl("f-bm", "USt (%)", 0.1, nn(c.bezug_mwst_pct, 20)))))));
-    preisSec.appendChild(el(card("Lieferung", grid(pfl("f-la", "Auf-/Abschlag (ct/kWh)", 0.01, nn(c.lieferung_aufschlag_ct, 0), "Abschlag mit Minus, z. B. Vermarktungsentgelt."), pfl("f-lf", "Anteil am Börsenpreis (Faktor)", 0.01, nn(c.lieferung_faktor, 1), "1 = voller Börsenpreis.")))));
+    preisSec.appendChild(el(card("Lieferung", grid(pfl("f-la", "Auf-/Abschlag (ct/kWh)", 0.01, nn(c.lieferung_aufschlag_ct, 0), "Abschlag mit Minus, z. B. Vermarktungsentgelt."), pfl("f-lf", "Anteil am Börsenpreis (Faktor)", 0.01, nn(c.lieferung_faktor, 1), "1 = voller Börsenpreis."), nf("lieferung_grund_eur", "Grundgebühr (€ im Monat)", 0.01, "Wird vom Erlös abgezogen.")))));
+    var MON = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+    preisSec.appendChild(el(card("Abrechnung", grid(field("Abrechnungsjahr beginnt im", '<select class="sw-input" id="f-rm">' + MON.map(function (m, i) { return '<option value="' + (i + 1) + '"' + (c.rechnung_monat_start === i + 1 ? " selected" : "") + ">" + m + "</option>"; }).join("") + "</select>", "Steht auf deiner Jahresabrechnung."),
+      nf("rechnung_bezug_kwh", "Netzbezug im Jahr (kWh)", 1, "Laut letzter Abrechnung; macht die Hochrechnung genauer.", "geschätzt"), nf("rechnung_lieferung_kwh", "Einspeisung im Jahr (kWh)", 1, "", "geschätzt")))));
+    function supplier(fill) {
+      var x = (T.anbieter || []).filter(function (a) { return a.id === form.querySelector("#f-anb").value; })[0], gg = form.querySelector('[data-cfg="grundgebuehr_eur"]');
+      if (x && fill) { gg.value = x.grund_eur; if (x.aufschlag_ct != null) form.querySelector("#f-ba").value = x.aufschlag_ct; }
+      form.querySelector("#f-anbinfo").textContent = x ? [x.aufschlag_ct == null ? "Aufschlag bitte vom Tarifblatt eintragen." : "", x.hinweis || "", "Stand " + datum(T.anbieter_stand) + ", bitte mit deinem Vertrag vergleichen."].filter(Boolean).join(" ") : "Auswahl trägt Grundgebühr und Aufschlag ein.";
+      var g = parseFloat(String(gg.value).replace(",", "."));
+      form.querySelector("#f-gginfo").textContent = g ? fnum(g * (1 + nn(c.bezug_mwst_pct, 20) / 100), 2) + " € mit USt" : "Steht auf dem Tarifblatt.";
+    }
+    form.querySelector("#f-anb").addEventListener("change", function () { supplier(true); });
+    form.querySelector('[data-cfg="grundgebuehr_eur"]').addEventListener("input", function () { supplier(false); });
+    supplier(false);
     var base = { ba: nn(c.bezug_aufschlag_ct, 0), bm: nn(c.bezug_mwst_pct, 20), lf: nn(c.lieferung_faktor, 1), la: nn(c.lieferung_aufschlag_ct, 0) };
     preisSec.appendChild(el(card("", more("Tarif-Zeitfenster" + ((c.price_windows || []).length ? " (" + c.price_windows.length + ")" : " (optional)"), '<p class="sw-muted">Eigene Auf- und Abschläge zu bestimmten Zeiten, z. B. 22:00 bis 06:00. Leere Felder übernehmen die Werte von oben, das erste passende Fenster gilt.</p><div id="pw-list"></div><button type="button" class="sw-btn" id="pw-add">+ Zeitfenster hinzufügen</button>'))));
     var pwList = preisSec.querySelector("#pw-list");
@@ -501,6 +550,7 @@
       var p = t.split("/"), w = DEVS.geraete[p[0]].werte[p[1]], r = form.querySelector('[data-src="' + key + '"]');
       function set(k, v) { r.querySelector('[data-q="' + k + '"]').value = v; }
       set("typ", "http"); set("adresse", w.adresse); set("feld", w.feld); set("faktor", w.faktor === 1 ? "" : String(w.faktor));
+      r.querySelector("[data-name]").setAttribute("data-name", DEVS.geraete[p[0]].name || "");
       sync(r); mark(); toast("Übernommen. Bitte speichern.");
     });
     ["#sw-host", "#sw-devs"].forEach(function (id) { form.querySelector(id).addEventListener("input", function (e) { e.stopPropagation(); }); });      // ändert noch keine Einstellung
@@ -523,7 +573,7 @@
         mqtt_enabled: on("f-mqtt"), topic: form.querySelector("#f-topic").value.trim(), price_enabled: on("f-pe"),
         bezug_aufschlag_ct: n("f-ba", 0), bezug_mwst_pct: n("f-bm", 20), lieferung_faktor: n("f-lf", 1), lieferung_aufschlag_ct: n("f-la", 0),
         grid_enabled: on("g-en"), grid_snap: on("g-snap"), grid_area: form.querySelector("#g-area").value, grid_override: {}, price_windows: [], quellen: {},
-        recommend_enabled: on("r-en"), recommend_price_mode: form.querySelector('[name="r-mode"]:checked').value, recommend_price_ct: n("r-pc", 20), recommend_pv_surplus_w: Math.round(n("r-pv", 1.4) * 1000)
+        recommend_enabled: on("r-en"), betriebsmodus: form.querySelector('[name="b-mode"]:checked').value, anbieter: form.querySelector("#f-anb").value, rechnung_monat_start: Number(form.querySelector("#f-rm").value), recommend_price_mode: form.querySelector('[name="r-mode"]:checked').value, recommend_price_ct: n("r-pc", 20), recommend_pv_surplus_w: Math.round(n("r-pv", 1.4) * 1000)
       };
       form.querySelectorAll("[data-ov]").forEach(function (x) { var v = parseFloat(x.value.replace(",", ".")); if (!isNaN(v)) cfg.grid_override[x.getAttribute("data-ov")] = v; });
       pwList.querySelectorAll(".sw-pwrow").forEach(function (row) {
@@ -535,7 +585,7 @@
       });
       form.querySelectorAll("[data-cfg]").forEach(function (x) { cfg[x.getAttribute("data-cfg")] = x.type === "checkbox" ? x.checked : (x.type === "number" ? (x.value.trim() || 0) : x.value.trim()); });
       form.querySelectorAll(".sw-src").forEach(function (r) {
-        var q = {}; r.querySelectorAll("[data-q]").forEach(function (x) { q[x.getAttribute("data-q")] = x.value.trim(); });
+        var q = { name: r.querySelector("[data-name]").getAttribute("data-name") }; r.querySelectorAll("[data-q]").forEach(function (x) { q[x.getAttribute("data-q")] = x.value.trim(); });
         q.teile = [];
         r.querySelectorAll(".sw-part").forEach(function (p) {
           if (p.getAttribute("data-uuid")) q.teile.push({ ms: p.getAttribute("data-ms"), uuid: p.getAttribute("data-uuid"), aus: p.querySelector("[data-p=aus]").value, name: p.querySelector("[data-p=name]").value });

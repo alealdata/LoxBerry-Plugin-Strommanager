@@ -56,6 +56,10 @@ def compute(values, cfg):
     plan = [g("auto%d_laden_jetzt" % i) for i in (1, 2) if g("auto%d_laden_jetzt" % i) is not None]
     if plan and cfg.get("recommend_price_mode") != "fix":                                                  # der Ladeplan kennt die Preise der nächsten Stunden
         cheap = any(plan)
+    autark = cfg.get("betriebsmodus") == "autarkie"
+    if autark:                                                # Netzstrom nur bis zum Mindestladestand, zu den Stunden des Ladeplans
+        low = any(s < cfg.get("autarkie_min_soc", 40.0) for s in home)
+        cheap = low and (any(plan) if plan else True)
 
     if not need:
         level, quelle, grund = 0, "", "Autos auf Zielladung" if home else "kein Auto zuhause"
@@ -63,6 +67,10 @@ def compute(values, cfg):
         level, quelle, grund = 2, "PV", "PV-Überschuss"
     elif cheap and g("last_stufe") == 2:
         level, quelle, grund = 0, "", "warten – Bezugsgrenze erreicht"
+    elif cheap and autark:
+        level, quelle, grund = 1, "Netz", "unter dem Mindestladestand"
+    elif autark:
+        level, quelle, grund = 0, "", "warten auf Sonnenstrom"
     elif cheap:
         level, quelle = 1, "Netz"
         grund = ("günstiger Strom (%.1f ct)" % price).replace(".", ",") if price is not None else "günstiger Strom"

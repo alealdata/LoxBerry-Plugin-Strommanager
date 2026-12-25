@@ -95,13 +95,29 @@ def advice_card(tips):
 
 def charts_card(pics):
     out = ""
-    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
+    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
         if pics.get(key):
             out += '<section class="card flow %s"><h2>%s</h2>%s</section>' % (cls, head, pics[key])
     return out
 
 
-def storage_card(v):
+def bill_card(b):
+    """Stromrechnung: Monat und Abrechnungsjahr"""
+    if not b:
+        return ""
+    m, y = b["monat"], b.get("jahr")
+    main = [("%s (Prognose)" % m["name"], m["summe"], "xl")] + ([("Jahr %s bis %s" % (y["von"], y["bis"]), y["summe"], "fig")] if y else [])
+    facts = [("bisher", b["bisher"]["summe"]), ("davon Grundgebühr und Netz", m["grund"] + m["netz"] + m["leistung"]), ("Einspeisung im Monat", m["erloes"])]
+    if y:
+        facts.append(("Einspeisung im Jahr", y["erloes"]))
+    if b.get("folgejahr"):
+        facts.append(("Folgejahr", b["folgejahr"]["summe"]))
+    return ('<section class="card flow"><h2>Stromrechnung</h2><div class="two">%s</div><div class="facts">%s</div><p class="lab">Mit allen Gebühren und USt. %s&nbsp;%% des Jahres gemessen, der Rest ist hochgerechnet.</p></section>'
+            % ("".join('<div><div class="lab">%s</div><div class="%s" style="color:var(--import)">%s</div></div>' % (a, c, num(x, 0, "€")) for a, x, c in main),
+               "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, num(x, 0, "€")) for a, x in facts), num(y["gemessen"] if y else 0)))
+
+
+def storage_card(v, names=None):
     """Lastmanager und Warmwasserspeicher"""
     g, out = v.get, ""
 
@@ -120,7 +136,7 @@ def storage_card(v):
         out += card("Lastmanager", facts, exp / limit * 100 if limit else None, note)
     if g("ww_temp") is not None:
         facts = [("Temperatur", num(g("ww_temp"), 1, "°C")), ("nutzbar", num(g("ww_waerme_kwh"), 1, "kWh")), ("reicht noch", num(g("ww_reicht_h"), 0, "h"))]
-        out += card("Warmwasserspeicher", facts, g("ww_fuellung_proz"), "Beste Heizzeit: %s" % g("ww_zeit") if g("ww_zeit") else "")
+        out += card(escape((names or {}).get("ww_name") or "Warmwasserspeicher"), facts, g("ww_fuellung_proz"), "Beste Heizzeit: %s" % g("ww_zeit") if g("ww_zeit") else "")
     if g("heiz_noetig"):
         facts = [("außen, tiefster Wert 24 h", num(g("aussen_min_24h"), 0, "°C")), ("Strombedarf 24 h", num(g("heiz_bedarf_24h_kwh"), 1, "kWh"))]
         out += card("Heizung", facts, None, {0: "Absenken möglich.", 2: "Jetzt vorheizen."}.get(g("heiz_modus"), "Vorheizen: %s" % g("heiz_zeit") if g("heiz_zeit") else "Normalbetrieb."))
@@ -236,7 +252,7 @@ def recommend_card(v):
             % ("".join(main), grund))
 
 
-def render(v, fetched, now, error="", labels=None, pics=None, tips=None):
+def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
            '<meta name="robots" content="noindex"><meta http-equiv="refresh" content="300"><title>Strommanager</title><style>%s</style></head>\n<body><main>' % CSS,
@@ -246,8 +262,9 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None):
     out.append(advice_card(tips))
     out.append(energy_card(v, (pics or {}).get("fluss")))
     out.append(recommend_card(v))
-    out.append(storage_card(v))
+    out.append(storage_card(v, names))
     out.append(price_card(v))
+    out.append(bill_card(bill))
     out.append(consumption_card(v, labels))
     out.append(charts_card(pics or {}))
     out.append(stats_card(v))
