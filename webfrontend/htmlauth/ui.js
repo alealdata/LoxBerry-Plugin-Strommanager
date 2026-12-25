@@ -150,9 +150,12 @@
         hn.push("Gelernt aus " + fnum(val("heiz_tage")) + " Tagen" + (HK.loxone ? " der Zähleraufzeichnung in Loxone" : "") + ": Unter " + fnum(val("heiz_grenze_gelernt"), 1) + " °C braucht die Heizung je Grad und Tag " + fnum(val("heiz_je_grad_kwh"), 1) + " kWh Strom, im Mittel auf " + fnum(val("heiz_abw_kwh"), 1) + " kWh genau.");
         if (wo != null && Math.abs(wo) >= 10) hn.push("Die letzten 7 Tage lagen " + fnum(Math.abs(wo)) + " % " + (wo > 0 ? "über" : "unter") + " der Kennlinie; die Prognose ist daran angepasst.");
       } else hn.push("Strombedarf vorerst aus dem Verbrauchstrend geschätzt; nach sieben Tagen mit Messwerten der Wärmepumpe wird er genauer." + (HK.fehler ? " (" + HK.fehler + ")" : ""));
+      if (HK.estrich) hn.push(val("estrich_gemessen") ? "Estrich-Füllstand aus Vorlauf und Rücklauf gemessen: 0 % ist die normale Temperatur bei diesem Wetter, darüber ist Wärme gespeichert."
+        : HK.estrich.stunden < HK.estrich.von ? "Estrich-Füllstand vorerst berechnet. Das Plugin lernt noch, wie warm der Estrich normal ist (" + fnum(HK.estrich.stunden) + " von " + fnum(HK.estrich.von) + " Heizstunden)."
+          : "Estrich-Füllstand gerade berechnet: Vorlauf und Rücklauf liefern keinen brauchbaren Wert, zum Beispiel während der Warmwasserbereitung.");
       if (val("heiz_vorheizen_kwh")) hn.push("Zum Vorheizen des Estrichs sind " + fnum(val("heiz_vorheizen_kwh"), 1) + " kWh Strom eingeplant.");
       wrap.appendChild(card("Heizung", figs(fig("Außen jetzt", "temperatur", 1, "°C"), fig("Tiefster Wert 24 h", "aussen_min_24h", 1, "°C"), fig("Mittel 24 h", "aussen_mittel_24h", 1, "°C"), fig("Strombedarf 24 h", "heiz_bedarf_24h_kwh", 1, "kWh"), fig("Strombedarf morgen", "heiz_bedarf_morgen_kwh", 1, "kWh"),
-          fig("Strom gestern", "heiz_gestern_kwh", 1, "kWh"), fig("Strom seit 1. Juli", "heiz_saison_kwh", 0, "kWh"), fig("Im Estrich gespeichert", "estrich_kwh", 1, "kWh"))
+          fig("Strom gestern", "heiz_gestern_kwh", 1, "kWh"), fig("Strom seit 1. Juli", "heiz_saison_kwh", 0, "kWh"), fig("Vorlauf", "heiz_vorlauf_temp", 1, "°C"), fig("Rücklauf", "heiz_ruecklauf_temp", 1, "°C"), fig("Estrich", "estrich_temp", 1, "°C"), fig("Estrich Füllstand", "estrich_proz", 0, "%"), fig("Im Estrich gespeichert", "estrich_kwh", 1, "kWh"))
         + (ch.heizung ? '<h4>Strombedarf je Tag nach Außentemperatur</h4><div class="sw-pch">' + ch.heizung + "</div>" : "")
         + '<p class="sw-muted">' + hn.map(esc).join("<br>") + "</p>"));
     }
@@ -284,7 +287,7 @@
     function more(title, inner) { return '<details class="sw-more"><summary>' + title + "</summary>" + inner + "</details>"; }
     function card(title, inner) { return '<div class="sw-card">' + (title ? "<h3>" + title + "</h3>" : "") + inner + "</div>"; }
     var HINT = { grid: "Energieflussmonitor „Gpwr“", load: "Energieflussmonitor „Cpwr“", pv: "Energieflussmonitor „Ppwr“", limit: "derselbe Wert, der am Lastmanager „MaxP“ anliegt; geht nur, wenn unten keine eigene Grenze eingetragen ist",
-      ww: "Fühler im Warmwasserspeicher", wwpower: "Zähler der Warmwasser-Wärmepumpe bzw. E-Patrone", wp1: "Zähler der Wärmepumpe", autos: "Wallbox Manager „Cp“; trennt Autoladen genau vom Hausverbrauch", presence: "Baustein „Präsenz Zentral“" };
+      ww: "Fühler im Warmwasserspeicher", wwpower: "Zähler der Warmwasser-Wärmepumpe bzw. E-Patrone", wp1: "Zähler der Wärmepumpe", heizvl: "Fühler im Vorlauf; bei stehender Umwälzpumpe ist der Wert ohne Aussage", heizrl: "Fühler im Rücklauf; reicht auch alleine für den Estrich-Füllstand", autos: "Wallbox Manager „Cp“; trennt Autoladen genau vom Hausverbrauch", presence: "Baustein „Präsenz Zentral“" };
     var TYPES = { baustein: "Loxone: Baustein auswählen", loxone: "Loxone: Virtueller Ausgang", mqtt: "MQTT-Topic", http: "HTTP-Adresse (z. B. Shelly)", stellantis: "Plugin Stellantis", aus: "nicht verwenden" };
     function liveText(q) { var L = live[q.key]; return L ? (q.key === "presence" || /^home/.test(q.key) ? (L.v > 0 ? "ja" : "nein") : fnum(L.v, q.unit === "kW" ? 2 : q.unit === "°C" ? 1 : 0) + " " + q.unit) : ""; }
 
@@ -384,7 +387,7 @@
         grid(nf("ww_kw", "Stromaufnahme der Wärmepumpe (kW)", 0.1), nf("ww_cop", "Arbeitszahl (COP)", 0.1, "Wärme je kWh Strom; reiner Elektroboiler = 1."), nf("ww_patrone_kw", "E-Patrone (kW)", 0.5, "Für PV-Überschuss; leer = keine.", "keine"))],
       "Wärmepumpen": ["Heizung", cb("heiz_enabled", "Nach Außentemperatur und Vorhersage planen", "braucht das Plugin Weather4Lox") + grid(nameField("wp1_name", "Name Wärmepumpe 1"), nameField("wp2_name", "Name Wärmepumpe 2"), nf("heiz_grenze", "Heizgrenze (°C)", 0.5, has("heiz_grenze_gelernt") ? "Aus dem Zähler gelernt: " + fnum(val("heiz_grenze_gelernt"), 1) + " °C. Der eigene Wert gilt nur ohne Messwerte." : "Ab dieser Außentemperatur wird nicht mehr geheizt."), nf("heiz_puffer_h", "Haus hält die Wärme (h)", 1, "Fußbodenheizung eher 6–8, Heizkörper 2–3.")),
         cb("heiz_luft", "Luft-Wärmepumpe", "braucht bei Kälte mehr Strom je kWh Wärme") + grid(nf("heiz_hub_k", "Sollwert verschieben um (K)", 0.5), nf("heiz_kw", "Stromaufnahme maximal (kW)", 0.1, "Leer = aus dem Zähler gelernt.", "automatisch"), nf("heiz_cop", "Arbeitszahl (COP)", 0.1, "Wärme je kWh Strom."),
-          nf("estrich_m2", "Beheizte Estrichfläche (m²)", 5, "Damit rechnet das Plugin, wie viel Wärme der Boden aufnimmt; leer = aus den Stunden oben.", "unbekannt"), nf("estrich_cm", "Estrichdicke (cm)", 0.5))],
+          nf("estrich_m2", "Beheizte Estrichfläche (m²)", 5, "Damit rechnet das Plugin, wie viel Wärme der Boden aufnimmt; leer = aus den Stunden oben. Den Füllstand misst es mit Vorlauf und Rücklauf.", "unbekannt"), nf("estrich_cm", "Estrichdicke (cm)", 0.5))],
       "E-Autos": ["Autos", grid(nameField("car1_name", "Name Auto 1"), nf("car1_kwh", "Akku " + esc(NM.car1_name || "Auto 1") + " (kWh)", 0.1), nameField("car2_name", "Name Auto 2", "Leer = Name aus dem Stellantis-Plugin, Loxone oder der Gerätesuche."), nf("car2_kwh", "Akku " + esc(NM.car2_name || "Auto 2") + " (kWh)", 0.1), nf("car_kw", "Ladeleistung der Wallbox (kW)", 0.1)) + '<p class="sw-muted">Ladeziel und Abfahrtszeit stehen unter „Wann laden?“.</p>', ""],
       Anwesenheit: ["Anwesenheit", "", ""]
     };

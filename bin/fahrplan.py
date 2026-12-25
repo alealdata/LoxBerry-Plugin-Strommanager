@@ -11,6 +11,7 @@ FARBE = {1: "#5fc043", 2: "#a3cf8f", 3: "#f0cd97", 4: "#eba53c"}
 W, L, R = 720, 8, 8
 CSS = (".fp .s1{fill:#eba53c}.fp .s2{fill:#5fc043}.fp .s3{fill:#808086}.fp .tr{fill:var(--ch-grid)}.fp .nm{fill:var(--ink);font-size:13px;font-weight:600}.fp .in{fill:#000;font-weight:600}"
        ".fp .lv{fill:none;stroke:#fff;stroke-width:2;stroke-linejoin:round}.fp .lb{fill:none;stroke:#000;stroke-opacity:.45;stroke-width:5;stroke-linejoin:round}.fp .rd{stroke:#fff;stroke-width:1.5;stroke-dasharray:2 2;fill:none}"
+       ".fp .pv{fill:#5fc043;fill-opacity:.35;stroke:none}.fp .pl{fill:none;stroke:#5fc043;stroke-width:2}.fp .hl{fill:none;stroke:#eba53c;stroke-width:1.5}"
        ".fp .top{stroke:#fff;stroke-width:1.5;stroke-dasharray:6 4;fill:none}")
 
 
@@ -97,8 +98,17 @@ def build(hours, plan, values, cfg, names, battery, ready_ts, water, now):
     return lanes
 
 
+def sun(hours, now):
+    """[(day, kWh from PV still to come)] for the days of the plan"""
+    out, today = {}, datetime.date.fromtimestamp(now)
+    for h in hours:
+        d = "heute noch" if datetime.date.fromtimestamp(h["ts"]) == today else "morgen"
+        out[d] = out.get(d, 0.0) + h["pv"] * h["part"]
+    return list(out.items())
+
+
 def chart(hours, lanes, plan, zones, now, limit=None):
-    """SVG: price zones, one lane per device with its level as line, highest quarter hour per hour at the bottom"""
+    """SVG: price zones, PV forecast against the house, one lane per device with its level as line, highest quarter hour per hour at the bottom"""
     if len(hours) < 3 or not lanes:
         return ""
     t0, n = hours[0]["ts"], len(hours)
@@ -106,7 +116,8 @@ def chart(hours, lanes, plan, zones, now, limit=None):
     x = lambda ts: L + max(0.0, min(n, (ts - t0) / 3600.0)) * pw  # noqa: E731
     lane_h, track, y = 52, 26, 20
     total, house = plan.get("last_kw") or {}, plan.get("haus_kw") or {}
-    y_lanes = y + 34
+    pv_h = 56 if any(h["pv"] > 0.05 for h in hours) else 0               # panel only with a forecast
+    y_lanes = y + 34 + (pv_h + 28 if pv_h else 0)
     y_bar = y_lanes + lane_h * len(lanes) + 20
     bar_h = 84
     height = y_bar + bar_h + 22
@@ -122,6 +133,17 @@ def chart(hours, lanes, plan, zones, now, limit=None):
             o.append('<rect x="%.1f" y="%d" width="%.1f" height="20" rx="4" fill="%s"/>' % (a + 1, y, b - a - 2, FARBE[z["stufe"]]))
             if b - a > 34:
                 o.append('<text class="in" x="%.1f" y="%d" text-anchor="middle">%s ct</text>' % ((a + b) / 2, y + 14, _de(z["ct"], 0)))
+    if pv_h:
+        foot = y_lanes - 8
+        most = max(max(h["pv"], h["load"]) for h in hours)
+
+        def steps(key):                                                  # power is constant within an hour
+            return " ".join("%.1f,%.1f %.1f,%.1f" % (max(x(h["ts"]), x(now)), foot - h[key] / most * (pv_h - 3), x(h["ts"] + 3600), foot - h[key] / most * (pv_h - 3)) for h in hours)
+        o.append('<text class="nm" x="%d" y="%d">PV-Prognose<tspan dx="8" style="fill:var(--ch-ink);font-size:12px;font-weight:400">%s, bis %s kW; Haus bis %s kW</tspan></text>'
+                 % (L, foot - pv_h - 5, ", ".join("%s %s kWh" % (d, _de(e)) for d, e in sun(hours, now)), _de(max(h["pv"] for h in hours)), _de(max(h["load"] for h in hours))))
+        o.append('<rect class="tr" x="%d" y="%d" width="%d" height="%d" rx="4" style="fill-opacity:.7"/>' % (L, foot - pv_h, W - L - R, pv_h))
+        o.append('<polygon class="pv" points="%.1f,%d %s %.1f,%d"/><polyline class="hl" points="%s"/><polyline class="pl" points="%s"/>'
+                 % (x(now), foot, steps("pv"), x(hours[-1]["ts"] + 3600), foot, steps("load"), steps("pv")))
     for i, la in enumerate(lanes):
         top = y_lanes + i * lane_h + 18
         o.append('<text class="nm" x="%d" y="%d">%s<tspan dx="8" style="fill:var(--ch-ink);font-size:12px;font-weight:400">%s</tspan></text>' % (L, top - 5, escape(la["name"]), escape(la["info"])))
@@ -165,6 +187,8 @@ def chart(hours, lanes, plan, zones, now, limit=None):
     for h in hours:
         d = datetime.datetime.fromtimestamp(h["ts"])
         tip = [d.strftime("%d.%m. %H:00"), "Bezug %s ct, höchstens %s kW" % (_de(h.get("echt", (h["bezug"],))[0]), _de(max(0.0, total.get(h["ts"], 0.0))))]
+        if pv_h:
+            tip.append("PV-Prognose %s kW, Haus %s kW" % (_de(h["pv"]), _de(h["load"])))
         for la in lanes:
             t = []
             if h["ts"] in la["h"]:
@@ -177,6 +201,8 @@ def chart(hours, lanes, plan, zones, now, limit=None):
                 tip.append("%s: %s" % (la["name"], ", ".join(t)))
         o.append('<rect class="hit" x="%.1f" y="%d" width="%.2f" height="%d"><title>%s</title></rect>' % (x(h["ts"]), y, pw, base - y, escape("\n".join(tip))))
     legend = "".join('<span><i style="background:%s"></i>%s</span>' % c for c in (("#eba53c", "mit Netzstrom"), ("#5fc043", "mit Sonnenstrom"), ("#808086", "Haus bzw. Speicher versorgt das Haus"), ("#fff", "Füllstand")))
+    if pv_h:
+        legend += '<span><i style="background:#eba53c;height:2px"></i>Hausverbrauch (Linie bei PV-Prognose)</span>'
     if limit:
         legend += "<span>gestrichelt = Grenze %s kW</span>" % _de(limit)
     return '<div class="ch fp"><div class="chl">%s</div>%s</svg></div>' % (legend, "".join(o))

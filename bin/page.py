@@ -196,7 +196,7 @@ def storage_card(v, names=None):
         out += card(escape((names or {}).get("ww_name") or "Warmwasserspeicher"), facts, g("ww_fuellung_proz"), "Beste Heizzeit: %s" % g("ww_zeit") if g("ww_zeit") else "")
     if g("heiz_noetig"):
         facts = [("außen, tiefster Wert 24 h", num(g("aussen_min_24h"), 0, "°C")), ("Strombedarf 24 h", num(g("heiz_bedarf_24h_kwh"), 1, "kWh"))]
-        facts += [(a, num(g(k), d, u)) for a, k, d, u in (("Strom gestern", "heiz_gestern_kwh", 1, "kWh"), ("je Grad kälter", "heiz_je_grad_kwh", 1, "kWh"), ("im Estrich gespeichert", "estrich_kwh", 1, "kWh")) if g(k) is not None]
+        facts += [(a, num(g(k), d, u)) for a, k, d, u in (("Strom gestern", "heiz_gestern_kwh", 1, "kWh"), ("je Grad kälter", "heiz_je_grad_kwh", 1, "kWh"), ("Vorlauf", "heiz_vorlauf_temp", 1, "°C"), ("Rücklauf", "heiz_ruecklauf_temp", 1, "°C"), ("Estrich", "estrich_temp", 1, "°C"), ("Estrich Füllstand", "estrich_proz", 0, "%"), ("im Estrich gespeichert", "estrich_kwh", 1, "kWh")) if g(k) is not None]
         out += card("Heizung", facts, None, {0: "Absenken möglich.", 2: "Jetzt vorheizen."}.get(g("heiz_modus"), "Vorheizen: %s" % g("heiz_zeit") if g("heiz_zeit") else "Normalbetrieb."))
     return out
 

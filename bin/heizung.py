@@ -55,7 +55,7 @@ def demand(temp, k, cfg):
 def capacity(cfg, mean):
     """heat the screed takes, same unit as demand(); mean = mean demand per hour"""
     if cfg.get("estrich_m2"):
-        return float(cfg["estrich_m2"]) * float(cfg["estrich_cm"]) * ESTRICH_KWH * float(cfg["heiz_hub_k"]) / float(cfg["heiz_cop"])
+        return float(cfg["estrich_m2"]) * float(cfg["estrich_cm"]) * ESTRICH_KWH * float(cfg.get("estrich_k") or cfg["heiz_hub_k"]) / float(cfg["heiz_cop"])
     return float(cfg["heiz_puffer_h"]) * mean
 
 
@@ -90,11 +90,11 @@ def plan(hours, temp, k, stock, cfg):
     return need, run
 
 
-def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, lauf=None, out=None, kw=None):
+def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, lauf=None, out=None, kw=None, messung=None):
     """hourly = {hour start: °C}; curve = heizbedarf.learn() or None; book keeps the stored heat between two runs; kw = measured power of the
-    heat pump. `out` gets the plan: {"h": {hour: kW}, "mehr": {hour: additional kW}, "pegel": [(ts, kWh heat)], "voll": kWh}. -> (values, tips)"""
+    heat pump; messung = level of the screed from estrich.compute(). `out` gets the plan: {"h": {hour: kW}, "mehr": {hour: additional kW}, "pegel": [(ts, kWh heat)], "voll": kWh}. -> (values, tips)"""
     v, tips = {}, []
-    cfg = dict(cfg, heiz_kw=cfg.get("heiz_kw") or kw or 0.0)
+    cfg = dict(cfg, heiz_kw=cfg.get("heiz_kw") or kw or 0.0, estrich_k=messung["hub"] if messung else None)
     temp = temperatures(hourly, measured, now)
     next24 = [t for ts, t in sorted(temp.items()) if ts < now + 86400]
     if len(next24) < 12:
@@ -124,7 +124,7 @@ def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, 
     stock = float(book.get("stand") or 0.0) + float(book.get("rate") or 0.0) * min(1.0, max(0.0, (now - (book.get("ts") or now)) / 3600.0))
     mean = sum(demand(temp[h["ts"]], k or 1.0, cfg) for h in rows) / len(rows) if rows else 0.0
     full_h = capacity(cfg, mean) / mean if mean > 0 else 0.0             # hours the full screed lasts
-    stock = min(full_h, max(0.0, stock))
+    stock = min(full_h, max(0.0, stock)) if messung is None else full_h * messung["anteil"]
     book.update({"stand": round(stock, 3), "rate": 0.0, "ts": int(now)})
     if len(rows) < 3 or not v["heiz_noetig"] or not cfg.get("heiz_puffer_h"):
         return v, tips

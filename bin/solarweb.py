@@ -29,6 +29,7 @@ sys.path.insert(0, BINDIR)
 import advisor  # noqa: E402
 import charts  # noqa: E402
 import consumption  # noqa: E402
+import estrich  # noqa: E402
 import einspeisung  # noqa: E402
 import fahrplan  # noqa: E402
 import heizbedarf  # noqa: E402
@@ -61,6 +62,7 @@ LBHOME = os.environ.get("LBHOMEDIR") or os.path.abspath(os.path.join(BINDIR, "..
 CONFIG = os.path.join(LBHOME, "config", "plugins", FOLDER, "solarweb.json")
 CONFIGDIR = os.path.dirname(CONFIG)
 DATADIR = os.path.join(LBHOME, "data", "plugins", FOLDER)
+UPGRADE = os.path.join(LBHOME, "data", "plugins", ".%s_upgrade" % FOLDER)
 TARIFE_BUNDLED = os.path.join(CONFIGDIR, "netztarife.json")        # shipped with the plugin
 TARIFE_DATA = os.path.join(DATADIR, "netztarife.json")            # updated online / overrides the bundled one
 TARIFE_URL = "https://raw.githubusercontent.com/alealdata/LoxBerry-Plugin-Strommanager/main/config/netztarife.json"
@@ -80,6 +82,7 @@ METER_KEEP = os.path.join(DATADIR, "meter.json")
 TOTALS = os.path.join(DATADIR, "totals.json")               # sums per day, kept for years
 TEMPERATURES = os.path.join(DATADIR, "temperatur.json")
 HEATING = os.path.join(DATADIR, "heizung.json")             # electricity of the heat pumps per day and hour
+SCREED = os.path.join(DATADIR, "estrich.json")              # hourly temperature of the screed
 COMPARE = os.path.join(DATADIR, "fahrplan.json")            # the plan of every hour, to compare it with the measurement
 WATER = os.path.join(DATADIR, "warmwasser.json")            # hourly temperature of the hot water
 LIVE_KEEP = os.path.join(DATADIR, "live.json")              # last value of each Loxone input (survives a reboot)
@@ -126,7 +129,7 @@ TOTAL_DAYS = 1100
 FRESH_S = 20 * 60                    # Loxone repeats its values; older = connection lost
 METER_KEEP_EVERY = 1800
 TEMP_EVERY = 6 * 3600
-FAST = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "autos")     # change all the time: not worth a write to the disk
+FAST = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "heizvl", "heizrl", "autos")     # change all the time: not worth a write to the disk
 TARIFE_EVERY = 7 * 86400
 MONTHS_PER_RUN = 3                    # exchange prices of past months: a few per run until the last 13 are there
 MONTHS_RETRY = 3600
@@ -224,7 +227,7 @@ def value_defs(cfg):
     if cfg.get("ww_enabled"):
         out += warmwasser.VALUES
     if cfg.get("heiz_enabled"):
-        out += heizung.VALUES + heizbedarf.VALUES + vergleich.VALUES
+        out += heizung.VALUES + estrich.VALUES + heizbedarf.VALUES + vergleich.VALUES
     if cfg.get("advisor_enabled"):
         out += advisor.defs(names) + steuerung.VALUES
     if cfg.get("recommend_enabled"):
@@ -842,6 +845,7 @@ def evaluate(cfg, last, values, now, force=False):
     t0, today = day_start(now), datetime.date.fromtimestamp(now)
     state, days, totals, basis = read_meter(cfg, last, now, read_sources(cfg, now))
     live = live_values(cfg, now)
+    screed_state = None
     held = lambda k, age=FRESH_S: vehicles.held(live, k, now, age)  # noqa: E731
     # measured now
     grid_now = held("grid")
@@ -952,8 +956,19 @@ def evaluate(cfg, last, values, now, force=False):
     if cfg.get("heiz_enabled"):
         hot = {ts for x in times if x[0] == "Warmwasser heizen" for ts in x[1]}
         warmth = plan.setdefault("heizung", {})
+        level = None
+        if quellen.typ(cfg, "heizrl") != "aus":
+            book, vl, rl, out_now = read_json(SCREED, {}) or {}, slow("heizvl"), slow("heizrl"), values.get("temperatur")
+            before_e, stored = json.dumps(book, sort_keys=True), kept.get("heizung") or {}
+            grenze = curve["g"] if curve else float(cfg["heiz_grenze"])
+            estrich.remember(book, estrich.screed(vl, rl) if quellen.typ(cfg, "heizvl") == "aus" or vl is not None else None, out_now, (stored.get("rate") or 0) > 0, now)
+            if json.dumps(book, sort_keys=True) != before_e:
+                write_json(SCREED, book)
+            evals, level, learned = estrich.compute(book, vl, rl, out_now, grenze, cfg["heiz_hub_k"], now)
+            values.update(evals, estrich_gemessen=int(level is not None))
+            screed_state = {"stunden": learned, "von": estrich.MIN_H}
         hvals, htips = heizung.compute(cfg, hourly, values.get("temperatur"), curve,
-                                      kept.setdefault("heizung", {}), [dict(r, platz=r["platz"] - float(cfg["ww_kw"])) if r["ts"] in hot and "platz" in r else r for r in rows], values, now, times, lauf, warmth, heizbedarf.power(warm))
+                                      kept.setdefault("heizung", {}), [dict(r, platz=r["platz"] - float(cfg["ww_kw"])) if r["ts"] in hot and "platz" in r else r for r in rows], values, now, times, lauf, warmth, heizbedarf.power(warm), level)
         values.update(hvals)
         if curve:
             pics["heizung"] = charts.heat_chart(curve, [("heute", mean), ("morgen", values.get("temperatur_morgen_mittel"))])
@@ -1008,7 +1023,7 @@ def evaluate(cfg, last, values, now, force=False):
         values.update(steuerung.wallbox(cfg, values, limit, plan, rows, blind, now))
     if status is not None:
         status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast), station=cfg.get("grid_area") in temperature.STATIONS)
-    return pics, ltips + tips, dict(status or {}, rechnung=bdetails, abwaegung=weighed, planung=planned, vergleich=done, heizkurve={"fehler": warm.get("fehler") or "", "loxone": bool(warm.get("bis"))} if heat_on else None, zonen=zones, gesehen=seen, eingaenge=live, ladeplan=sorted(t for t, kw in (plan.get("auto_kw") or {}).items() if kw > 0), quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
+    return pics, ltips + tips, dict(status or {}, rechnung=bdetails, abwaegung=weighed, planung=planned, vergleich=done, heizkurve={"fehler": warm.get("fehler") or "", "loxone": bool(warm.get("bis")), "estrich": screed_state} if heat_on else None, zonen=zones, gesehen=seen, eingaenge=live, ladeplan=sorted(t for t, kw in (plan.get("auto_kw") or {}).items() if kw > 0), quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
 
 
 def mqtt_details():
@@ -1171,12 +1186,22 @@ def template(kind, base=""):
 
 # ------------------------------------------------------------------ main
 
+def upgrading(now):
+    """A plugin update is running: preupgrade.sh has saved the settings, postupgrade.sh has not put them back yet"""
+    try:
+        return 0 <= now - os.path.getmtime(UPGRADE) < 900          # an update that broke off must not stop the plugin for good
+    except OSError:
+        return False
+
+
 def main():
     action = sys.argv[1] if len(sys.argv) > 1 else ""
     args = dict(a[2:].split("=", 1) for a in sys.argv[2:] if a.startswith("--") and "=" in a)
     setup_log()
     try:
-        if action in ("cron", "refresh"):
+        if action in ("cron", "refresh", "sample") and upgrading(time.time()):
+            r = {"ok": False, "error": "Das Plugin wird gerade aktualisiert"}
+        elif action in ("cron", "refresh"):
             r = update(force=action == "refresh")
         elif action == "save":
             with Lock():

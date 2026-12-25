@@ -191,6 +191,10 @@ def suggest(controls, cfg):
     put("ww", "", lambda c: c["t"] == "InfoOnlyAnalog" and c["e"].startswith("°") and has(c, "warmwasser", "boiler", "brauchwasser"))
     put("wwpower", "Pf", lambda c: c["t"] == "Meter" and has(c, "warmwasser", "boiler", "brauchwasser"))
     put("wp1", "Pf", lambda c: c["t"] == "Meter" and has(c, "heizung", "wärmepumpe") and not has(c, "warmwasser"))
+    warm = lambda c: c["t"] == "InfoOnlyAnalog" and c["e"].startswith("°") and not has(c, "warmwasser", "boiler", "brauchwasser", "soll", "solar", "wq", "quelle", "sole")  # noqa: E731
+    for fbh in (True, False):                                            # the circuit of the floor first, then any other
+        put("heizvl", "", lambda c: warm(c) and has(c, "vorlauf") and (not fbh or has(c, "fbh", "fußboden", "fussboden")))
+        put("heizrl", "", lambda c: warm(c) and has(c, "rücklauf", "ruecklauf") and (not fbh or has(c, "fbh", "fußboden", "fussboden")))
     put("autos", "Cp", lambda c: c["t"] == "WallboxManager")
     put("presence", "P", lambda c: c["t"] == "CentralPresence")
     for i in ("1", "2"):

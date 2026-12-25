@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(ROOT, "bin"))
 import advisor  # noqa: E402
 import charts  # noqa: E402
 import einspeisung  # noqa: E402
+import estrich  # noqa: E402
 import fahrplan  # noqa: E402
 import heizbedarf  # noqa: E402
 import heizung  # noqa: E402
@@ -1396,6 +1397,9 @@ def test_timetable_chart():
     import xml.dom.minidom
     xml.dom.minidom.parseString(svg)
     check("A&lt;b&gt;" in svg and "Grenze 8,0 kW" in svg and "versorgt das Haus" in svg, "chart")
+    check("PV-Prognose" in svg and svg.count('class="pv"') == 1 and "PV-Prognose 5,0 kW, Haus" in svg, "PV forecast in the timetable")
+    check(sum(e for _, e in fahrplan.sun(hrs, T0 + 60)) == 25.0 and "heute noch 25,0 kWh" in svg, "kWh of the forecast")
+    check("PV-Prognose" not in fahrplan.chart(_hours([10] * 20), lanes, p, None, T0), "no forecast, no curve")
     check(fahrplan.chart(hrs[:2], lanes, p, None, T0) == "" and fahrplan.chart(hrs, [], p, None, T0) == "", "nothing to draw")
     auto = advisor.compute(advisor.autark(hrs), 30, 10.0, {}, names, dict(cfg, betriebsmodus="autarkie"), T0)[2]
     check({k for _, k in auto["speicher_h"].values()} == {2, 3}, "self-sufficiency: battery without grid power")
@@ -1533,6 +1537,54 @@ def test_compare():
         e["bezug"] = [0.0] * 24
     check(vergleich.evaluate(book, days, now, names)["werte"]["plan_mehrkosten_eur"] == 0, "own sunshine costs nothing extra")
     check(vergleich.evaluate({}, days, now, names) is None, "nothing remembered yet")
+
+
+def test_screed():
+    s = estrich.screed
+    check(s(35, 30) == 28.5 and s(None, 30) == 30 and s(30, 30) == 30 and s(29, 30) == 30, "screed from flow and return")
+    check(s(55, 45) is None and s(50, 30) is None and s(35, None) is None and s(10, 10) is None and s(46, 40) is None, "hot water and cold pipes do not count")
+    line = lambda o: 30 - 0.5 * o  # noqa: E731
+    book, t = {}, T0 - 100 * 3600
+    for i in range(100):
+        o = 5 + 5 * ((i // 25) % 2)
+        estrich.remember(book, line(o) + (6 if i % 10 == 0 else 0), o, i % 10 == 0, t + i * 3600)
+    c = estrich.learn(book, 15.0)
+    check(c["n"] == 90 and -0.6 < c["b"] < -0.3 and abs(c["a"] + c["b"] * 7.5 - line(7.5)) < 0.8, "normal temperature learned, preheated hours left out: %s" % c)
+    check(estrich.learn(book, 4.0) is None and estrich.learn({}, 15.0) is None, "too little heating")
+    flat = {}
+    for i in range(60):
+        estrich.remember(flat, 28.0, 5.0, False, T0 + (i - 60) * 3600)
+    f = estrich.learn(flat, 15)
+    check(abs(f["b"] + 0.3) < 1e-6 and abs(f["a"] + f["b"] * 5 - 28) < 1e-6, "same weather all the time: usual slope")
+    level = lambda x, hub=2.0: estrich.compute(dict(flat, jetzt=[[T0 - 60, x]]), 33.0, 30.0, 5.0, 15, hub, T0)  # noqa: E731
+    v, m, n = level(29.0)
+    check(m == {"anteil": 0.5, "hub": 2.0} and v == {"heiz_vorlauf_temp": 33.0, "heiz_ruecklauf_temp": 30.0, "estrich_temp": 29.0} and n == 48, "half full: %s %s" % (v, m))
+    check(level(27)[1]["anteil"] == 0 and level(40)[1]["anteil"] == 1, "limits")
+    check(estrich.compute(dict(flat, jetzt=[[T0 - 7200, 29]]), None, None, 5.0, 15, 2, T0) == ({}, None, 48), "old value: not measured")
+    for i in range(5):
+        estrich.remember(flat, 28.0 + i, 5.0, False, T0 + i * 60)
+    check(estrich.compute(flat, None, 30, 5.0, 15, 2, T0 + 300)[0]["estrich_temp"] == 30.0 and flat["h"][str(T0)][2] == 5, "mean of the last hour")
+    curve, even = {"k": 2.4, "g": 15.0, "b": 0.0, "n": 30, "abw": 1.0, "punkte": []}, {T0 + i * 3600: 5.0 for i in range(48)}
+    cfg = dict(heizung.DEFAULTS, heiz_luft=False, estrich_m2=100)
+    run = lambda m: heizung.compute(cfg, even, None, curve, {"stand": 0.5}, _hours([20] * 14), {}, T0, [], {}, None, 3.0, m)[0]  # noqa: E731
+    w = run({"anteil": 0.5, "hub": 2.0})
+    check(w["estrich_proz"] == 50 and abs(w["estrich_kwh"] - 100 * 6.5 * 0.0056) < 0.06, "measured level counts, not the calculated: %s" % w)
+    check(run(None)["estrich_proz"] != 50, "without measurement calculated")
+    ctl = [{"ms": "1", "u": n, "n": n, "t": "InfoOnlyAnalog", "e": "°C", "s": "", "r": ""} for n in ("WP Temp WQ Ein", "Solar Vorlauf", "Vorlauf Soll", "WP Temp Vorlauf", "WP Temp Ruecklauf", "FBH Rücklauf")]
+    p = loxone.suggest(ctl, {})
+    check(p["heizvl"]["u"] == "WP Temp Vorlauf" and p["heizrl"]["u"] == "FBH Rücklauf", "proposals for flow and return: %s" % p)
+    check(quellen.typ({}, "heizrl") == "aus", "not used until chosen")
+
+
+def test_upgrade_pause():
+    now = time.time()
+    check(not solarweb.upgrading(now), "no update running")
+    os.makedirs(solarweb.UPGRADE)
+    try:
+        check(solarweb.upgrading(time.time() + 1), "pause while the settings are saved away")
+        check(not solarweb.upgrading(time.time() + 1000), "an update that broke off does not stop the plugin")
+    finally:
+        os.rmdir(solarweb.UPGRADE)
 
 
 def main():

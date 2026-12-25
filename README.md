@@ -24,7 +24,7 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 | PV | `pv` Leistung |
 | Speicher | `soc` Ladestand |
 | Warmwasser | `ww` Temperatur, `wwpower` Leistung |
-| Wärmepumpen | `wp1`, `wp2` Leistung |
+| Wärmepumpen | `wp1`, `wp2` Leistung, `heizvl` Vorlauf, `heizrl` Rücklauf |
 | E-Autos | `soc1`, `home1`, `soc2`, `home2`, `autos` Ladeleistung |
 | Anwesenheit | `presence`, `persons` |
 
@@ -90,6 +90,8 @@ Aus Inhalt, Mindest- und Höchsttemperatur berechnet das Plugin die gespeicherte
 Mit der Stundenvorhersage aus **Weather4Lox** (an den aktuellen Messwert angeglichen) berechnet das Plugin den Strombedarf der Heizung je Stunde, für 24 Stunden und für morgen.
 
 **Heizkennlinie:** Je Tag gehört zum gemessenen Strom der Wärmepumpe (kWh) das Tagesmittel der Außentemperatur. Daraus lernt das Plugin, unter welcher Temperatur geheizt wird (`heiz_grenze_gelernt`) und wie viel Strom jedes Grad kälter kostet (`heiz_je_grad_kwh`). Die Prognose wird mit den letzten sieben Tagen abgeglichen. Zeichnet der gewählte Loxone-Zähler seinen Stand auf (Statistik), werden die letzten Monate einmal übernommen und danach täglich ergänzt. Sonst dauert das Lernen sieben Tage; bis dahin gilt der Wert aus dem Verbrauchstrend. Mit Kennlinie rechnet auch die Verbrauchsprognose die Heizung getrennt vom übrigen Haus.
+
+**Estrich-Füllstand messen:** Mit Vorlauf und Rücklauf als Quelle misst das Plugin den Füllstand (`estrich_proz`, `estrich_temp`): Estrich ≈ Rücklauf − 0,3 × (Vorlauf − Rücklauf), Mittel der letzten Stunde. Aus 48 Heizstunden lernt es, wie warm der Estrich bei welchem Wetter normal ist; das sind 0 %. Bis dahin und bei unbrauchbaren Werten, etwa während der Warmwasserbereitung, wird gerechnet (`estrich_gemessen` = 0). Die Umwälzpumpe muss laufen, sonst misst der Fühler die Luft im Technikraum.
 
 **Estrich als Speicher:** Der Fahrplan zeigt die Heizleistung je Stunde und die zusätzlich im Estrich gespeicherte Wärme (`estrich_kwh`). Mit Fläche und Dicke wird die Speichermenge berechnet (rund 0,036 kWh je m² und Grad bei 6,5 cm), sonst aus „Haus hält die Wärme". Vorheizen zählt mit der gemessenen Leistung der Wärmepumpe zur Viertelstundenspitze. Bei Luft-Wärmepumpen zählt auch, dass sie bei milder Luft weniger Strom brauchen (angenommen 2,7 % je Grad).
 

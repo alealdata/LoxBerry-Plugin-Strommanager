@@ -28,6 +28,8 @@ KEYS = [
     ("wwpower", "Warmwasser", "Leistung Warmwasserbereitung", "kW", 0, 50),
     ("wp1", "Wärmepumpen", "Leistung Wärmepumpe 1", "kW", 0, 100),
     ("wp2", "Wärmepumpen", "Leistung Wärmepumpe 2", "kW", 0, 100),
+    ("heizvl", "Wärmepumpen", "Vorlauf der Fußbodenheizung", "°C", -20, 100),
+    ("heizrl", "Wärmepumpen", "Rücklauf der Fußbodenheizung", "°C", -20, 100),
     ("soc1", "E-Autos", "Ladestand Auto 1", "%", 0, 100),
     ("home1", "E-Autos", "Auto 1 zuhause (1/0)", "", 0, 1),
     ("soc2", "E-Autos", "Ladestand Auto 2", "%", 0, 100),
@@ -37,14 +39,14 @@ KEYS = [
     ("persons", "Anwesenheit", "Anzahl Personen zuhause", "", 0, 50),
 ]
 NAMES = [k[0] for k in KEYS]
-STANDARD = {"soc2": "stellantis", "home2": "stellantis", "wp2": "aus"}
+STANDARD = {"soc2": "stellantis", "home2": "stellantis", "wp2": "aus", "heizvl": "aus", "heizrl": "aus"}
 DEFAULTS = {"quellen": {}, "wp1_name": "Wärmepumpe", "wp2_name": "Wärmepumpe 2", "speicher_name": "Speicher", "ww_name": "Warmwasser"}
 SAMMEL = ("EFM", "WallboxManager", "CentralPresence")      # these blocks stand for the whole house, not for one device
 FUELLWORT = re.compile(r"(?i)\b(ladezustand|ladestand|soc|akku|batterie|anwesenheit|anwesend|zuhause|daheim|status)\b|%")
 HTTP_TIMEOUT = 4
 MQTT_WAIT = 3.0
 MAX_TEILE = 12
-EINZELN = ("grid", "limit", "load", "soc", "ww", "soc1", "soc2", "home1", "home2", "presence")     # adding up makes no sense
+EINZELN = ("grid", "limit", "load", "soc", "ww", "heizvl", "heizrl", "soc1", "soc2", "home1", "home2", "presence")     # adding up makes no sense
 
 
 def typ(cfg, key):
