@@ -10,7 +10,7 @@
   solarweb.py structure       blocks of the Miniserver to choose from (--refresh=1 reads them again)
   solarweb.py devices         devices found in the network (--scan=1 searches, --host= only one address)
   solarweb.py outputs         current outputs of one block (--ms= --uuid=)
-  solarweb.py template --kind=http|mqtt [--base=URL]   Loxone template
+  solarweb.py template --kind=http|mqtt|udp [--base=URL]   Loxone template
 Every command prints one JSON line. (File name and MQTT topic are historic: the plugin started as a reader for Solar.web.)
 """
 import datetime
@@ -22,6 +22,7 @@ import re
 import secrets
 import sys
 import time
+import urllib.parse
 
 sys.dont_write_bytecode = True
 BINDIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +42,7 @@ import loxone  # noqa: E402
 import meter  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
+import projekt  # noqa: E402
 import pv  # noqa: E402
 import quellen  # noqa: E402
 import rechnung  # noqa: E402
@@ -48,6 +50,7 @@ import recommend  # noqa: E402
 import steuerung  # noqa: E402
 import suche  # noqa: E402
 import temperature  # noqa: E402
+import udp  # noqa: E402
 import vehicles  # noqa: E402
 import vergleich  # noqa: E402
 import warmwasser  # noqa: E402
@@ -103,6 +106,8 @@ FEEDIN = os.path.join(DATADIR, "einspeisung.json")          # official monthly v
 BILL_RESULT = os.path.join(LOGDIR, "rechnung.json")         # last calculation, renewed every hour
 PAGE = os.path.join(LOGDIR, "wetter.html")
 PUBLISHED = os.path.join(LOGDIR, "published.json")
+UDP_PORTS = os.path.join(DATADIR, "udp_ports.json")          # names and ports of the UDP inputs in the Loxone project
+UDP_SENT = os.path.join(LOGDIR, "udp.json")                  # last values and error of the UDP output
 GENERAL_JSON = os.path.join(LBHOME, "config", "system", "general.json")
 GATEWAY_JSON = os.path.join(LBHOME, "config", "system", "mqttgateway.json")
 
@@ -128,6 +133,7 @@ DEFAULTS.update(rechnung.DEFAULTS)
 DEFAULTS.update(einspeisung.DEFAULTS)
 DEFAULTS.update(zonen.DEFAULTS)
 DEFAULTS.update(fahrplan.DEFAULTS)
+DEFAULTS.update(udp.DEFAULTS)
 SCHEMA = 3
 HISTORY_DAYS = 60
 TOTAL_DAYS = 1100
@@ -137,6 +143,8 @@ TEMP_EVERY = 6 * 3600
 FAST = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "heizvl", "heizrl", "wwheat", "wpheat", "raum", "autos", "waschen")     # change all the time: not worth a write to the disk
 FLOW = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "autos", "waschen")
 LIVE_EVERY = 8
+UDP_EVERY = 10
+UDP_RUN = 50                         # the minute job looks for changes this long, then the next one takes over
 TARIFE_EVERY = 7 * 86400
 MONTHS_PER_RUN = 3                    # exchange prices of past months: a few per run until the last 13 are there
 MONTHS_RETRY = 3600
@@ -350,6 +358,7 @@ def save(text):
         if not re.match(r"^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*$", t):
             raise ValueError("MQTT-Topic: nur Buchstaben, Ziffern, _ - und /")
         cfg["topic"] = t
+    udp.clean(cfg, new)
     if "price_enabled" in new:
         cfg["price_enabled"] = bool(new["price_enabled"])
     for k in PRICE_FLOATS:
@@ -881,9 +890,9 @@ def measured(cfg, live, now):
     return values, held, slow
 
 
-def live_now(now, getter=loxone.outputs):
-    """Energy flow for the open overview: reads only these blocks, for all viewers together at most every LIVE_EVERY seconds. Plans and MQTT keep their pace."""
-    cfg, book, paused = load_config(), read_json(NOW, {}) or {}, (read_json(BLOCKS, {}) or {}).get("pause") or 0
+def live_read(cfg, now, getter=loxone.outputs):
+    """Energy flow right now -> (values, time of the measurement, error, stored result): reads only these blocks, for all viewers and the UDP output together at most every LIVE_EVERY seconds."""
+    book, paused = read_json(NOW, {}) or {}, (read_json(BLOCKS, {}) or {}).get("pause") or 0
     if paused <= now and not 0 <= now - (book.get("ts") or 0) < LIVE_EVERY:
         vals, errs, denied = quellen.read_blocks(cfg, servers(), getter, FLOW)
         book = {"ts": now, "values": dict(book.get("values") or {}, **{k: {"v": round(x, 4), "ts": now} for k, x in vals.items()}), "errors": errs}
@@ -901,9 +910,16 @@ def live_now(now, getter=loxone.outputs):
     for key, x in (("ww_temp", slow("ww")), ("ww_leistung_kw", held("wwpower"))):
         if key in (stored.get("values") or {}) and x is not None:
             values[key] = round(x, 1 if key == "ww_temp" else 2)
+    return values, max([(live.get(k) or {}).get("ts") or 0 for k in ("grid", "load")]), next(iter((book.get("errors") or {}).values()), ""), stored
+
+
+def live_now(now, getter=loxone.outputs):
+    """The same for the open overview and app page. Plans and MQTT keep their pace."""
+    cfg = load_config()
+    values, seen, error, stored = live_read(cfg, now, getter)
     flow, both, names = charts.flow_chart(values, cfg), dict(stored.get("values") or {}, **values), dict(quellen.namen(cfg), ww_name=label_ww(cfg))
-    return {"ok": True, "now": now, "app": page.live_part(both, flow, names), "kacheln": page.tiles(both, names), "ts": stored.get("ts") or 0, "gesehen": max([(live.get(k) or {}).get("ts") or 0 for k in ("grid", "load")]), "values": values,
-            "fluss": flow, "fehler": next(iter((book.get("errors") or {}).values()), "")}
+    return {"ok": True, "now": now, "app": page.live_part(both, flow, names), "kacheln": page.tiles(both, names), "ts": stored.get("ts") or 0, "gesehen": seen, "values": values,
+            "fluss": flow, "fehler": error}
 
 
 def presence_history(days, state, now):
@@ -1184,6 +1200,99 @@ def publish(cfg, values, now, send=mqtt_send):
     return err
 
 
+def udp_publish(cfg, values, now, live=False, force=False, send=udp.send):
+    """-> error text; sends only what changed, everything every 10 minutes"""
+    if not cfg["udp_enabled"] or not cfg["udp_port"]:
+        return ""
+    book = read_json(UDP_SENT, {}) or {}
+    known = {k for k, la, u, n in value_defs(cfg) if n}
+    out, new = udp.due(cfg, book, {k: v for k, v in values.items() if k in known}, now, live, force)
+    err = ""
+    if out:
+        host = udp.target_host(LBHOME, cfg["udp_ms"])
+        ok, err = send(host, cfg["udp_port"], ["%s%s" % (udp.pattern(cfg, k), v) for k, v in sorted(out.items())])
+        if ok:
+            new.update(sent=now, count=len(out))
+        else:
+            new = dict(book, target=new["target"])          # the same values again next time
+            if err != book.get("error"):
+                LOG.warning("%s", err)
+    new["error"] = err if out else book.get("error") or ""
+    write_json(UDP_SENT, new)
+    return new["error"]
+
+
+def udp_live(run=None, clock=time.time, sleep=time.sleep, send=udp.send, getter=loxone.outputs):
+    """Started every minute in the background: looks every UDP_EVERY seconds for changed power values and sends them at once"""
+    end = clock() + (UDP_RUN if run is None else run)
+    os.makedirs(LOGDIR, exist_ok=True)
+    with open(os.path.join(LOGDIR, "udp.lock"), "w") as lock:
+        if fcntl:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:                                    # the previous one is still busy
+                return 0
+        n = 0
+        while True:
+            cfg, now = load_config(), int(clock())             # switched off meanwhile?
+            if upgrading(now) or not (cfg["udp_enabled"] and cfg["udp_fast"] and cfg["udp_port"] and udp.chosen(cfg) & set(udp.FLOW_KEYS)):
+                return n
+            values, seen, error, stored = live_read(cfg, now, getter)
+            udp_publish(cfg, values, now, True, send=send)
+            n += 1
+            if clock() + UDP_EVERY > end:
+                return n
+            sleep(UDP_EVERY)
+
+
+def miniserver_ports(now, refresh=False, read=projekt.read):
+    """UDP inputs of all Miniservers -> ({address: ports}, state for the page). Looks at most once a minute whether a newer project was saved; after a refusal only on request or a day later."""
+    book, out, info = read_json(UDP_PORTS, {}) or {}, {}, []
+    before, paused = json.dumps(book, sort_keys=True), ((read_json(BLOCKS, {}) or {}).get("pause") or 0) > now
+    for nr, m in servers().items():
+        e, host = book.get(nr) or {}, urllib.parse.urlsplit(m["base"]).hostname
+        if e.get("host") != host:
+            e = {"host": host}
+        wait = 86400 if e.get("denied") else 60
+        if not paused and (refresh or not 0 <= now - (e.get("ts") or 0) < wait):
+            try:
+                e = dict(read(m, e), host=host, ts=now, error="", denied=False)
+            except loxone.Denied:
+                e = dict(e, ts=now, denied=True, error="Der Miniserver-Benutzer des LoxBerry darf das Projekt nicht lesen (braucht Vollzugriff)")
+            except loxone.LoxoneError as x:
+                e = dict(e, ts=now, error=str(x))
+        book[nr] = e
+        if e.get("datei"):
+            out[udp.resolve(host) or host] = e
+        info.append({"name": m["name"], "datei": e.get("datei") or "", "ein": len(e.get("ein") or []), "error": e.get("error") or ("" if e.get("datei") or not paused else "Anmeldung am Miniserver pausiert gerade")})
+    if json.dumps(book, sort_keys=True) != before:
+        write_json(UDP_PORTS, book)
+    return out, info
+
+
+def udp_check(port=None, ms=None, refresh=False):
+    """Ports in use on this LoxBerry and in the Miniserver, and a free one"""
+    cfg = load_config()
+    port, ms = udp._port(port if port is not None else cfg["udp_port"]), ms or cfg["udp_ms"]
+    host = udp.target_host(LBHOME, ms)
+    projects, info = miniserver_ports(int(time.time()), refresh)
+    ip, known = udp.resolve(host), udp.with_projects(udp.known_ports(LBHOME, FOLDER), projects)
+    return {"ok": True, "port": port, "host": host, "ip": ip, "conflicts": udp.conflicts(known, port, ip), "loxone_input": [k for k in known if udp.own_input(k) and k["port"] == port],
+            "suggest": udp.suggest(known), "projekte": info, "known": sorted(known, key=lambda k: (k["port"], k["source"]))}
+
+
+def udp_all():
+    """Button: send every chosen value now"""
+    cfg, st = load_config(), read_json(VALUES, {}) or {}
+    if not cfg["udp_enabled"]:
+        raise ValueError("Die UDP-Ausgabe ist ausgeschaltet. Bitte einschalten und speichern.")
+    with Lock():
+        err = udp_publish(cfg, st.get("values") or {}, int(time.time()), force=True)
+    if err:
+        raise ValueError(err)
+    return {"ok": True, "count": (read_json(UDP_SENT, {}) or {}).get("count") or 0, "port": cfg["udp_port"], "host": udp.target_host(LBHOME, cfg["udp_ms"])}
+
+
 def update(force=False, send=mqtt_send, now=None):
     now = int(now or time.time())
     with Lock():
@@ -1209,6 +1318,7 @@ def update(force=False, send=mqtt_send, now=None):
         if json.dumps(last, sort_keys=True) != before:
             write_json(LAST, last, 0o600)
         err = publish(cfg, values, now, send)
+        udp_publish(cfg, values, now)
         write_json(VALUES, {"ts": now, "values": values, "mqtt_error": err, "consumption": status, "charts": pics, "advice": tips})
         labels = {k: la for k, la, u, n in value_defs(cfg)}
         write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips, dict(quellen.namen(cfg), ww_name=label_ww(cfg)), status.get("rechnung"), status.get("abwaegung"), status.get("zonen"), status.get("planung"), status.get("vergleich")))
@@ -1236,7 +1346,7 @@ def feed_in_info(cfg, last):
 
 def state():
     cfg, last, st = load_config(), read_json(LAST, {}) or {}, read_json(VALUES, {}) or {}
-    names = car_names(cfg)
+    names, sent = car_names(cfg), read_json(UDP_SENT, {}) or {}
     return {"ok": True, "config": cfg, "values": st.get("values") or {}, "mqtt_error": st.get("mqtt_error") or "",
             "meta": [{"key": k, "label": la, "unit": u, "num": n} for k, la, u, n in value_defs(cfg)],
             "prices_error": (last.get("prices_error") or "") if cfg.get("price_enabled") else "", "temp_error": last.get("temp_error") or "",
@@ -1249,6 +1359,7 @@ def state():
             "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis", "nur": k in quellen.NUR_BAUSTEIN, "summe": k not in quellen.EINZELN}
                         for k, d, la, u in quellen.labels(cfg, names)],
             "kacheln": page.tiles(st.get("values") or {}, dict(quellen.namen(cfg), ww_name=label_ww(cfg))),
+            "udp": {"empfohlen": list(udp.RECOMMENDED), "schnell": list(udp.FLOW_KEYS), "ms": {n: m for n, m in udp.miniservers(LBHOME).items() if m["ip"]}, "sent": sent.get("sent") or 0, "error": (sent.get("error") or "") if cfg["udp_enabled"] else ""},
             "ts": st.get("ts") or 0, "now": int(time.time())}
 
 
@@ -1274,6 +1385,13 @@ def template(kind, base=""):
         x = ['<VirtualInUdp Title="Strommanager MQTT" Comment=%s Address="" Port=%s>' % (xa(note), xa(port))]
         row, end, name = '\t<VirtualInUdpCmd Title=%s Comment=%s Address="" Check=%s %s/>', "</VirtualInUdp>", "VIU_Strommanager_MQTT.xml"
         check = "MQTT:\\i" + cfg["topic"] + "/%s=\\i\\v"
+    elif kind == "udp":
+        if not cfg["udp_port"]:
+            raise ValueError("Zuerst in den Einstellungen unter UDP einen Port wählen und speichern")
+        x = ['<VirtualInUdp Title="Strommanager UDP" Comment=%s Address="" Port=%s>' % (xa(note), xa(cfg["udp_port"]))]
+        row, end, name = '\t<VirtualInUdpCmd Title=%s Comment=%s Address="" Check=%s %s/>', "</VirtualInUdp>", "VIU_Strommanager_UDP.xml"
+        check = cfg["udp_prefix"] + " %s=\\v"
+        defs = [d for d in defs if d[0] in udp.chosen(cfg)]                        # only what is sent
     else:
         raise ValueError("Unbekannte Vorlage")
     for key, label, unit, num in defs:
@@ -1319,6 +1437,13 @@ def main():
         elif action == "sample":
             sample(load_config(), int(time.time()))
             r = {"ok": True}
+        elif action == "udp-live":
+            udp_live()
+            r = {"ok": True}
+        elif action == "udp-check":
+            r = udp_check(args.get("port"), args.get("ms"), args.get("refresh") == "1")
+        elif action == "udp-all":
+            r = udp_all()
         elif action == "structure":
             r = structure(args.get("refresh") == "1")
         elif action == "devices":

@@ -8,4 +8,8 @@ if [ -z "$LBHOMEDIR" ]; then
 fi
 export LBHOMEDIR
 PYTHONUTF8=1 python3 "$LBHOMEDIR/bin/plugins/strommanager/solarweb.py" sample >/dev/null 2>&1
+# UDP output: power values go out as soon as they change. In the background, so that the minute jobs of other plugins do not wait.
+if grep -q '"udp_enabled": true' "$LBHOMEDIR/config/plugins/strommanager/solarweb.json" 2>/dev/null; then
+    PYTHONUTF8=1 timeout 70 python3 "$LBHOMEDIR/bin/plugins/strommanager/solarweb.py" udp-live </dev/null >/dev/null 2>&1 &
+fi
 exit 0

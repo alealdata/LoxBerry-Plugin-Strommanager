@@ -14,7 +14,7 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 
 1. Plugin installieren und unter **Einstellungen** auf „Passende Bausteine übernehmen“ klicken oder die **Gerätesuche** starten. Jedes Gerät hat eine eigene Kachel; dort lässt sich die Quelle jedes Werts ändern.
 2. Unter „Wann laden?“ PV-Überschuss und Preisgrenze einstellen, unter „Strompreis“ Netzgebiet und Aufschläge deines Vertrags. Dazu die Daten von Speicher, Warmwasser und Autos eintragen.
-3. Unter **Loxone & App** die Vorlage für Virtuelle Eingänge (HTTP oder MQTT) herunterladen und die App-Seite als Weblink einbinden.
+3. Unter **Loxone & App** die Vorlage für Virtuelle Eingänge (HTTP, MQTT oder UDP) herunterladen und die App-Seite als Weblink einbinden.
 
 ### Geräte und Quellen
 
@@ -106,6 +106,13 @@ Mit der Stundenvorhersage aus **Weather4Lox** (an den aktuellen Messwert angegli
 **Estrich als Speicher:** Der Fahrplan zeigt die Heizleistung je Stunde und die zusätzlich im Estrich gespeicherte Wärme (`estrich_kwh`). Mit Fläche und Dicke wird die Speichermenge berechnet (rund 0,036 kWh je m² und Grad bei 6,5 cm), sonst aus „Haus hält die Wärme". Vorheizen zählt mit der gemessenen Leistung der Wärmepumpe zur Viertelstundenspitze. Bei Luft-Wärmepumpen zählt auch, dass sie bei milder Luft weniger Strom brauchen (angenommen 2,7 % je Grad).
 
 Daraus entsteht `heiz_modus`: `2` vorheizen (billige oder milde Stunden, vor einem Kälteeinbruch), `1` normal, `0` absenken, solange das Haus vorgeheizt ist. `heiz_anhebung_k` ist dieselbe Empfehlung als Sollwert-Verschiebung. Raumtemperatur und Frostschutz regelt weiterhin Loxone bzw. die Heizung.
+
+## UDP an den Miniserver
+
+Einstellungen, Verbindung, **UDP**: Das Plugin schickt die gewählten Werte direkt an einen virtuellen UDP-Eingang, ein Datagramm je Wert, z. B. `strommanager pv_w=1200`.
+- **Schnell:** Leistungswerte werden alle 10 Sekunden gelesen und bei einer Änderung (ab 50 W) sofort gesendet, Pläne und Preise alle 5 Minuten. Alle 10 Minuten kommen alle Werte noch einmal, damit der Miniserver sie nach einem Neustart wieder hat. Leistungswerte, die nur per MQTT oder HTTP ins Plugin kommen, werden alle 5 Minuten gelesen.
+- **Port:** Die Seite zeigt die belegten UDP-Ports, warnt bei doppelter Verwendung und schlägt einen freien Port vor. Dazu liest sie das auf dem Miniserver gespeicherte Loxone-Projekt (nur lesend; behalten werden nur Namen und Ports). Der Miniserver-Benutzer des LoxBerry braucht dafür Vollzugriff.
+- **Auswahl und Vorlage:** Vorgewählt sind die Werte für Energiefluss, Steuerung und Preise. Die Vorlage für Loxone Config enthält genau die gespeicherte Auswahl.
 
 ## Plan und Wirklichkeit
 

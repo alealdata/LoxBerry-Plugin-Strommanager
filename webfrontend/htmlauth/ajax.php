@@ -54,13 +54,22 @@ case 'outputs':
     if (!preg_match('/^\d{1,3}$/', $ms) || !preg_match('/^[0-9a-f-]{30,40}$/', $uuid)) fail('Baustein ungültig');
     out(sw_run('outputs', array('ms' => $ms, 'uuid' => $uuid), null, 20));
 
+case 'udp_check':
+    $a = array('port' => isset($in['port']) ? (int)$in['port'] : 0);
+    if (isset($in['ms']) && preg_match('/^[A-Za-z0-9][A-Za-z0-9.\-]{0,80}$/', (string)$in['ms'])) $a['ms'] = (string)$in['ms'];
+    if (!empty($in['refresh'])) $a['refresh'] = 1;
+    out(sw_run('udp-check', $a, null, 90));
+
+case 'udp_all':
+    out(sw_run('udp-all', array(), null, 30));
+
 case 'log':
     $txt = (string)@file_get_contents(SW_LOG, false, null, max(0, (int)@filesize(SW_LOG) - 40000));
     out(array('ok' => true, 'log' => implode("\n", array_slice(explode("\n", rtrim($txt)), -200))));
 
 case 'template':
     $kind = isset($_GET['kind']) ? (string)$_GET['kind'] : '';
-    if (!in_array($kind, array('http', 'mqtt'), true)) fail('Unbekannte Vorlage');
+    if (!in_array($kind, array('http', 'mqtt', 'udp'), true)) fail('Unbekannte Vorlage');
     $base = 'http://' . LBSystem::get_localip() . (lbwebserverport() != 80 ? ':' . lbwebserverport() : '') . '/plugins/' . basename(LBPHTMLDIR) . '/api.php';
     $r = sw_run('template', array('kind' => $kind, 'base' => $base));
     if (empty($r['ok'])) { header('Content-Type: text/plain; charset=utf-8'); echo $r['error']; exit; }

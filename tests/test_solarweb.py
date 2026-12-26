@@ -32,10 +32,12 @@ import suche  # noqa: E402
 import meter  # noqa: E402
 import page  # noqa: E402
 import prices  # noqa: E402
+import projekt  # noqa: E402
 import pv  # noqa: E402
 import quellen  # noqa: E402
 import steuerung  # noqa: E402
 import temperature  # noqa: E402
+import udp  # noqa: E402
 import vehicles  # noqa: E402
 import vergleich  # noqa: E402
 import warmwasser  # noqa: E402
@@ -417,7 +419,7 @@ def test_cron_folder():
     folder = re.search(r"(?m)^FOLDER=(\S+)", open(os.path.join(ROOT, "plugin.cfg"), encoding="utf-8").read()).group(1)
     check(re.findall(r"/bin/plugins/([^/]+)/", cron) == [folder], "cron job calls the plugin's own folder")
     minute = open(os.path.join(ROOT, "cron", "cron.01min"), encoding="utf-8").read()
-    check(re.findall(r"/bin/plugins/([^/]+)/", minute) == [folder] and "solarweb.py\" sample" in minute, "minute job too")
+    check(set(re.findall(r"/bin/plugins/([^/]+)/", minute)) == {folder} and "solarweb.py\" sample" in minute and re.search(r"udp-live </dev/null >/dev/null 2>&1 &\n", minute), "minute job too, UDP in the background")
 
 
 def test_pv():
@@ -1768,6 +1770,89 @@ def test_app_page():
     panes = re.findall(r'data-pane="(\w+)">', h)
     check(panes == [p[0] for p in page.PANES] and all(h.count('data-go="%s"' % p) >= 1 for p in panes) and h.count("PREISBILD") == 1, "five parts, each with its button: %s" % panes)
     check(set(re.findall(r'data-go="(\w+)"', h)) <= set(panes) and h.count("<div") == h.count("</div>") and "<noscript><meta" in h, "every tile leads somewhere, everything is closed: %d %d" % (h.count("<div"), h.count("</div>")))
+
+
+def test_udp():
+    base = dict(solarweb.DEFAULTS, udp_enabled=True, udp_port=7060)
+    for bad in ({"udp_enabled": True}, {"udp_ms": "a b"}, {"udp_prefix": "x y"}):
+        try:
+            udp.clean(dict(solarweb.DEFAULTS), bad)
+            check(False, "must be refused: %s" % bad)
+        except ValueError:
+            check(True, "refused")
+    c = dict(solarweb.DEFAULTS)
+    udp.clean(c, {"udp_enabled": 1, "udp_port": "7061", "udp_keys": ["pv_w", "<x>"], "udp_prefix": ""})
+    check(c["udp_port"] == 7061 and c["udp_keys"] == ["pv_w"] and c["udp_prefix"] == "strommanager", "settings of the form")
+    v = {"pv_w": 1000, "netz_w": 0, "gesamt_ct": 20.5, "wetter_text": "x", "xyz": 3}
+    out, book = udp.due(base, {}, v, 1000)
+    check(out == {"pv_w": 1000, "netz_w": 0, "gesamt_ct": 20.5}, "numbers of the choice only: %s" % out)
+    check(udp.due(base, book, v, 1300)[0] == {} and len(udp.due(base, book, v, 1601)[0]) == 3 and len(udp.due(dict(base, udp_port=7062), book, v, 1300)[0]) == 3, "changes only; everything every 10 minutes and for a new target")
+    check(udp.due(base, book, {"pv_w": 1030, "gesamt_ct": 25}, 1310, live=True)[0] == {}, "a few watts are no change, prices do not go out in between")
+    out, book = udp.due(base, book, {"pv_w": 1400}, 1310, live=True)
+    check(out == {"pv_w": 1400}, "power at once")
+    check(udp.due(base, book, v, 1315)[0] == {} and udp.due(base, book, v, 1450)[0] == {"pv_w": 1000}, "an older value of the 5-minute run does not overwrite the live one")
+    check(udp.differs("pv_w", 20, 0) and not udp.differs("wp1_kw", 1.0, 1.04) and udp.differs("wp1_kw", 1.0, 1.05), "zero always counts")
+    sent = []
+    ok = lambda host, port, p: (sent.append((host, port, p)), (True, ""))[1]  # noqa: E731
+    cfg = dict(base, udp_ms="127.0.0.1")
+    check(solarweb.udp_publish(cfg, v, 1000, send=ok) == "" and sent[0][:2] == ("127.0.0.1", 7060) and "strommanager pv_w=1000" in sent[0][2], "datagrams: %s" % sent)
+    check(solarweb.udp_publish(cfg, dict(v, pv_w=1), 1300, send=lambda *a: (False, "weg")) == "weg" and solarweb.udp_publish(cfg, dict(v, pv_w=1), 1590, send=ok) == "" and sent[-1][2] == ["strommanager pv_w=1"], "not sent = still due")
+    solarweb.store_config(cfg)
+    clock, n = [2000.0], len(sent)
+    runs = solarweb.udp_live(clock=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s), send=ok, getter=lambda *a: {})
+    check(runs == 6 and clock[0] == 2050, "looks 6 times a minute: %s %s" % (runs, clock))
+    x = solarweb.template("udp")
+    check('Port="7060"' in x["xml"] and 'Check="strommanager pv_w=\\v"' in x["xml"] and "strommanager alter_min" not in x["xml"], "template has the chosen values only")
+    solarweb.store_config(dict(cfg, udp_enabled=False))
+    check(solarweb.udp_live(send=ok) == 0 and solarweb.udp_publish(dict(cfg, udp_enabled=False), v, 9000, send=ok) == "", "switched off")
+    solarweb.store_config(dict(solarweb.DEFAULTS))
+    os.remove(solarweb.UDP_SENT)
+
+
+def test_project_ports():
+    import io
+    import struct
+    import zipfile
+    import zlib
+    xml = '<C Type="VirtualUdpIn" V="1" Title="Shelly &amp; Co" Port="7060"/><C Type="VirtualUdpIn" Title="Strommanager UDP" Port="7061"/><C Type="VirtualOut" Address="/dev/udp/192.168.1.5/11884"/>' + "ab" * 40
+    data = xml.encode()
+    lit = len(data) - 78                                                    # the end repeats "ab": overlapping copy
+    body = bytes([0xFF]) + b"\xff" * ((lit - 15) // 255) + bytes([(lit - 15) % 255]) + data[:lit] + b"\x02\x00" + bytes([78 - 19])
+    raw = struct.pack("<LLLL", 0xAABBCCEE, len(body), len(data), zlib.crc32(data)) + body
+    check(projekt.unpack(raw) == data, "decompression")
+    for broken in (raw[:40], raw[:-3] + b"abc", b"x" * 50):
+        try:
+            projekt.unpack(broken)
+            check(False, "damaged project")
+        except loxone.LoxoneError:
+            check(True, "damaged project")
+    z = io.BytesIO()
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("sps0.LoxCC", raw)
+    asked = []
+    get = lambda ms, p: "- 1 Jan 01 01:01 sps_0100_20200101010101.zip\n- 1 Feb 02 02:02 sps_0100_20200202020202.zip\n- 1 x sps2.LoxCC\n"  # noqa: E731
+    fetch = lambda ms, p, t: (asked.append(p), z.getvalue())[1]  # noqa: E731
+    p = projekt.read({}, None, get, fetch)
+    check(asked == ["/dev/fsget/prog/sps_0100_20200202020202.zip"] and p["ein"] == [[7060, "Shelly & Co"], [7061, "Strommanager UDP"]] and p["aus"] == [["192.168.1.5", 11884]], "newest project: %s" % p)
+    check(projekt.read({}, p, get, fetch) is p and len(asked) == 1, "unchanged project is not fetched again")
+    known = udp.with_projects([{"port": 7060, "ms": "1.2.3.4", "side": "miniserver", "source": "Loxone-Projekt", "what": "alt"}], {"1.2.3.4": p})
+    check(not any(k["what"] == "alt" for k in known) and len(udp.conflicts(known, 7060, "1.2.3.4")) == 1 and not udp.conflicts(known, 7061, "1.2.3.4") and not udp.conflicts(known, 7060, "1.2.3.9"), "used port, own input, other Miniserver")
+    check(udp.suggest(known) == 7061, "the port of the own input is proposed")
+    keep, solarweb.servers = solarweb.servers, lambda: {"1": {"name": "MS", "base": "http://127.0.0.1:80", "auth": ""}}
+    try:
+        n = []
+
+        def deny(m, old):
+            n.append(1)
+            raise loxone.Denied("x")
+        out, info = solarweb.miniserver_ports(1000, read=deny)
+        solarweb.miniserver_ports(5000, read=deny)
+        check(len(n) == 1 and not out and "Vollzugriff" in info[0]["error"], "refused: not again by itself")
+        out, info = solarweb.miniserver_ports(5000, True, read=lambda m, old: dict(p))
+        check(len(out["127.0.0.1"]["ein"]) == 2 and info[0]["ein"] == 2 and not info[0]["error"], "on request")
+    finally:
+        solarweb.servers = keep
+        os.remove(solarweb.UDP_PORTS)
 
 
 def test_upgrade_pause():

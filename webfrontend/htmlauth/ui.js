@@ -95,6 +95,7 @@
     }
     nav.addEventListener("click", goto); panes.haus.addEventListener("click", goto);
 
+    if (STATE.udp.error) wrap.appendChild(el('<div class="sw-state warn">UDP: ' + esc(STATE.udp.error) + "</div>"));
     if (STATE.mqtt_error) wrap.appendChild(el('<div class="sw-state warn">MQTT: ' + esc(STATE.mqtt_error) + "</div>"));
     Object.keys(cs.quellenfehler || {}).forEach(function (k) {
       var q = (STATE.quellen || []).filter(function (x) { return x.key === k; })[0] || { geraet: "Quelle", label: k };
@@ -332,7 +333,7 @@
     laden: '<path d="M13 2L5 13h6l-1 9 8-12h-6z"/>', preis: '<path d="M17 6.5A7 7 0 1 0 17 17.500M4 10.500h9M4 13.500h9"/>', prognose: '<path d="M4 4v16h16M7 15l4-5 3 3 5-7"/>',
     Netz: '<path d="M12 2v20M6 7h12M4 12h16M8 22l4-15 4 15"/>', PV: '<path d="M5 5h14l2 11H3zM12 5v11M4 10.500h16M12 16v4M8 20h8"/>', Speicher: '<path d="M3 8h15v9H3zM18 11h3v3h-3M7 10.500v4M10.500 10.500v4"/>',
     Warmwasser: '<path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z"/>', "Wärmepumpen": '<path d="M7 4c-3 4 3 5 0 9-1.500 2.500-1 4 0 7M12 4c-3 4 3 5 0 9-1.500 2.500-1 4 0 7M17 4c-3 4 3 5 0 9-1.500 2.500-1 4 0 7"/>',
-    "E-Autos": '<path d="M4 17v-5l2-5h12l2 5v5zM4 12h16M7 17v2M17 17v2M7 14.500h1M16 14.500h1"/>', Anwesenheit: '<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-5 4-7 8-7s8 2 8 7"/>', Haushalt: '<path d="M5 3h14v18H5zM5 7h14M8 5h2M12 18a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/>', mqtt: '<path d="M4 20h.01M4 14a6 6 0 0 1 6 6M4 9a11 11 0 0 1 11 11M4 4a16 16 0 0 1 16 16"/>'
+    "E-Autos": '<path d="M4 17v-5l2-5h12l2 5v5zM4 12h16M7 17v2M17 17v2M7 14.500h1M16 14.500h1"/>', Anwesenheit: '<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-5 4-7 8-7s8 2 8 7"/>', Haushalt: '<path d="M5 3h14v18H5zM5 7h14M8 5h2M12 18a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/>', udp: '<path d="M3 12h13M11 7l5 5-5 5M20 5v14"/>', mqtt: '<path d="M4 20h.01M4 14a6 6 0 0 1 6 6M4 9a11 11 0 0 1 11 11M4 4a16 16 0 0 1 16 16"/>'
   };
   function svg(k) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICON[k] + "</svg>"; }
   function hh(ts) { return ("0" + new Date(ts * 1000).getHours()).slice(-2); }
@@ -469,7 +470,7 @@
       s.appendChild(el(card("Messwerte", rows.map(srcRow).join(""))));
       if (DEV[d][1]) s.appendChild(el(card("Einstellungen", DEV[d][1] + (DEV[d][2] ? more("Erweitert", DEV[d][2]) : ""))));
     });
-    var mqttSec = section("mqtt", "MQTT");
+    var mqttSec = section("mqtt", "MQTT"), udpSec = section("udp", "UDP an den Miniserver");
 
     // ---- Startansicht mit Kacheln
     var area = ((STATE.tarife || {}).gebiete || []).filter(function (x) { return x.id === c.grid_area; })[0];
@@ -489,7 +490,8 @@
       + '</div><h2>Geräte</h2><div class="sw-tiles">' + Object.keys(DEV).map(devTile).join("") + "</div>"
       + '<div class="sw-card sw-suggest"><h3>Messwerte aus Loxone</h3><p class="sw-muted" id="sw-structinfo">Lese die Struktur vom Miniserver …</p><div class="sw-btns"><button type="button" class="sw-btn sw-big" id="sw-suggest" disabled>Passende Bausteine übernehmen</button><button type="button" class="sw-btn" id="sw-struct">Struktur neu einlesen</button></div><ul class="sw-found" id="sw-found"></ul><div id="sw-hints" hidden><h4>Werte, die der Miniserver kennt</h4><ul class="sw-found"></ul><button type="button" class="sw-btn" id="sw-usehints">Werte übernehmen</button></div><datalist id="sw-blocks"></datalist></div>'
       + '<div class="sw-card"><h3>Geräte im Netz suchen</h3><p class="sw-muted">Findet Shelly, go-e, Fronius, OpenDTU, Tasmota, my-PV und HeishaMon samt Messwerten. Es wird nur gelesen; ein Durchlauf dauert nur einige Sekunden.</p><div class="sw-btns"><button type="button" class="sw-btn sw-big" id="sw-scan">Suche starten</button><input class="sw-input sw-host" id="sw-host" inputmode="decimal" placeholder="einzelne Adresse, z. B. 192.168.1.50" aria-label="Einzelne Adresse"><button type="button" class="sw-btn" id="sw-scan1">Adresse prüfen</button></div><p class="sw-muted" id="sw-scaninfo"></p><div class="sw-devs" id="sw-devs"></div></div>'
-      + '<h2>Verbindung</h2><div class="sw-tiles">' + tile("mqtt", "MQTT", c.mqtt_enabled ? "sendet an „" + esc(c.topic) + "“" : "aus", c.mqtt_enabled ? "on" : "") + "</div>";
+      + '<h2>Verbindung</h2><div class="sw-tiles">' + tile("mqtt", "MQTT", c.mqtt_enabled ? "sendet an „" + esc(c.topic) + "“" : "aus", c.mqtt_enabled ? "on" : "")
+        + tile("udp", "UDP", STATE.udp.error ? "Senden nicht möglich" : c.udp_enabled ? "sendet an Port " + esc(c.udp_port) : "aus", STATE.udp.error ? "warn" : c.udp_enabled ? "on" : "") + "</div>";
     function go(key) {
       if (!(key in secs)) key = "";
       SECT = key;
@@ -638,6 +640,76 @@
       + '<p class="sw-muted">Bisherige Außentemperatur: GeoSphere Austria, Station der Landeshauptstadt zu deinem Netzgebiet. Vorhersage: Plugin Weather4Lox.</p>')));
     mqttSec.appendChild(el(card("", sw('id="f-mqtt"', c.mqtt_enabled, "Werte an das LoxBerry-MQTT-Gateway senden") + grid(field("MQTT-Topic", '<input class="sw-input" id="f-topic" value="' + esc(c.topic) + '">', "Themen heißen dann z. B. <code>" + esc(c.topic) + "/pv_prognose_heute_kwh</code>.")))));
 
+    // ---- UDP: Ziel, Port, Werte
+    var U = STATE.udp, ownIp = !U.ms[c.udp_ms], uKeys = c.udp_keys || U.empfohlen, uAll = STATE.meta.filter(function (m) { return m.num; });
+    function uBox(title, list, open) {
+      return '<details class="sw-more"' + (open ? " open" : "") + "><summary>" + title + ' <span class="sw-muted" data-ucount></span></summary><div class="sw-ulist">' + list.map(function (m) {
+        return '<label><input type="checkbox" data-udp="' + esc(m.key) + '"' + (uKeys.indexOf(m.key) >= 0 ? " checked" : "") + "><span>" + esc(m.label) + '<small class="sw-muted">' + esc(m.key) + "</small></span></label>";
+      }).join("") + "</div></details>";
+    }
+    udpSec.appendChild(el(card("", sw('id="u-en"', c.udp_enabled, "Werte per UDP an den Miniserver senden", "direkt, ohne MQTT-Gateway") + grid(
+      field("Miniserver", '<select class="sw-input" id="u-ms">' + Object.keys(U.ms).map(function (n) { return '<option value="' + esc(n) + '"' + (c.udp_ms === n ? " selected" : "") + ">" + esc(U.ms[n].name) + "</option>"; }).join("") + '<option value="__ip"' + (ownIp ? " selected" : "") + ">andere Adresse</option></select>"),
+      '<div id="u-ipwrap"' + (ownIp ? "" : " hidden") + ">" + field("Adresse", '<input class="sw-input" id="u-ip" placeholder="192.168.1.20" value="' + esc(ownIp ? c.udp_ms : "") + '">') + "</div>",
+      field("Port", '<input class="sw-input" id="u-port" type="number" min="1" max="65535" value="' + (c.udp_port || "") + '">'),
+      field("Kennung", '<input class="sw-input" id="u-pre" maxlength="20" value="' + esc(c.udp_prefix) + '">', "Steht vor jedem Wert, z. B. <code>" + esc(c.udp_prefix) + " pv_w=1200</code>."))
+      + '<div id="u-check" aria-live="polite"></div>' + sw('id="u-fast"', c.udp_fast, "Leistungswerte bei Änderung sofort senden", "Prüft alle 10 Sekunden. Ausgeschaltet kommen sie wie Pläne und Preise alle 5 Minuten."))));
+    udpSec.appendChild(el(card("Welche Werte?", '<div class="sw-btns"><button type="button" class="sw-btn" data-uset="gut">Empfohlene</button><button type="button" class="sw-btn" data-uset="alle">Alle</button><button type="button" class="sw-btn" data-uset="">Keine</button></div>'
+      + uBox("Energiefluss, sofort bei Änderung", uAll.filter(function (m) { return U.schnell.indexOf(m.key) >= 0; }), true)
+      + uBox("Steuerung und Preise", uAll.filter(function (m) { return U.schnell.indexOf(m.key) < 0 && U.empfohlen.indexOf(m.key) >= 0; }), false)
+      + uBox("Weitere Werte", uAll.filter(function (m) { return U.schnell.indexOf(m.key) < 0 && U.empfohlen.indexOf(m.key) < 0; }), false))));
+    udpSec.appendChild(el(card("Vorlage für Loxone Config", '<p class="sw-muted">Enthält genau die gespeicherte Auswahl. Nach einer Änderung an Port, Kennung oder Werten speichern und neu importieren.</p><div class="sw-btns"><a class="sw-btn sw-big" id="u-tpl" href="ajax.php?action=template&kind=udp">Vorlage herunterladen</a><button type="button" class="sw-btn" id="u-all">Alle Werte jetzt senden</button></div>'
+      + (c.udp_enabled && U.sent ? '<p class="sw-muted">Zuletzt gesendet: ' + ago(U.sent, STATE.now) + ".</p>" : ""))));
+    udpSec.appendChild(el(card("Belegte Ports", '<div id="u-known" class="sw-muted">Prüfe …</div>')));
+    function uMs() { var s = udpSec.querySelector("#u-ms").value; return s === "__ip" ? udpSec.querySelector("#u-ip").value.trim() : s; }
+    function uSel() {        // null = Empfehlung, wächst mit neuen Versionen mit; nicht angezeigte Werte bleiben erhalten
+      var on = {}, seen = {};
+      udpSec.querySelectorAll("[data-udp]").forEach(function (x) { var k = x.getAttribute("data-udp"); seen[k] = 1; if (x.checked) on[k] = 1; });
+      if (Object.keys(seen).every(function (k) { return !!on[k] === (U.empfohlen.indexOf(k) >= 0); })) return null;
+      return Object.keys(on).concat((c.udp_keys || []).filter(function (k) { return !seen[k]; }));
+    }
+    function uCount() { udpSec.querySelectorAll("details").forEach(function (d) { var b = d.querySelectorAll("[data-udp]"); d.querySelector("[data-ucount]").textContent = [].filter.call(b, function (x) { return x.checked; }).length + " von " + b.length; }); }
+    var uNames = {}; Object.keys(U.ms).forEach(function (n) { uNames[U.ms[n].ip] = U.ms[n].name; });
+    var uSeq = 0, uTimer = 0, uFree = 0;
+    function uCheck(refresh) {
+      var my = ++uSeq, box = udpSec.querySelector("#u-check"), port = udpSec.querySelector("#u-port");
+      api("udp_check", { port: Number(port.value) || 0, ms: uMs(), refresh: refresh === true ? 1 : 0 }).then(function (j) {
+        if (my !== uSeq) return;
+        uFree = j.suggest;
+        var take = ' <button type="button" class="sw-btn" data-ufree>Freien Port ' + esc(j.suggest) + " übernehmen</button>";
+        if (!j.port) box.innerHTML = '<p class="sw-uport">Noch kein Port gewählt.' + take + "</p>";
+        else if (j.conflicts.length) box.innerHTML = '<p class="sw-uport bad"><b>Port ' + j.port + " wird schon verwendet:</b> " + j.conflicts.map(function (k) { return esc(k.source + ", " + k.what); }).join("; ") + ". Senden beide, vermischen sich die Werte." + take + "</p>";
+        else box.innerHTML = '<p class="sw-uport ok"><b>Port ' + j.port + " ist frei</b>, laut LoxBerry und Loxone-Projekt." + (j.loxone_input.length ? " Der passende Eingang ist in Loxone schon angelegt." : "") + (j.ip ? "" : ' <span class="sw-err">Die Adresse ist nicht erreichbar.</span>') + "</p>";
+        udpSec.querySelector("#u-known").innerHTML = "<ul>" + j.projekte.map(function (p) {
+          var d = /_(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)/.exec(p.datei);
+          return "<li>" + esc(p.name) + ": " + (d ? "Projekt vom " + d[3] + "." + d[2] + "." + d[1] + ", " + d[4] + ":" + d[5] + " Uhr mit " + p.ein + " UDP-Eingängen ausgelesen." : "") + (p.error ? ' <span class="sw-err">' + esc(p.error) + "</span>" : "") + "</li>";
+        }).join("") + '</ul><div class="sw-btns"><button type="button" class="sw-btn" data-uread>Vom Miniserver neu auslesen</button></div><div class="sw-tablewrap"><table><thead><tr><th class="n">Port</th><th>Verwendet von</th><th>Ziel</th></tr></thead><tbody>' + j.known.map(function (k) {
+          return "<tr" + (k.port === j.port ? ' class="sw-now"' : "") + '><td class="n">' + k.port + "</td><td>" + esc(k.source) + '<small class="sw-muted sw-block">' + esc(k.what) + "</small></td><td>" + (k.side === "loxberry" ? "LoxBerry" : k.side === "ref" ? "nur Verweis" : esc((k.side === "miniserver" && uNames[k.ms]) || k.ms || "Miniserver")) + "</td></tr>";
+        }).join("") + "</tbody></table></div><p>Quellen: das auf dem Miniserver gespeicherte Loxone-Projekt, Loxone-Standardports, MQTT-Gateway, Shelly Manager und die Einstellungen der anderen Plugins. Geräte, die ohne Eingang in Loxone senden, sind nicht erkennbar.</p>";
+      }).catch(function (e) { if (my === uSeq) box.innerHTML = '<p class="sw-err">' + esc(e.message) + "</p>"; });
+    }
+    udpSec.addEventListener("input", function (e) {
+      if (e.target.hasAttribute("data-udp")) uCount();
+      if (["u-port", "u-ip", "u-ms"].indexOf(e.target.id) < 0) return;
+      udpSec.querySelector("#u-ipwrap").hidden = udpSec.querySelector("#u-ms").value !== "__ip";
+      clearTimeout(uTimer); uTimer = setTimeout(uCheck, 400);
+    });
+    udpSec.addEventListener("click", function (e) {
+      if (e.target.hasAttribute("data-ufree")) { udpSec.querySelector("#u-port").value = uFree; mark(); uCheck(); }
+      if (e.target.hasAttribute("data-uread")) { e.target.disabled = true; uCheck(true); }
+      if (e.target.hasAttribute("data-uset")) {
+        var how = e.target.getAttribute("data-uset");
+        udpSec.querySelectorAll("[data-udp]").forEach(function (x) { x.checked = how === "alle" || (how === "gut" && U.empfohlen.indexOf(x.getAttribute("data-udp")) >= 0); });
+        uCount(); mark();
+      }
+      if (e.target.id === "u-tpl" && (!c.udp_port || !bar.hidden)) { e.preventDefault(); toast("Bitte zuerst speichern, dann die Vorlage herunterladen.", true); }
+      if (e.target.id === "u-all") {
+        if (!bar.hidden) { toast("Bitte zuerst speichern.", true); return; }
+        e.target.disabled = true;
+        api("udp_all").then(function (d) { toast(d.count + " Werte an Port " + d.port + " gesendet"); }, function (x) { toast(x.message, true); }).then(function () { e.target.disabled = false; });
+      }
+    });
+    uCount(); uCheck();
+
     // ---- Messwert-Zeilen beleben
     form.querySelectorAll(".sw-src").forEach(function (r) {
       var parts = ((c.quellen || {})[r.getAttribute("data-src")] || {}).teile || [];
@@ -731,6 +803,7 @@
       function on(id) { return form.querySelector("#" + id).checked; }
       function n(id, d) { var x = num(id); return x == null ? d : x; }
       var cfg = {
+        udp_enabled: on("u-en"), udp_fast: on("u-fast"), udp_ms: uMs(), udp_port: form.querySelector("#u-port").value, udp_prefix: form.querySelector("#u-pre").value.trim(), udp_keys: uSel(),
         mqtt_enabled: on("f-mqtt"), topic: form.querySelector("#f-topic").value.trim(), price_enabled: on("f-pe"),
         bezug_aufschlag_ct: n("f-ba", 0), bezug_mwst_pct: n("f-bm", 20), lieferung_faktor: n("f-lf", 1), lieferung_aufschlag_ct: n("f-la", 0), einspeisetarif: form.querySelector("#f-lt").value, zonen_modus: form.querySelector("#f-zm").value, zone2_ab: n("f-z2", 6), zone3_ab: n("f-z3", 10), zone4_ab: n("f-z4", 17), lieferung_fix_ct: n("f-lx", 0),
         grid_enabled: on("g-en"), grid_snap: on("g-snap"), grid_area: form.querySelector("#g-area").value, grid_override: {}, price_windows: [], quellen: {},
@@ -777,9 +850,10 @@
     frag.appendChild(el('<div class="sw-card"><h3>Werte als Virtuelle Eingänge</h3>'
       + "<p>Lädt die Vorlage für Loxone Config herunter. Alle Zahlenwerte (Prognose, Wetter, Energiefluss) kommen als Eingänge an.</p>"
       + '<div class="sw-btns"><a class="sw-btn sw-big" href="ajax.php?action=template&kind=http">Virtueller HTTP-Eingang</a>'
-      + '<a class="sw-btn" href="ajax.php?action=template&kind=mqtt">Virtueller UDP-Eingang (MQTT-Gateway)</a></div>'
+      + '<a class="sw-btn" href="ajax.php?action=template&kind=mqtt">Virtueller UDP-Eingang (MQTT-Gateway)</a>'
+      + (STATE.config.udp_enabled ? '<a class="sw-btn" href="ajax.php?action=template&kind=udp">Virtueller UDP-Eingang (direkt)</a>' : "") + '</div>'
       + '<div class="sw-link"><code>' + esc(valUrl) + '</code><button class="sw-btn" data-copy="' + esc(valUrl) + '">Kopieren</button></div>'
-      + '<p class="sw-muted">Der HTTP-Eingang fragt diese Adresse alle 5 Minuten ab. Der UDP-Weg braucht das MQTT-Gateway und eingeschaltetes MQTT.</p></div>'));
+      + '<p class="sw-muted">Der HTTP-Eingang fragt diese Adresse alle 5 Minuten ab. Der Weg über das MQTT-Gateway braucht eingeschaltetes MQTT. Direktes UDP liefert Leistungswerte am schnellsten; Port und Werte wählst du in den Einstellungen unter „UDP“.</p></div>'));
 
     frag.appendChild(el('<div class="sw-card"><h3>Überschuss an den Energiemanager, Bezug an den Lastmanager</h3>'
       + "<p>Diese Werte der Vorlage passen direkt an die Parameter der Loxone-Bausteine. Ohne aktuelle Daten stehen sie auf Normalbetrieb.</p>"
