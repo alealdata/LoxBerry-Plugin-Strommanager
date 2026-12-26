@@ -796,7 +796,7 @@ def test_loxone_sampling():
         if deny:
             raise loxone.Denied("nein")
         return [("Gpwr", 2.0), ("Cpwr", 3.0), ("Ppwr", 1.0)]
-    quellen.read_blocks.__defaults__ = (getter,)
+    quellen.read_blocks.__defaults__ = (getter, None)
     try:
         now = int(AT)
         with open(solarweb.SAMPLES, "w") as f:           # an old virtual output still sends: must not count twice
@@ -1588,10 +1588,20 @@ def test_overview():
     html = fahrplan.overview(hrs, p, rows, lanes, None, T0)
     import xml.dom.minidom
     xml.dom.minidom.parseString(html)
-    check("A&lt;b&gt; laden" in html and "50 % → 80 %" in html and "Nichts geplant: B (70 %)" in html and "<b>Sonne</b>" in html and "25,0 kWh" in html, "overview: %s" % html[:3000])
-    check("Akku" in html and "läuft jetzt" in html and "nan" not in html and all(0 <= float(x) <= 100 for x in re.findall(r"(?:left|width):([-\d.]+)%", html)), "bars stay inside")
+    check("A&lt;b&gt; laden" in html and "50 % → 80 %" in html and "Nichts geplant: B (70 %)" in html and "<b>Sonne</b>" in html and "25,0 kWh" in html and "übriges Haus" in html and 'class="v"' in html, "overview: %s" % html[:3000])
+    check("Akku" in html and "läuft jetzt" in html and "nan" not in html and all(0 <= float(x) <= 100 for x in re.findall(r"(?:left|width|bottom|height):([-\d.]+)%", html)), "bars stay inside")
     check(fahrplan.overview(hrs[:2], p, rows, lanes, None, T0) == "" and fahrplan.overview(hrs, p, [], [], None, T0) == "", "nothing to draw")
     check(fahrplan._once("22:00–23:00, morgen 04:00–05:00, morgen 06:00–07:00") == "22:00–23:00, morgen 04:00–05:00, 06:00–07:00", "day named once")
+    st = fahrplan.layers(hrs, lanes)
+    check(st[0][0] == 0 and any(a == 3 and n == "A<b>" for a, n, _ in st) and max(st[0][2].values()) <= max(h["load"] for h in hrs), "house at the bottom, the car as a block: %s" % st)
+    warm = [{"name": "H", "art": 1, "saeulen": True, "h": {T0: (0.4, 1), T0 + 3600: (1.4, 1)}, "mehr": {T0 + 3600: 1.0}, "pegel": [], "info": ""}, {"name": "G", "art": 6, "h": {T0: (None, 1)}, "pegel": [], "info": ""}, {"name": "S", "art": 5, "h": {T0: (2.0, 3)}, "pegel": [], "info": ""}]
+    hs = [dict(h, load=1.0) for h in hrs[:4]]
+    st = {a: kw for a, _, kw in fahrplan.layers(hs, warm)}
+    check(abs(st[0][T0] - 0.6) < 1e-6 and abs(st[0][T0 + 3600] - 0.6) < 1e-6 and st[1][T0 + 3600] == 1.4 and st[6] == {T0: 1.0} and 5 not in st, "usual heating counts once, preheating on top; a discharging battery is no load: %s" % st)
+    r = [{"name": "Vorheizen", "zeit": "14:00–15:00", "jetzt": 0, "kwh": 1.0, "ct": 20.0}]
+    h2 = fahrplan.overview(hs, {"zeiten": []}, r, warm, None, T0)
+    check("<b>H</b><small>vorheizen 14:00–15:00</small>" in h2 and "1,8 kWh<small>davon 1,0 kWh zu 20,0 ct" in h2, "list and blocks show the same heating: %s" % h2[-900:])
+    check(fahrplan.CSS.split(".tl-p{")[1] in open(os.path.join(ROOT, "webfrontend", "htmlauth", "ui.css"), encoding="utf-8").read(), "same look in the plugin and in the app page")
     dark = fahrplan.overview(_hours([10] * 20), {"zeiten": []}, [], [{"name": "B", "h": {}, "pegel": [], "info": "", "kurz": "70 %"}], None, T0)
     check("Sonne" not in dark and "Nichts geplant: B (70 %)" in dark, "no sunshine, nothing planned")
 
@@ -1681,6 +1691,83 @@ def test_target_and_room():
 def recommend_level(values, cfg):
     import recommend
     return recommend.compute(values, cfg)["laden_empfehlung"]
+
+
+def test_live():
+    now, asked = int(time.time()), []
+    part = lambda u, aus="": {"typ": "baustein", "faktor": 1.0, "teile": [{"ms": "1", "uuid": u, "aus": aus, "name": ""}]}  # noqa: E731
+    keep = {k: getattr(solarweb, k) for k in ("load_config", "servers")}
+    files = {f: solarweb.read_json(f) for f in (solarweb.BLOCKS, solarweb.VALUES, solarweb.NOW)}
+    cfg = dict(solarweb.DEFAULTS, quellen={"grid": part("a"), "load": part("b"), "pv": part("c"), "raum": part("d")})
+    solarweb.load_config, solarweb.servers = lambda: cfg, lambda: {"1": {}}
+    now_kw = {"a": 1.0, "b": 1.5, "c": 0.5, "d": 21.0}
+
+    def getter(ms, u):
+        asked.append(u)
+        return [("", now_kw[u])]
+
+    def refuse(ms, u):
+        raise loxone.Denied("nein")
+    try:
+        solarweb.write_json(solarweb.BLOCKS, {"ts": now - 50, "values": {k: {"v": 0.1, "ts": now - 50} for k in ("grid", "load", "pv")}})
+        solarweb.write_json(solarweb.VALUES, {"ts": now - 200, "values": {}})
+        solarweb.write_json(solarweb.NOW, {})
+        r = solarweb.live_now(now, getter)
+        check((r["values"]["netz_w"], r["values"]["verbrauch_w"], r["values"]["pv_w"], r["values"]["daten_ok"]) == (1000, 1500, 500, 1) and "<svg" in r["fluss"] and "Energiefluss" in r["app"] and r["ts"] == now - 200, "live values: %s" % r["values"])
+        check(sorted(asked) == ["a", "b", "c"], "only the blocks of the energy flow are read: %s" % asked)
+        now_kw["a"] = 3.0
+        check(solarweb.live_now(now + 3, getter)["values"]["netz_w"] == 1000 and len(asked) == 3, "several viewers share one reading")
+        check(solarweb.live_now(now + 10, getter)["values"]["netz_w"] == 3000, "new value after ten seconds")
+        r = solarweb.live_now(now + 20, refuse)
+        check(r["fehler"] and solarweb.read_json(solarweb.BLOCKS)["pause"] > now + 20, "refused login: pause")
+        n = len(asked)
+        solarweb.live_now(now + 40, getter)
+        check(len(asked) == n, "nothing is asked during the pause")
+    finally:
+        for k, x in keep.items():
+            setattr(solarweb, k, x)
+        for f, x in files.items():
+            if x is None:
+                os.remove(f)
+            else:
+                solarweb.write_json(f, x)
+
+
+def test_household():
+    now = int(datetime(2026, 12, 25, 9).timestamp())
+    c = dict(solarweb.DEFAULTS, quellen={"waschen": {"typ": "baustein", "teile": [{"ms": "1", "uuid": u, "aus": "Pf", "name": ""} for u in "ab"]}})
+    rec = {(date(2026, 12, 25) - timedelta(days=i)).isoformat(): [0.0] * 6 + [1.5] + [0.0] * 17 for i in range(1, 40)}
+    check(solarweb.household(solarweb.DEFAULTS, {}, now) is None, "not set up")
+    check(solarweb.household(c, {}, now, lambda *a: rec) == 3.0, "both meters together, mean of four weeks")
+    os.remove(solarweb.HOUSEHOLD)
+    check(solarweb.household(c, {}, now, lambda *a: {k: rec[k] for k in sorted(rec)[-3:]}) is None, "too few days")
+    os.remove(solarweb.HOUSEHOLD)
+    b = lambda n, e="kW": {"ms": "1", "u": n, "n": n, "t": "Meter", "e": e, "s": "", "r": "", "z": None}  # noqa: E731
+    p = loxone.suggest([b("Waschmaschine"), b("Netz"), b("Trockner"), b("Geschirrspüler KG")], {})["waschen"]
+    check([x["u"] for x in p["teile"]] == ["Waschmaschine", "Trockner", "Geschirrspüler KG"] and p["u"] == "Waschmaschine" and p["aus"] == "Pf", "all of these meters are proposed: %s" % p)
+    t0 = int(datetime(2026, 12, 25).timestamp())
+    hs = [{"ts": t0 + i * 3600, "part": 1.0, "bezug": 20.0, "lieferung": 5.0, "pv": 0.0, "load": 1.0} for i in range(24)]
+    plan = {"zeiten": [("Geräte einschalten", [t0 + 12 * 3600, t0 + 13 * 3600], {"ct": 18.0})]}
+    la = fahrplan.build(hs, plan, {}, solarweb.DEFAULTS, {}, "S", None, [], t0, 2.8)
+    st = {a: kw for a, _, kw in fahrplan.layers(hs, la)}
+    check(abs(st[6][t0 + 12 * 3600] - 1.4) < 1e-6 and abs(sum(st[0].values()) + sum(st[6].values()) - 24) < 1e-6 and st[0][t0] == 1.0, "usual amount moves into the window, the sum stays: %s" % st)
+    h = fahrplan.overview(hs, plan, [{"name": "Geräte einschalten", "zeit": "12:00–14:00", "jetzt": 0, "ct": 18.0}], la, None, t0)
+    check("2,8 kWh" in h and "im Schnitt 2,8 kWh am Tag" in h and "angenommen" not in h, "measured, not assumed")
+    bat = [{"name": "S", "art": 5, "h": {t0: (0.6, 3), t0 + 3600: (5.0, 3)}, "pegel": [], "info": "", "kurz": "50 % → 20 %"}]
+    hs[0]["pv"] = 0.3
+    h = fahrplan.overview(hs, {"speicher_pegel": [1], "zeiten": []}, [], bat, None, t0)
+    check("S versorgt das Haus" in h and "1,6 kWh" in h and "Schraffiert" in h and h.count('class="d"') == 2 and "S liefert 1,0 kW" in h, "battery covers at most what the house needs: %s" % h[-1500:])
+
+
+def test_app_page():
+    v = {"daten_ok": 1, "gesamt_ct": 20.0, "boerse_guenstig": 1, "batterie_soc": 50, "batterie_w": -900, "ww_temp": 57.0, "ww_leistung_kw": 0.5, "wp1_kw": 0.0, "heiz_modus": 0, "waschen_kw": 0.8, "laden_empfehlung": 0}
+    t = page.tiles(v, {"speicher_name": "<Akku>", "wp1_name": "Heizung"})
+    check("&lt;Akku&gt;" in t and "50\u00a0% · liefert" in t and "57\u00a0°C · heizt" in t and "Absenken" in t and "0,8\u00a0kW" in t and page.tiles({}) == "", "tiles: %s" % t)
+    check("Haushalts\u00adgeräte" in t and "Warmwasser\u00adspeicher" in page.tiles({"ww_temp": 50}, {"ww_name": "Warmwasserspeicher"}), "long names break between words")
+    h = page.render(v, AT, AT, pics={"fluss": "<svg></svg>", "preis": "PREISBILD"})
+    panes = re.findall(r'data-pane="(\w+)">', h)
+    check(panes == [p[0] for p in page.PANES] and all(h.count('data-go="%s"' % p) >= 1 for p in panes) and h.count("PREISBILD") == 1, "five parts, each with its button: %s" % panes)
+    check(set(re.findall(r'data-go="(\w+)"', h)) <= set(panes) and h.count("<div") == h.count("</div>") and "<noscript><meta" in h, "every tile leads somewhere, everything is closed: %d %d" % (h.count("<div"), h.count("</div>")))
 
 
 def test_upgrade_pause():

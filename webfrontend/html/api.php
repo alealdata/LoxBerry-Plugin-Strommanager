@@ -20,7 +20,7 @@ if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET
 
 // Loxone sends its measured values here (Virtual Outputs), for example:
 //   api.php?key=<key>&ingest=grid&value=-1.25    (Netzleistung in kW, + Bezug, - Lieferung)
-//   api.php?key=<key>&ingest=pv&value=3.40       (PV-Leistung in kW; weitere: soc, limit, ww, wwpower, wp1, wp2, heizvl, heizrl, raum, ziel1, ziel2, autos)
+//   api.php?key=<key>&ingest=pv&value=3.40       (PV-Leistung in kW; weitere: soc, limit, ww, wwpower, wp1, wp2, heizvl, heizrl, raum, ziel1, ziel2, autos, waschen)
 //   api.php?key=<key>&ingest=presence&value=1
 //   api.php?key=<key>&ingest=load&value=2.34     (gesamte Hauslast in kW)
 //   api.php?key=<key>&ingest=persons&value=2     (Anzahl Personen, optional)
@@ -28,7 +28,7 @@ if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET
 //   api.php?key=<key>&ingest=home1&value=1       (Auto 1 zuhause; home2 = Auto 2)
 if (isset($_GET['ingest'])) {
     $metric = (string)$_GET['ingest'];
-    if (!in_array($metric, array('grid', 'limit', 'load', 'pv', 'soc', 'ww', 'wwpower', 'wp1', 'wp2', 'heizvl', 'heizrl', 'raum', 'soc1', 'soc2', 'ziel1', 'ziel2', 'home1', 'home2', 'autos', 'presence', 'persons'), true)) sw_deny(400, 'Unbekannte Groesse');
+    if (!in_array($metric, array('grid', 'limit', 'load', 'pv', 'soc', 'ww', 'wwpower', 'wp1', 'wp2', 'heizvl', 'heizrl', 'raum', 'soc1', 'soc2', 'ziel1', 'ziel2', 'home1', 'home2', 'autos', 'waschen', 'presence', 'persons'), true)) sw_deny(400, 'Unbekannte Groesse');
     $raw = isset($_GET['value']) ? str_replace(',', '.', (string)$_GET['value']) : '';
     if (!is_numeric($raw)) sw_deny(400, 'Zahl erwartet');
     $file = LBPLOGDIR . '/consumption_in.json';
@@ -45,7 +45,7 @@ if (isset($_GET['ingest'])) {
     flock($fp, LOCK_UN);
     fclose($fp);
     // power values are also kept one by one: the plugin adds them up to kWh and quarter-hour peaks every 5 minutes
-    if (in_array($metric, array('grid', 'pv', 'load', 'wwpower', 'wp1', 'wp2', 'autos'), true)) {
+    if (in_array($metric, array('grid', 'pv', 'load', 'wwpower', 'wp1', 'wp2', 'autos', 'waschen'), true)) {
         $samples = LBPLOGDIR . '/samples.txt';
         clearstatcache();
         if ((int)@filesize($samples) < 2000000) {      // cron not running: do not fill the RAM disk
@@ -54,6 +54,23 @@ if (isset($_GET['ingest'])) {
     }
     header('Content-Type: text/plain; charset=utf-8');
     echo "ok\n";
+    exit;
+}
+
+// energy flow and tiles for the open app page; all viewers share one answer for some seconds
+if (isset($_GET['live'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    $file = LBPLOGDIR . '/live_app.json';
+    clearstatcache();
+    $txt = time() - (int)@filemtime($file) < 8 ? (string)@file_get_contents($file) : '';
+    if ($txt === '') {
+        $txt = (string)shell_exec('PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 LBHOMEDIR=' . escapeshellarg(LBHOMEDIR) . ' timeout 20 python3 ' . escapeshellarg(LBPBINDIR . '/solarweb.py') . ' live 2>/dev/null');
+        $d = json_decode($txt, true);
+        if (!is_array($d)) $txt = '{"ok":false}';
+        elseif (!empty($d['ok'])) @file_put_contents($file, $txt, LOCK_EX);
+    }
+    echo $txt;
     exit;
 }
 

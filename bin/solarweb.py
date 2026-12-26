@@ -76,6 +76,7 @@ CONS_LIVE = os.path.join(LOGDIR, "consumption_in.json")     # latest presence/lo
 SAMPLES = os.path.join(LOGDIR, "samples.txt")               # every grid/pv/load value from Loxone (api.php appends)
 SOURCES = os.path.join(LOGDIR, "quellen.json")               # last values and errors of the MQTT and HTTP sources
 BLOCKS = os.path.join(LOGDIR, "bausteine.json")              # last values and errors of the blocks read from the Miniserver
+NOW = os.path.join(LOGDIR, "jetzt.json")                    # the same for the energy flow, while somebody is looking at the overview
 BLOCK_SAMPLES = os.path.join(LOGDIR, "bausteine.txt")        # their grid/pv/load values, one line each
 DEVICES = os.path.join(DATADIR, "geraete.json")              # result of the last search in the network
 STRUCTURE = os.path.join(DATADIR, "struktur.json")           # blocks of the Miniserver to choose from
@@ -86,6 +87,7 @@ TEMPERATURES = os.path.join(DATADIR, "temperatur.json")
 HEATING = os.path.join(DATADIR, "heizung.json")             # electricity of the heat pumps per day and hour
 SCREED = os.path.join(DATADIR, "estrich.json")              # hourly temperature of the screed
 METERS = os.path.join(DATADIR, "effizienz.json")            # electricity for hot water and heat of both, per day
+HOUSEHOLD = os.path.join(DATADIR, "haushalt.json")            # washing machine, dryer, dishwasher: kWh per day
 COMPARE = os.path.join(DATADIR, "fahrplan.json")            # the plan of every hour, to compare it with the measurement
 WATER = os.path.join(DATADIR, "warmwasser.json")            # hourly temperature of the hot water
 LIVE_KEEP = os.path.join(DATADIR, "live.json")              # last value of each Loxone input (survives a reboot)
@@ -132,7 +134,9 @@ TOTAL_DAYS = 1100
 FRESH_S = 20 * 60                    # Loxone repeats its values; older = connection lost
 METER_KEEP_EVERY = 1800
 TEMP_EVERY = 6 * 3600
-FAST = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "heizvl", "heizrl", "wwheat", "wpheat", "raum", "autos")     # change all the time: not worth a write to the disk
+FAST = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "heizvl", "heizrl", "wwheat", "wpheat", "raum", "autos", "waschen")     # change all the time: not worth a write to the disk
+FLOW = ("grid", "pv", "load", "soc", "ww", "wwpower", "wp1", "wp2", "autos", "waschen")
+LIVE_EVERY = 8
 TARIFE_EVERY = 7 * 86400
 MONTHS_PER_RUN = 3                    # exchange prices of past months: a few per run until the last 13 are there
 MONTHS_RETRY = 3600
@@ -214,8 +218,10 @@ def value_defs(cfg):
     names, n = car_names(cfg), quellen.namen(cfg)
     battery = n["speicher_name"] if n["speicher_name"] != quellen.DEFAULTS["speicher_name"] else "Batterie"
     out = [(k, la.replace("Batterie-Ladestand", "Batterie Ladestand").replace("Batterie", battery), u, x) for k, la, u, x in meter.LIVE_VALUES] + list(meter.STAT_VALUES) + price_defs(cfg)
-    devices = {"wp1": n["wp1_name"], "wp2": n["wp2_name"], "wwpower": "Warmwasser", "autos": "Autoladen"}
+    devices = {"wp1": n["wp1_name"], "wp2": n["wp2_name"], "wwpower": "Warmwasser", "autos": "Autoladen", "waschen": "Haushaltsgeräte"}
     out += meter.device_defs({k: n for k, n in devices.items() if quellen.typ(cfg, k) != "aus"})
+    if quellen.typ(cfg, "waschen") != "aus":
+        out.append(("waschen_schnitt_kwh", "Haushaltsgeräte Schnitt je Tag", "kWh", True))
     if os.path.isdir(WEATHER_DIR):
         out += weather.WEATHER_VALUES
     if cfg.get("solcast_enabled") and os.path.exists(os.path.join(SOLCAST_DIR, "state.json")):
@@ -683,6 +689,20 @@ def efficiency_days(cfg, days, now, fetch=None):
     return {k: x.get("tage") or {} for k, x in book.items()}
 
 
+def household(cfg, days, now, fetch=None):
+    """usual electricity of washing machine, dryer and dishwasher per day (last 4 weeks), None while unknown. Many meters are read once a day only: the hour says nothing."""
+    if quellen.typ(cfg, "waschen") == "aus":
+        return None
+    store = read_json(HOUSEHOLD, {}) or {}
+    before = json.dumps(store, sort_keys=True)
+    store = dict(counter_days(cfg, store, ("waschen",), days, now, fetch), h={})
+    if json.dumps(store, sort_keys=True) != before:
+        write_json(HOUSEHOLD, store)
+    first = (datetime.date.fromtimestamp(now) - datetime.timedelta(days=28)).isoformat()
+    last = [x for d, x in (store.get("tage") or {}).items() if d >= first]
+    return sum(last) / len(last) if len(last) >= 7 else None
+
+
 def counter_days(cfg, store, keys, days, now, fetch=None):
     """store with the days of these meters brought up to date"""
     today = datetime.date.fromtimestamp(now)
@@ -821,7 +841,7 @@ def read_sources(cfg, now):
     return [(float(now), k, x) for k, x in vals.items() if k in meter.METRICS]
 
 
-def live_values(cfg, now):
+def live_values(cfg, now, keep_it=True):
     """Newest value of each input; kept on disk because Loxone only sends changes."""
     keep = read_json(LIVE_KEEP, {}) or {}
     new = dict(keep)
@@ -832,9 +852,58 @@ def live_values(cfg, now):
     for k, e in sent.items():
         if isinstance(e, dict) and (e.get("ts") or 0) >= ((new.get(k) or {}).get("ts") or 0):
             new[k] = e
-    if any(new[k].get("v") != (keep.get(k) or {}).get("v") or new[k].get("ts", 0) - (keep.get(k) or {}).get("ts", 0) > 86400 for k in new if k not in FAST):
+    if keep_it and any(new[k].get("v") != (keep.get(k) or {}).get("v") or new[k].get("ts", 0) - (keep.get(k) or {}).get("ts", 0) > 86400 for k in new if k not in FAST):
         write_json(LIVE_KEEP, new, 0o600)
     return {k: e for k, e in new.items() if k in quellen.NAMES and quellen.typ(cfg, k) != "aus"}
+
+
+def measured(cfg, live, now):
+    """What is measured right now -> (values, held, slow)"""
+    values = {}
+    held = lambda k, age=FRESH_S: vehicles.held(live, k, now, age)  # noqa: E731
+    grid_now = held("grid")
+    pv_now = held("pv")
+    # Loxone sends on change only: an empty or full battery keeps its level for days. Valid while other values arrive.
+    slow = lambda k: held(k, 3 * 86400 if grid_now is not None and quellen.typ(cfg, k) in ("loxone", "stellantis") else 3600)  # noqa: E731
+    if pv_now is None and vehicles.held(live, "pv", now, meter.HOLD_NULL_S) == 0:
+        pv_now = 0.0                                     # Loxone does not repeat a zero
+    values.update(meter.live(grid_now, pv_now, held("load"), slow("soc")))
+    seen = max([(live.get(k) or {}).get("ts") or 0 for k in ("grid", "load")])
+    values["daten_ok"] = int(grid_now is not None and "verbrauch_w" in values)
+    if seen:
+        values["alter_min"] = int(max(0, now - seen) // 60)
+    for k in ("wp1", "wp2", "autos", "waschen"):
+        x = held(k)
+        if x is None and vehicles.held(live, k, now, meter.HOLD_NULL_DEVICE_S) == 0:
+            x = 0.0
+        if x is not None:
+            values[k + "_kw"] = round(x, 2)
+    return values, held, slow
+
+
+def live_now(now, getter=loxone.outputs):
+    """Energy flow for the open overview: reads only these blocks, for all viewers together at most every LIVE_EVERY seconds. Plans and MQTT keep their pace."""
+    cfg, book, paused = load_config(), read_json(NOW, {}) or {}, (read_json(BLOCKS, {}) or {}).get("pause") or 0
+    if paused <= now and not 0 <= now - (book.get("ts") or 0) < LIVE_EVERY:
+        vals, errs, denied = quellen.read_blocks(cfg, servers(), getter, FLOW)
+        book = {"ts": now, "values": dict(book.get("values") or {}, **{k: {"v": round(x, 4), "ts": now} for k, x in vals.items()}), "errors": errs}
+        write_json(NOW, book)
+        if denied:                                       # otherwise the Miniserver locks out the LoxBerry
+            b = read_json(BLOCKS, {}) or {}
+            refused = (b.get("refused") or 0) + 1
+            write_json(BLOCKS, dict(b, refused=refused, pause=now + loxone.PAUSE_S[min(refused, 2) - 1]))
+    live = live_values(cfg, now, False)
+    for k, e in (book.get("values") or {}).items():
+        if quellen.typ(cfg, k) == "baustein" and (e.get("ts") or 0) >= ((live.get(k) or {}).get("ts") or 0):
+            live[k] = e
+    values, held, slow = measured(cfg, live, now)
+    stored = read_json(VALUES, {}) or {}
+    for key, x in (("ww_temp", slow("ww")), ("ww_leistung_kw", held("wwpower"))):
+        if key in (stored.get("values") or {}) and x is not None:
+            values[key] = round(x, 1 if key == "ww_temp" else 2)
+    flow, both, names = charts.flow_chart(values, cfg), dict(stored.get("values") or {}, **values), dict(quellen.namen(cfg), ww_name=label_ww(cfg))
+    return {"ok": True, "now": now, "app": page.live_part(both, flow, names), "kacheln": page.tiles(both, names), "ts": stored.get("ts") or 0, "gesehen": max([(live.get(k) or {}).get("ts") or 0 for k in ("grid", "load")]), "values": values,
+            "fluss": flow, "fehler": next(iter((book.get("errors") or {}).values()), "")}
 
 
 def presence_history(days, state, now):
@@ -880,26 +949,11 @@ def evaluate(cfg, last, values, now, force=False):
     state, days, totals, basis = read_meter(cfg, last, now, read_sources(cfg, now))
     live = live_values(cfg, now)
     screed_state = None
-    held = lambda k, age=FRESH_S: vehicles.held(live, k, now, age)  # noqa: E731
-    # measured now
+    mvals, held, slow = measured(cfg, live, now)
+    values.update(mvals)
     grid_now = held("grid")
-    pv_now = held("pv")
-    # Loxone sends on change only: an empty or full battery keeps its level for days. Valid while other values arrive.
-    slow = lambda k: held(k, 3 * 86400 if grid_now is not None and quellen.typ(cfg, k) in ("loxone", "stellantis") else 3600)  # noqa: E731
-    if pv_now is None and vehicles.held(live, "pv", now, meter.HOLD_NULL_S) == 0:
-        pv_now = 0.0                                     # Loxone does not repeat a zero
-    values.update(meter.live(grid_now, pv_now, held("load"), slow("soc")))
     seen = max([(live.get(k) or {}).get("ts") or 0 for k in ("grid", "load")])
-    values["daten_ok"] = int(grid_now is not None and "verbrauch_w" in values)
-    if seen:
-        values["alter_min"] = int(max(0, now - seen) // 60)
     values.update(meter.stats(totals, basis, today))
-    for k in ("wp1", "wp2", "autos"):
-        x = held(k)
-        if x is None and vehicles.held(live, k, now, meter.HOLD_NULL_DEVICE_S) == 0:
-            x = 0.0
-        if x is not None:
-            values[k + "_kw"] = round(x, 2)
     # weather and temperature
     wvals, hourly, minmax = weather.read(WEATHER_DIR, now)
     values.update(wvals)
@@ -1041,7 +1095,10 @@ def evaluate(cfg, last, values, now, force=False):
         if done:
             wvals.update(done.pop("werte"))
             pics["vergleich"] = vergleich.chart(done.pop("stunden"), now)
-        lanes = fahrplan.build(rows, plan, values, cfg, dict(names, heizung=quellen.namen(cfg)["wp1_name"]), battery, plan.get("fertig"), course, now)
+        wash = household(cfg, days, now)
+        if wash is not None:
+            values["waschen_schnitt_kwh"] = round(wash, 1)
+        lanes = fahrplan.build(rows, plan, values, cfg, dict(names, heizung=quellen.namen(cfg)["wp1_name"]), battery, plan.get("fertig"), course, now, wash)
         pics["fahrplan"] = fahrplan.overview(rows, plan, planned["zeilen"], lanes, zones, now)
         pics["fahrplan_detail"] = fahrplan.chart(rows, lanes, plan, zones, now, limits)
         values.update(wvals)
@@ -1191,6 +1248,7 @@ def state():
             "namen": dict(quellen.namen(cfg), ww_name=label_ww(cfg), car1_name=names[1], car2_name=names[2]),
             "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis", "nur": k in quellen.NUR_BAUSTEIN, "summe": k not in quellen.EINZELN}
                         for k, d, la, u in quellen.labels(cfg, names)],
+            "kacheln": page.tiles(st.get("values") or {}, dict(quellen.namen(cfg), ww_name=label_ww(cfg))),
             "ts": st.get("ts") or 0, "now": int(time.time())}
 
 
@@ -1239,7 +1297,7 @@ def main():
     args = dict(a[2:].split("=", 1) for a in sys.argv[2:] if a.startswith("--") and "=" in a)
     setup_log()
     try:
-        if action in ("cron", "refresh", "sample") and upgrading(time.time()):
+        if action in ("cron", "refresh", "sample", "live") and upgrading(time.time()):
             r = {"ok": False, "error": "Das Plugin wird gerade aktualisiert"}
         elif action in ("cron", "refresh"):
             r = update(force=action == "refresh")
@@ -1249,6 +1307,8 @@ def main():
             r = {"ok": True}
         elif action == "state":
             r = state()
+        elif action == "live":
+            r = live_now(int(time.time()))
         elif action == "template":
             r = template(args.get("kind", ""), args.get("base", ""))
         elif action == "update-tarife":

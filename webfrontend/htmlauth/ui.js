@@ -3,7 +3,8 @@
 (function () {
   var root = document.getElementById("sw-root");
   var toastEl = document.getElementById("sw-toast");
-  var STATE = null, dirty = null, STRUCT = null, SECT = "", DEVS = null;
+  var STATE = null, dirty = null, STRUCT = null, SECT = "", DEVS = null, LIVE = null, liveTimer = 0;
+  var PANE = "haus";       // gewählter Bereich der Übersicht
 
   function toast(msg, bad) {
     toastEl.textContent = msg;
@@ -19,7 +20,30 @@
       .then(function (r) { return r.json(); })
       .then(function (d) { if (!d || !d.ok) throw new Error(d && d.error ? d.error : "Fehler"); return d; });
   }
-  function load() { return api("state").then(function (d) { STATE = d; dirty = null; render(); }).catch(function (e) { root.textContent = "Fehler: " + e.message; }); }
+  function load() { return api("state").then(function (d) { STATE = d; dirty = null; render(); watch(); }).catch(function (e) { root.textContent = "Fehler: " + e.message; }); }
+
+  // While the overview is visible: energy flow every 10 s, everything else as soon as it was computed again
+  function watch() {
+    clearTimeout(liveTimer);
+    if (!LIVE || document.hidden) return;
+    liveTimer = setTimeout(tick, 10000);
+  }
+  function tick() {
+    clearTimeout(liveTimer);
+    if (!LIVE || document.hidden) return;
+    api("live").then(function (d) {
+      if (d.ts > STATE.ts && !window.getSelection().toString()) return api("state").then(function (s) {
+        var open = [].map.call(root.querySelectorAll("details"), function (x) { return x.open; }), y = window.scrollY;
+        STATE = s; render();
+        var now = root.querySelectorAll("details");
+        if (now.length === open.length) open.forEach(function (o, i) { now[i].open = o; });
+        window.scrollTo(0, y);
+        LIVE(d);
+      });
+      LIVE(d);
+    }).catch(function () { LIVE(null); }).then(watch);
+  }
+  document.addEventListener("visibilitychange", tick);
 
   function ago(ts, now) {
     if (!ts) return "noch nie";
@@ -38,16 +62,38 @@
     var wrap = document.createDocumentFragment();
     var now = STATE.now, cfg = STATE.config, cs = STATE.consumption || {};
     var box, cls, msg;
-    if (!cs.gesehen) {
-      cls = "warn"; msg = "<b>Noch keine Messwerte.</b> Im Reiter <b>Einstellungen</b> unter „Geräte und Quellen“ festlegen, woher Netz, PV und Speicher kommen.";
-    } else if (!val("daten_ok")) {
-      cls = "warn"; msg = "<b>Messwerte sind nicht vollständig.</b> Netzleistung und Hausverbrauch müssen mindestens alle 20 Minuten kommen. Zuletzt gesehen " + ago(cs.gesehen, now) + ".";
-    } else {
-      cls = ""; msg = "<b>" + (has("wetter_text") ? esc(val("wetter_text")) + ", " + fnum(val("temperatur")) + " °C" : "Messwerte aktuell") + "</b><br>Letzter Messwert " + ago(cs.gesehen, now)
-        + (has("pv_prognose_heute_kwh") ? " · PV-Prognose heute " + fnum(val("pv_prognose_heute_kwh"), 1) + " kWh, morgen " + fnum(val("pv_prognose_morgen_kwh"), 1) + " kWh" : "") + ".";
+    function status() {
+      if (!cs.gesehen) {
+        cls = "warn"; msg = "<b>Noch keine Messwerte.</b> Im Reiter <b>Einstellungen</b> unter „Geräte und Quellen“ festlegen, woher Netz, PV und Speicher kommen.";
+      } else if (!val("daten_ok")) {
+        cls = "warn"; msg = "<b>Messwerte sind nicht vollständig.</b> Netzleistung und Hausverbrauch müssen mindestens alle 20 Minuten kommen. Zuletzt gesehen " + ago(cs.gesehen, now) + ".";
+      } else {
+        cls = ""; msg = "<b>" + (has("wetter_text") ? esc(val("wetter_text")) + ", " + fnum(val("temperatur")) + " °C" : "Messwerte aktuell") + "</b><br>Letzter Messwert " + ago(cs.gesehen, now)
+          + (has("pv_prognose_heute_kwh") ? " · PV-Prognose heute " + fnum(val("pv_prognose_heute_kwh"), 1) + " kWh, morgen " + fnum(val("pv_prognose_morgen_kwh"), 1) + " kWh" : "") + ".";
+      }
     }
+    status();
     box = el('<div class="sw-state ' + cls + '">' + msg + "</div>");
     wrap.appendChild(box);
+
+    // Bereiche wie auf der App-Seite
+    var panes = {}, nav = el('<div class="sw-nav" role="group" aria-label="Bereiche"></div>');
+    [["haus", "Übersicht", "haus"], ["fahrplan", "Fahrplan", "uhr"], ["preise", "Preise", "preis"], ["geraete", "Geräte", "Wärmepumpen"], ["energie", "Energie", "saeulen"]].forEach(function (p) {
+      nav.appendChild(el('<button type="button" data-go="' + p[0] + '">' + svg(p[2]) + "<span>" + p[1] + "</span></button>"));
+      panes[p[0]] = el('<div class="sw-pane"></div>');
+    });
+    function add(k, node) { panes[k].appendChild(node); }
+    function show(k) {
+      PANE = k;
+      Object.keys(panes).forEach(function (x) { panes[x].hidden = x !== k; });
+      nav.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-current", b.getAttribute("data-go") === k); });
+    }
+    function goto(e) {
+      var b = e.target.closest("[data-go]"); if (!b) return;
+      show(b.getAttribute("data-go"));
+      if (nav.getBoundingClientRect().top < 0 || !nav.contains(b)) nav.scrollIntoView();
+    }
+    nav.addEventListener("click", goto); panes.haus.addEventListener("click", goto);
 
     if (STATE.mqtt_error) wrap.appendChild(el('<div class="sw-state warn">MQTT: ' + esc(STATE.mqtt_error) + "</div>"));
     Object.keys(cs.quellenfehler || {}).forEach(function (k) {
@@ -60,11 +106,11 @@
     var NM = STATE.namen || {}, B = (STATE.consumption || {}).rechnung, autark = cfg.betriebsmodus === "autarkie";
     var adv = STATE.advice || [], ch = STATE.charts || {}, T = STATE.tarife || {};
     if (adv.length) {
-      wrap.appendChild(el('<div class="sw-card"><div class="sw-rulehead sw-gap"><h3>Was jetzt tun?</h3><span class="sw-chip on">' + (autark ? "Max. Autarkie" : "Kostenoptimiert") + '</span></div><div class="sw-tips">' + adv.map(function (t) {
+      add("haus", el('<div class="sw-card"><div class="sw-rulehead sw-gap"><h3>Was jetzt tun?</h3><span class="sw-chip on">' + (autark ? "Max. Autarkie" : "Kostenoptimiert") + '</span></div><div class="sw-tips">' + adv.map(function (t) {
         return '<div class="sw-tip' + (t.art === "warnung" ? " bad" : t.aktiv ? " on" : "") + '"><b>' + esc(t.titel) + "</b>" + esc(t.text) + "</div>";
       }).join("") + '</div><p class="sw-muted">Berechnet aus Strompreis, PV- und Verbrauchsprognose sowie den Speicherständen von Batterie, Warmwasser und Autos. Das Plugin schaltet nichts selbst; Loxone kann die Werte an Energiemanager und Lastmanager übernehmen.</p></div>'));
     } else if (cfg.advisor_enabled && has("boerse_ct")) {
-      wrap.appendChild(el('<div class="sw-state warn"><b>Noch keine Empfehlungen.</b> Dafür braucht das Plugin mindestens 3 Tage Verbrauchshistorie; sie entsteht aus dem gemeldeten Hausverbrauch.</div>'));
+      add("haus", el('<div class="sw-state warn"><b>Noch keine Empfehlungen.</b> Dafür braucht das Plugin mindestens 3 Tage Verbrauchshistorie; sie entsteht aus dem gemeldeten Hausverbrauch.</div>'));
     }
 
     function fig(label, key, digits, unit, cls) { return has(key) ? '<div class="sw-fig ' + (cls || "") + '"><span class="sw-muted">' + esc(label) + "</span><b>" + fnum(val(key), digits) + " " + esc(unit) + "</b></div>" : ""; }
@@ -72,7 +118,7 @@
     function figs() { return '<div class="sw-figs">' + Array.prototype.join.call(arguments, "") + "</div>"; }
 
     var A = cs.abwaegung, F = STATE.einspeisung || {}, est = val("lieferung_geschaetzt");
-    var Z = cs.zonen;
+    var Z = cs.zonen, zcard;
     if (Z && Z.heute.length) {
       var zday = function (name, zs) {
         if (!zs.length) return "<h4>" + name + '</h4><p class="sw-muted">Die Preise kommen am frühen Nachmittag.</p>';
@@ -81,7 +127,7 @@
             + (z.ueberschuss >= 0.5 ? '<div class="sw-muted">' + fnum(z.ueberschuss, 1) + " kWh PV-Überschuss, Lieferung " + fnum(z.lieferung, 1) + " ct</div>" : "") + "</div>";
         }).join("") + "</div>";
       };
-      wrap.appendChild(card("Preiszonen", zday("Heute", Z.heute) + zday("Morgen", Z.morgen) + '<p class="sw-muted">Bezugspreis im Schnitt je Zone, ' + (cfg.zonen_modus === "fix" ? "mit deinen festen Uhrzeiten" : "nach dem Preisverlauf des Tages eingeteilt") + '. Die Stufen vergleichen nur innerhalb eines Tages. <a href="index.php?tab=settings">Ändern</a></p>'));
+      zcard = card("Preiszonen", zday("Heute", Z.heute) + zday("Morgen", Z.morgen) + '<p class="sw-muted">Bezugspreis im Schnitt je Zone, ' + (cfg.zonen_modus === "fix" ? "mit deinen festen Uhrzeiten" : "nach dem Preisverlauf des Tages eingeteilt") + '. Die Stufen vergleichen nur innerhalb eines Tages. <a href="index.php?tab=settings">Ändern</a></p>');
     }
     if (A) {
       var top = Math.max.apply(null, A.zeilen.map(function (r) { return r.ct; }).concat([1]));
@@ -92,7 +138,7 @@
         var peak = "";
         if (P.preis) peak = "Damit bleibt die höchste Viertelstunde bei rund " + fnum(P.spitze, 1) + " kW. Gerechnet mit " + fnum(P.preis, 2) + " € je kW und Monat (netto)" + (P.ab ? "; dieser Leistungspreis gilt laut Tariftabelle erst ab " + datum(P.ab) + " und steht noch nicht auf deiner Rechnung." : ".") + (!P.ab && P.monat ? " Höchste Viertelstunde diesen Monat: " + fnum(P.monat, 1) + " kW." : "");
         else if (P.spitze) peak = "Erwartete höchste Viertelstunde: rund " + fnum(P.spitze, 1) + " kW, ohne Leistungspreis geplant.";
-        wrap.appendChild(card("Energiefahrplan", (P.zeilen.length ? "" : '<p class="sw-muted">Bis ' + esc(P.bis) + " ist nichts einzuplanen.</p>")
+        add("fahrplan", card("Energiefahrplan", (P.zeilen.length ? "" : '<p class="sw-muted">Bis ' + esc(P.bis) + " ist nichts einzuplanen.</p>")
           + (ch.fahrplan ? '<div class="sw-pch">' + ch.fahrplan + "</div>" : "")
           + '<details class="sw-more"><summary>Leistung und Füllstände</summary>' + (A.ueberschuss ? "" : pricefigs) + (ch.fahrplan_detail ? '<div class="sw-pch sw-gap">' + ch.fahrplan_detail + "</div>" : "")
           + (P.zeilen.length ? '<div class="sw-tablewrap"><table><tbody>' + P.zeilen.map(function (r) {
@@ -100,26 +146,42 @@
           }).join("") + "</tbody></table></div>" : "")
           + '<p class="sw-muted">' + peak + ' <a href="index.php?tab=settings">Ändern</a></p></details>'));
       }
+      if (zcard) { add("fahrplan", zcard); zcard = null; }
       var VG = cs.vergleich;
-      if (VG && ch.vergleich) wrap.appendChild(card("Plan und Wirklichkeit", figs(fig("Plan eingehalten", "plan_treffer_proz", 0, "%"), fig("Außerhalb des Plans", "plan_ausserhalb_kwh", 1, "kWh"), fig("Mehrkosten dadurch", "plan_mehrkosten_eur", 2, "€", val("plan_mehrkosten_eur") >= 0.2 ? "sw-imp" : ""))
+      if (VG && ch.vergleich) add("fahrplan", card("Plan und Wirklichkeit", figs(fig("Plan eingehalten", "plan_treffer_proz", 0, "%"), fig("Außerhalb des Plans", "plan_ausserhalb_kwh", 1, "kWh"), fig("Mehrkosten dadurch", "plan_mehrkosten_eur", 2, "€", val("plan_mehrkosten_eur") >= 0.2 ? "sw-imp" : ""))
         + '<div class="sw-pch sw-gap">' + ch.vergleich + '</div><div class="sw-tablewrap"><table><thead><tr><th>Gerät</th><th class="n">geplant</th><th class="n">gemessen</th><th class="n">im Plan</th></tr></thead><tbody>' + VG.zeilen.map(function (r) {
           var z = r.art === "heiz" ? "" : '<small class="sw-muted sw-block">geplant: ' + esc(r.soll_zeit || "–") + '</small><small class="sw-muted sw-block">gelaufen: ' + esc(r.ist_zeit || "–") + "</small>";
           return "<tr><td><b>" + esc(r.name) + "</b>" + z + '</td><td class="n">' + fnum(r.soll, 1) + ' kWh</td><td class="n">' + fnum(r.ist, 1) + ' kWh</td><td class="n">' + fnum(r.treffer) + " %" + (r.mehr >= 0.05 ? '<small class="sw-err sw-block">+' + fnum(r.mehr, 2) + " €</small>" : "") + "</td></tr>";
         }).join("") + '</tbody></table></div><p class="sw-muted">Letzte ' + VG.seit + " Stunden. Es zählt der Plan zu Beginn jeder Stunde. Sonnenstrom außerhalb des Plans kostet nichts extra.</p>"));
-      if (A.ueberschuss) wrap.appendChild(card("Wohin mit PV-Überschuss?", pricefigs
+      if (A.ueberschuss) add("fahrplan", card("Wohin mit PV-Überschuss?", pricefigs
         + '<h4>Das bringt 1 kWh Überschuss jetzt</h4><div class="sw-rank">' + A.zeilen.map(function (r) {
           return '<div class="' + (r.beste ? "on" : "") + '"><span><b>' + esc(r.name) + "</b>" + (r.beste ? ' <em class="sw-chip on">empfohlen</em>' : "") + "<small>" + esc(r.text) + '</small></span><b class="v">' + fnum(r.ct, 1) + ' ct</b><i><s style="width:' + Math.max(0, Math.min(100, r.ct / top * 100)) + '%"></s></i></div>';
         }).join("") + "</div>"
         + '<p class="sw-muted">Einspeisetarif: ' + esc(val("lieferung_tarif") || "–") + "." + (est ? " Der Preis dieses Monats steht erst nach Monatsende fest und ist aus den Börsenpreisen geschätzt." : "") + (ab0 ? " Achtung: ohne Abschlag deines Abnehmers gerechnet." : "") + (autark ? " Im Modus „Max. Autarkie“ geht Eigenverbrauch immer vor." : "") + ' <a href="index.php?tab=settings">Ändern</a></p>'));
     }
 
+    if (zcard) add("fahrplan", zcard);
     if (has("pv_w") || has("verbrauch_w") || has("batterie_soc")) {
-      wrap.appendChild(card("Energiefluss", (ch.fluss || "") + '<div class="sw-figs sw-center">' + fig("Verbrauch gesamt", "verbrauch_w", 0, "W") + fig("Autark", "autark", 0, "%", "sw-exp") + fig(NM.speicher_name || "Speicher", "batterie_soc", 0, "%") + fig("Warmwasser", "ww_temp", 1, "°C") + "</div>"));
+      var flow = function () { return (ch.fluss || "") + '<div class="sw-figs sw-center">' + fig("Verbrauch gesamt", "verbrauch_w", 0, "W") + fig("Autark", "autark", 0, "%", "sw-exp") + fig(NM.speicher_name || "Speicher", "batterie_soc", 0, "%") + fig("Warmwasser", "ww_temp", 1, "°C") + "</div>"; };
+      var fc = card('Energiefluss<small class="sw-muted sw-livechip">live</small>', '<div class="sw-flow">' + flow() + "</div>"), chip = fc.querySelector(".sw-livechip");
+      var tiles = el('<div class="tiles">' + (STATE.kacheln || "") + "</div>");
+      panes.haus.insertBefore(tiles, panes.haus.firstChild); panes.haus.insertBefore(fc, tiles);
+      LIVE = function (d) {
+        var ok = d && !d.fehler && d.values.daten_ok;
+        chip.className = "sw-muted sw-livechip" + (ok ? " on" : "");
+        chip.textContent = ok ? "live, " + new Date(d.gesehen * 1000).toLocaleTimeString("de-AT") : d ? d.fehler || "keine aktuellen Messwerte" : "keine Verbindung zum LoxBerry";
+        if (!d) return;
+        Object.assign(STATE.values, d.values);
+        cs.gesehen = d.gesehen || cs.gesehen; now = d.now; ch.fluss = d.fluss || ch.fluss;
+        fc.querySelector(".sw-flow").innerHTML = flow();
+        if (d.kacheln && !tiles.contains(document.activeElement)) tiles.innerHTML = d.kacheln;
+        status(); box.className = "sw-state " + cls; box.innerHTML = msg;
+      };
     }
 
     if (has("laden_empfehlung")) {
       var le = val("laden_empfehlung"), fixp = cfg.recommend_price_mode === "fix";
-      wrap.appendChild(card("Autos laden", '<div class="sw-signal' + (le ? " on" : "") + '"><b>' + ["Warten", "Laden mit günstigem Netzstrom", "Laden mit Sonnenstrom"][le] + "</b><span>" + esc(val("laden_grund")) + "</span></div>"
+      add("geraete", card("Autos laden", '<div class="sw-signal' + (le ? " on" : "") + '"><b>' + ["Warten", "Laden mit günstigem Netzstrom", "Laden mit Sonnenstrom"][le] + "</b><span>" + esc(val("laden_grund")) + "</span></div>"
         + '<p class="sw-muted">Sonnenstrom ab ' + fnum(cfg.recommend_pv_surplus_w / 1000, 1) + " kW Überschuss, Netzstrom " + (autark ? "nur bis " + fnum(cfg.autarkie_min_soc) + " % Ladestand" : fixp ? "bis " + fnum(cfg.recommend_price_ct, 1) + " ct" : "zur günstigsten Zeit") + '. <a href="index.php?tab=settings">Ändern</a></p>'));
     }
 
@@ -130,8 +192,8 @@
       if (has("spitze_monat_kw")) ln.push("Höchste Viertelstunde im Monat: " + fnum(val("spitze_monat_kw"), 1) + " kW am " + val("spitze_monat_zeit") + ".");
       if (has("leistungskosten_monat_eur")) ln.push("Leistungspreis " + fnum(val("leistungspreis_eur_kw"), 2) + " €/kW netto ergibt diesen Monat " + fnum(val("leistungskosten_monat_eur"), 2) + " € (inkl. USt).");
       else ln.push("Dein Netztarif hat derzeit keinen Leistungspreis" + (B && B.netz_neu ? "; ab " + datum(B.netz_neu.ab) + " zählt die höchste Viertelstunde im Monat." : "; die Grenze schützt nur den Anschluss."));
-      wrap.appendChild(card("Lastmanager", figs(fig("Viertelstunde bis jetzt", "leistung_15min_kw", 1, "kW", stufe === 2 ? "sw-imp" : ""), fig("Erwartet am Ende", "leistung_15min_prognose_kw", 1, "kW"),
-          fig("Grenze", "leistung_grenze_kw", 1, "kW"), fig("Noch frei", "leistung_frei_kw", 1, "kW", "sw-exp"), fig("Erwartete Spitze heute", "spitze_prognose_heute_kw", 1, "kW"), fig("Erwartete Spitze morgen", "spitze_prognose_morgen_kw", 1, "kW"))
+      add("geraete", card("Lastmanager", figs(fig("Viertelstunde bis jetzt", "leistung_15min_kw", 1, "kW", stufe === 2 ? "sw-imp" : ""), fig("Erwartet am Ende", "leistung_15min_prognose_kw", 1, "kW"),
+          fig("Grenze", "leistung_grenze_kw", 1, "kW"), (gr && has("leistung_15min_prognose_kw") ? '<div class="sw-fig sw-exp"><span class="sw-muted">Noch frei</span><b>' + fnum(Math.max(0, gr - g15), 1) + " kW</b></div>" : ""), fig("Erwartete Spitze heute", "spitze_prognose_heute_kw", 1, "kW"), fig("Erwartete Spitze morgen", "spitze_prognose_morgen_kw", 1, "kW"))
         + (gr ? '<div class="sw-bar"><i style="width:' + Math.max(0, Math.min(100, g15 / gr * 100)) + '%"></i></div>' : "")
         + (ch.spitzen ? '<h4>Bezugsspitzen der letzten Tage</h4><div class="sw-pch">' + ch.spitzen + '</div><p class="sw-muted">Tage ohne eigene Viertelstundenmessung zeigen die höchste Stunde.</p>' : "")
         + '<p class="sw-muted">' + ln.map(esc).join("<br>") + "</p>"));
@@ -140,7 +202,7 @@
     if (has("ww_temp")) {
       var wn = ["Nutzbar zwischen " + fnum(cfg.ww_min) + " und " + fnum(cfg.ww_max) + " °C. Beste Heizzeit: " + (val("ww_zeit") || "–") + "."];
       wn.push(has("ww_verbrauch_kwh") ? "Üblicher Wärmebedarf " + fnum(val("ww_verbrauch_kwh"), 1) + " kWh am Tag, aus dem Temperaturverlauf gelernt." : "Der tägliche Wärmebedarf wird in den ersten drei Tagen gelernt.");
-      wrap.appendChild(card(esc(NM.ww_name || "Warmwasserspeicher"), figs(fig("Temperatur", "ww_temp", 1, "°C"), fig("Nutzbare Wärme", "ww_waerme_kwh", 1, "kWh"), fig("Arbeitszahl 7 Tage", "ww_cop_7t", 1, ""), fig("Reicht noch", "ww_reicht_h", 0, "h"), fig("Nimmt noch auf (Strom)", "ww_aufnahme_kwh", 1, "kWh", "sw-exp"))
+      add("geraete", card(esc(NM.ww_name || "Warmwasserspeicher"), figs(fig("Temperatur", "ww_temp", 1, "°C"), fig("Nutzbare Wärme", "ww_waerme_kwh", 1, "kWh"), fig("Arbeitszahl 7 Tage", "ww_cop_7t", 1, ""), fig("Reicht noch", "ww_reicht_h", 0, "h"), fig("Nimmt noch auf (Strom)", "ww_aufnahme_kwh", 1, "kWh", "sw-exp"))
         + '<div class="sw-bar"><i style="width:' + Math.max(0, Math.min(100, val("ww_fuellung_proz") || 0)) + '%"></i></div><p class="sw-muted">' + wn.map(esc).join("<br>") + "</p>"));
     }
 
@@ -155,7 +217,7 @@
         : HK.estrich.stunden < HK.estrich.von ? "Estrich-Füllstand vorerst berechnet. Das Plugin lernt noch, wie warm der Estrich normal ist (" + fnum(HK.estrich.stunden) + " von " + fnum(HK.estrich.von) + " Heizstunden)."
           : "Estrich-Füllstand gerade berechnet: Vorlauf und Rücklauf liefern keinen brauchbaren Wert, zum Beispiel während der Warmwasserbereitung.");
       if (val("heiz_vorheizen_kwh")) hn.push("Zum Vorheizen des Estrichs sind " + fnum(val("heiz_vorheizen_kwh"), 1) + " kWh Strom eingeplant.");
-      wrap.appendChild(card("Heizung", figs(fig("Außen jetzt", "temperatur", 1, "°C"), fig("Tiefster Wert 24 h", "aussen_min_24h", 1, "°C"), fig("Mittel 24 h", "aussen_mittel_24h", 1, "°C"), fig("Strombedarf 24 h", "heiz_bedarf_24h_kwh", 1, "kWh"), fig("Strombedarf morgen", "heiz_bedarf_morgen_kwh", 1, "kWh"),
+      add("geraete", card("Heizung", figs(fig("Außen jetzt", "temperatur", 1, "°C"), fig("Tiefster Wert 24 h", "aussen_min_24h", 1, "°C"), fig("Mittel 24 h", "aussen_mittel_24h", 1, "°C"), fig("Strombedarf 24 h", "heiz_bedarf_24h_kwh", 1, "kWh"), fig("Strombedarf morgen", "heiz_bedarf_morgen_kwh", 1, "kWh"),
           fig("Strom gestern", "heiz_gestern_kwh", 1, "kWh"), fig("Strom seit 1. Juli", "heiz_saison_kwh", 0, "kWh"), fig("Räume", "raum_temp", 1, "°C"), fig("Arbeitszahl 7 Tage", "heiz_cop_7t", 1, ""), fig("Vorlauf", "heiz_vorlauf_temp", 1, "°C"), fig("Rücklauf", "heiz_ruecklauf_temp", 1, "°C"), fig("Estrich", "estrich_temp", 1, "°C"), fig("Estrich Füllstand", "estrich_proz", 0, "%"), fig("Im Estrich gespeichert", "estrich_kwh", 1, "kWh"))
         + (ch.heizung ? '<h4>Strombedarf je Tag nach Außentemperatur</h4><div class="sw-pch">' + ch.heizung + "</div>" : "")
         + '<p class="sw-muted">' + hn.map(esc).join("<br>") + "</p>"));
@@ -176,7 +238,7 @@
             + '<div class="sw-btns"><button type="button" class="sw-btn" id="sw-tarife">Netzpreise aktualisieren</button></div>'
           : '<p class="sw-muted">Für den Gesamtpreis im Reiter Einstellungen dein Netzgebiet wählen.</p>'));
       if (g) pc.querySelector("#sw-tarife").addEventListener("click", updateTarife);
-      wrap.appendChild(pc);
+      add("preise", pc);
     }
 
     if (B) {
@@ -188,7 +250,7 @@
       if (!cfg.grundgebuehr_eur) bnote.push("Die Grundgebühr deines Lieferanten fehlt noch.");
       if (!STATE.grid) bnote.push("Ohne Netzgebiet fehlen Netz und Abgaben.");
       var bf = function (l, x, cls) { return '<div class="sw-fig ' + (cls || "") + '"><span class="sw-muted">' + esc(l) + "</span><b>" + eur(x) + "</b></div>"; };
-      wrap.appendChild(card("Stromrechnung", figs(bf(bm.name + " bisher", B.bisher.summe), bf(bm.name + " voraussichtlich", bm.summe, "sw-imp"), by ? bf("Jahr voraussichtlich", by.summe, "sw-imp") : "", by ? bf("Einspeisung im Jahr", by.erloes, "sw-exp") : "", B.folgejahr ? bf("Folgejahr", B.folgejahr.summe) : "")
+      add("preise", card("Stromrechnung", figs(bf(bm.name + " bisher", B.bisher.summe), bf(bm.name + " voraussichtlich", bm.summe, "sw-imp"), by ? bf("Jahr voraussichtlich", by.summe, "sw-imp") : "", by ? bf("Einspeisung im Jahr", by.erloes, "sw-exp") : "", B.folgejahr ? bf("Folgejahr", B.folgejahr.summe) : "")
         + (ch.rechnung ? '<h4>Abrechnungsjahr ' + esc(by.von) + " bis " + esc(by.bis) + '</h4><div class="sw-pch">' + ch.rechnung + "</div>" : "")
         + '<details class="sw-more"><summary>Zusammensetzung</summary><div class="sw-tablewrap"><table><tbody><tr><td></td><td class="n">' + esc(bm.name) + "</td>" + (by ? '<td class="n">Jahr</td>' : "") + (B.folgejahr ? '<td class="n">Folgejahr</td>' : "") + "</tr>"
         + tab.map(function (t) { var s = t[1] === "summe" || t[1] === "saldo"; return "<tr" + (s ? ' class="sw-strong"' : "") + "><td>" + t[0] + "</td>" + [bm, by, B.folgejahr].filter(Boolean).map(function (x) { return '<td class="n">' + (t[1] === "erloes" ? fnum(-x[t[1]] || 0, 2) : fnum(x[t[1]], 2)) + " €</td>"; }).join("") + "</tr>"; }).join("")
@@ -197,7 +259,7 @@
             return "<tr" + (x.aktiv ? ' class="sw-strong"' : "") + "><td>" + esc(x.name) + (x.aktiv ? " (dein Tarif)" : "") + (x.hinweis ? '<br><span class="sw-muted">' + esc(x.hinweis) + "</span>" : "") + '</td><td class="n">' + fnum(x.ct, 2) + ' ct</td><td class="n">' + eur(x.eur) + "</td></tr>";
           }).join("") + '</tbody></table></div><p class="sw-muted">Dieselbe Einspeisung mit den Preisen des Abrechnungsjahrs, Grundgebühr abgezogen. Noch nicht veröffentlichte Monate sind geschätzt.</p></details>' : "")
         + '<p class="sw-muted">' + bnote.map(esc).join(" ") + ' <a href="index.php?tab=settings">Einstellungen</a></p>'));
-      if (bn) wrap.appendChild(card("Neues Netzentgelt ab " + datum(bn.ab), figs(bf("Netz heute, im Jahr", bn.alt), bf("Netz neu, im Jahr", bn.neu, bn.neu > bn.alt ? "sw-imp" : "sw-exp"), bf("Je kW weniger Spitze", bn.je_kw, "sw-exp"))
+      if (bn) add("preise", card("Neues Netzentgelt ab " + datum(bn.ab), figs(bf("Netz heute, im Jahr", bn.alt), bf("Netz neu, im Jahr", bn.neu, bn.neu > bn.alt ? "sw-imp" : "sw-exp"), bf("Je kW weniger Spitze", bn.je_kw, "sw-exp"))
         + "<p>Dann zählt die höchste Viertelstunde jedes Monats: " + fnum(bn.eur_kw, 2) + " € je kW" + (bn.eur_kw_ueber10 ? ", über 10 kW " + fnum(bn.eur_kw_ueber10, 2) + " €" : "") + ". Mindestens " + fnum(bn.min_kw) + " kW werden verrechnet, die Netzpauschale entfällt.</p>"
         + '<p class="sw-muted">Gerechnet mit einer Spitze von ' + fnum(bn.spitze_kw, 1) + " kW, Netzpreise netto je kW, Jahresbeträge mit USt." + (bn.entwurf ? " Die Preise stammen aus dem Entwurf der E-Control und können sich noch ändern." : "") + ' Zum Vergleich: <a href="https://check.stromnetztarife.at/" target="_blank" rel="noopener">Netzentgelt-Check der E-Control</a></p>'));
     }
@@ -212,7 +274,7 @@
       if (has("verbrauch_prognose_treffer")) notes.push("Treffsicherheit der Verbrauchsprognose: " + fnum(val("verbrauch_prognose_treffer")) + " % über die letzten zwei Wochen.");
       if (has("verbrauch_je_grad_kwh")) notes.push("Je Grad kälter braucht das Haus rund " + fnum(val("verbrauch_je_grad_kwh"), 1) + " kWh mehr am Tag" + (has("temperatur_morgen_mittel") ? "; erwartetes Tagesmittel heute " + fnum(val("temperatur_heute_mittel"), 1) + " °C, morgen " + fnum(val("temperatur_morgen_mittel"), 1) + " °C" : "") + ".");
       if (val("verbrauch_verschoben_kwh")) notes.push("Wegen der Bezugsgrenze werden " + fnum(val("verbrauch_verschoben_kwh"), 1) + " kWh Autoladen auf spätere Stunden verteilt.");
-      wrap.appendChild(card("PV und Verbrauch", figs(fig("PV heute", "pv_prognose_heute_kwh", 1, "kWh", "sw-pv"), fig("PV morgen", "pv_prognose_morgen_kwh", 1, "kWh", "sw-pv"),
+      add("energie", card("PV und Verbrauch", figs(fig("PV heute", "pv_prognose_heute_kwh", 1, "kWh", "sw-pv"), fig("PV morgen", "pv_prognose_morgen_kwh", 1, "kWh", "sw-pv"),
           fig("Verbrauch heute", "verbrauch_prognose_heute_kwh", 1, "kWh"), fig("Verbrauch morgen", "verbrauch_prognose_morgen_kwh", 1, "kWh"), fig("Bilanz morgen", "bilanz_morgen_kwh", 1, "kWh"))
         + (ch.energie ? '<h4>Heute und morgen</h4><div class="sw-ech">' + ch.energie + "</div>" : "") + '<p class="sw-muted">' + notes.map(esc).join("<br>") + "</p>"));
     }
@@ -227,10 +289,10 @@
       info.push("Bedarf bis " + fnum(val("auto" + i + "_ziel_proz") || cfg.recommend_soc_target) + " %: " + fnum(val("auto" + i + "_bedarf_kwh"), 1) + " kWh");
       cars += '<div class="sw-car"><div><b>' + esc(names[i - 1] || "Auto " + i) + "</b> " + fnum(soc) + ' %</div><div class="sw-bar"><i style="width:' + Math.max(0, Math.min(100, soc)) + '%"></i></div><div class="sw-muted">' + esc(info.join(" · ")) + "</div></div>";
     });
-    if (cars) wrap.appendChild(card("Autos", '<div class="sw-cars">' + cars + "</div>"));
+    if (cars) add("geraete", card("Autos", '<div class="sw-cars">' + cars + "</div>"));
 
     if (has("produktion_heute") || has("produktion_monat") || has("produktion_jahr") || has("bezug_heute_kwh")) {
-      wrap.appendChild(card("Gesamtstatistik", "<h4>Heute</h4>" + figs(fig("Produktion", "produktion_heute", 1, "kWh", "sw-pv"), fig("Verbrauch", "verbrauch_heute_kwh", 1, "kWh"), fig("Netzbezug", "bezug_heute_kwh", 1, "kWh", "sw-imp"),
+      add("energie", card("Gesamtstatistik", "<h4>Heute</h4>" + figs(fig("Produktion", "produktion_heute", 1, "kWh", "sw-pv"), fig("Verbrauch", "verbrauch_heute_kwh", 1, "kWh"), fig("Netzbezug", "bezug_heute_kwh", 1, "kWh", "sw-imp"),
           fig("Einspeisung", "lieferung_heute_kwh", 1, "kWh", "sw-exp"), fig("Autarkie", "autarkie_heute_proz", 0, "%", "sw-exp"), fig("Stromkosten", "kosten_heute_eur", 2, "€"), fig("Erlös", "erloes_heute", 2, "€"),
           fig(NM.wp1_name, "wp1_heute_kwh", 1, "kWh"), fig(NM.wp2_name, "wp2_heute_kwh", 1, "kWh"), fig("Warmwasser", "ww_strom_heute_kwh", 1, "kWh"), fig("Autoladen", "autos_heute_kwh", 1, "kWh"))
         + "<h4>Monat und Jahr</h4>" + figs(fig("Produktion Monat", "produktion_monat", 0, "kWh", "sw-pv"), fig("Produktion Jahr", "produktion_jahr", 0, "kWh", "sw-pv"), fig("Netzbezug Monat", "bezug_monat_kwh", 0, "kWh", "sw-imp"),
@@ -246,7 +308,10 @@
       api("refresh").then(function (d) { toast(d.error ? d.error : "Aktualisiert", !!d.error); return load(); })
         .catch(function (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = "Jetzt aktualisieren"; });
     });
-    wrap.appendChild(all);
+    add("energie", all);
+    wrap.appendChild(nav);
+    Object.keys(panes).forEach(function (k) { if (panes[k].firstChild) wrap.appendChild(panes[k]); else { nav.querySelector('[data-go="' + k + '"]').remove(); if (PANE === k) PANE = "haus"; } });
+    show(PANE);
     return wrap;
   }
 
@@ -263,10 +328,11 @@
     return '<div class="sw-field">' + (label ? "<label>" + esc(label) + "</label>" : "") + inner + (hint ? '<div class="sw-muted">' + hint + "</div>" : "") + "</div>";
   }
   var ICON = {
+    haus: '<path d="M4 11l8-7 8 7M6 9.5V20h12V9.5"/>', uhr: '<path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3.5 2"/>', saeulen: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
     laden: '<path d="M13 2L5 13h6l-1 9 8-12h-6z"/>', preis: '<path d="M17 6.5A7 7 0 1 0 17 17.500M4 10.500h9M4 13.500h9"/>', prognose: '<path d="M4 4v16h16M7 15l4-5 3 3 5-7"/>',
     Netz: '<path d="M12 2v20M6 7h12M4 12h16M8 22l4-15 4 15"/>', PV: '<path d="M5 5h14l2 11H3zM12 5v11M4 10.500h16M12 16v4M8 20h8"/>', Speicher: '<path d="M3 8h15v9H3zM18 11h3v3h-3M7 10.500v4M10.500 10.500v4"/>',
     Warmwasser: '<path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z"/>', "Wärmepumpen": '<path d="M7 4c-3 4 3 5 0 9-1.500 2.500-1 4 0 7M12 4c-3 4 3 5 0 9-1.500 2.500-1 4 0 7M17 4c-3 4 3 5 0 9-1.500 2.500-1 4 0 7"/>',
-    "E-Autos": '<path d="M4 17v-5l2-5h12l2 5v5zM4 12h16M7 17v2M17 17v2M7 14.500h1M16 14.500h1"/>', Anwesenheit: '<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-5 4-7 8-7s8 2 8 7"/>', mqtt: '<path d="M4 20h.01M4 14a6 6 0 0 1 6 6M4 9a11 11 0 0 1 11 11M4 4a16 16 0 0 1 16 16"/>'
+    "E-Autos": '<path d="M4 17v-5l2-5h12l2 5v5zM4 12h16M7 17v2M17 17v2M7 14.500h1M16 14.500h1"/>', Anwesenheit: '<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-5 4-7 8-7s8 2 8 7"/>', Haushalt: '<path d="M5 3h14v18H5zM5 7h14M8 5h2M12 18a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/>', mqtt: '<path d="M4 20h.01M4 14a6 6 0 0 1 6 6M4 9a11 11 0 0 1 11 11M4 4a16 16 0 0 1 16 16"/>'
   };
   function svg(k) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICON[k] + "</svg>"; }
   function hh(ts) { return ("0" + new Date(ts * 1000).getHours()).slice(-2); }
@@ -288,7 +354,7 @@
     function more(title, inner) { return '<details class="sw-more"><summary>' + title + "</summary>" + inner + "</details>"; }
     function card(title, inner) { return '<div class="sw-card">' + (title ? "<h3>" + title + "</h3>" : "") + inner + "</div>"; }
     var HINT = { grid: "Energieflussmonitor „Gpwr“", load: "Energieflussmonitor „Cpwr“", pv: "Energieflussmonitor „Ppwr“", limit: "derselbe Wert, der am Lastmanager „MaxP“ anliegt; geht nur, wenn unten keine eigene Grenze eingetragen ist",
-      ww: "Fühler im Warmwasserspeicher", wwpower: "Zähler der Warmwasser-Wärmepumpe bzw. E-Patrone", wp1: "Zähler der Wärmepumpe", raum: "Raumfühler, z. B. Wohnzimmer; aus mehreren Räumen wird das Mittel gebildet", ziel1: "Ladelimit des Autos", ziel2: "Ladelimit des Autos", heizvl: "Fühler im Vorlauf; bei stehender Umwälzpumpe ist der Wert ohne Aussage", heizrl: "Fühler im Rücklauf; reicht auch alleine für den Estrich-Füllstand", autos: "Wallbox Manager „Cp“; trennt Autoladen genau vom Hausverbrauch", presence: "Baustein „Präsenz Zentral“" };
+      ww: "Fühler im Warmwasserspeicher", wwpower: "Zähler der Warmwasser-Wärmepumpe bzw. E-Patrone", wp1: "Zähler der Wärmepumpe", waschen: "Zähler dieser Geräte", raum: "Raumfühler, z. B. Wohnzimmer; aus mehreren Räumen wird das Mittel gebildet", ziel1: "Ladelimit des Autos", ziel2: "Ladelimit des Autos", heizvl: "Fühler im Vorlauf; bei stehender Umwälzpumpe ist der Wert ohne Aussage", heizrl: "Fühler im Rücklauf; reicht auch alleine für den Estrich-Füllstand", autos: "Wallbox Manager „Cp“; trennt Autoladen genau vom Hausverbrauch", presence: "Baustein „Präsenz Zentral“" };
     var TYPES = { baustein: "Loxone: Baustein auswählen", loxone: "Loxone: Virtueller Ausgang", mqtt: "MQTT-Topic", http: "HTTP-Adresse (z. B. Shelly)", stellantis: "Plugin Stellantis", aus: "nicht verwenden" };
     function liveText(q) { var L = live[q.key]; return L ? (q.key === "presence" || /^home/.test(q.key) ? (L.v > 0 ? "ja" : "nein") : fnum(L.v, q.unit === "kW" ? 2 : q.unit === "°C" ? 1 : 0) + " " + q.unit) : ""; }
 
@@ -307,7 +373,7 @@
         + "</div>" + '<div data-for="baustein mqtt http" class="sw-factor">' + field("Umrechnungsfaktor", '<input class="sw-input" data-q="faktor" data-name="' + esc(e.name || "") + '" value="' + esc(e.faktor == null ? "" : e.faktor) + '" placeholder="1">', q.unit === "kW" ? "Watt → kW: 0,001. Minus dreht das Vorzeichen." : "") + "</div></div></div>";
     }
     // Bausteine aus der Struktur des Miniservers
-    var PREF = { grid: ["Gpwr", "Pf"], pv: ["Ppwr", "Pf"], load: ["Cpwr", "Pf"], soc: ["Slvl"], wwpower: ["Pf"], wp1: ["Pf"], wp2: ["Pf"], wwheat: ["Pf"], wpheat: ["Pf"], autos: ["Cp", "Pf"], presence: ["P"] };
+    var PREF = { grid: ["Gpwr", "Pf"], pv: ["Ppwr", "Pf"], load: ["Cpwr", "Pf"], soc: ["Slvl"], wwpower: ["Pf"], wp1: ["Pf"], wp2: ["Pf"], wwheat: ["Pf"], wpheat: ["Pf"], autos: ["Cp", "Pf"], waschen: ["Pf"], presence: ["P"] };
     var names = {}, byId = {};
     function setStructure(d) {
       STRUCT = d; names = {}; byId = {};
@@ -360,10 +426,10 @@
       box.appendChild(p);
       return p;
     }
-    function useBlock(row, part) {
+    function useBlock(row, part, more) {
       row.querySelector('[data-q="typ"]').value = "baustein";
       row.querySelector(".sw-parts").innerHTML = "";
-      loadOutputs(addPart(row, part), row.getAttribute("data-src"), part.aus);
+      [part].concat(more || []).forEach(function (p) { loadOutputs(addPart(row, p), row.getAttribute("data-src"), p.aus); });
       sync(row);
     }
     function sync(row) {
@@ -390,6 +456,7 @@
         cb("heiz_luft", "Luft-Wärmepumpe", "braucht bei Kälte mehr Strom je kWh Wärme") + grid(nf("heiz_hub_k", "Sollwert verschieben um (K)", 0.5), nf("heiz_kw", "Stromaufnahme maximal (kW)", 0.1, "Leer = aus dem Zähler gelernt.", "automatisch"), nf("heiz_cop", "Arbeitszahl (COP)", 0.1, "Wärme je kWh Strom."),
           nf("raum_max", "Nicht vorheizen ab Raumtemperatur (°C)", 0.5, "Braucht die Raumtemperatur als Messwert. Im letzten Grad darunter wird weniger vorgeheizt."), nf("estrich_m2", "Beheizte Estrichfläche (m²)", 5, "Damit rechnet das Plugin, wie viel Wärme der Boden aufnimmt; leer = aus den Stunden oben. Den Füllstand misst es mit Vorlauf und Rücklauf.", "unbekannt"), nf("estrich_cm", "Estrichdicke (cm)", 0.5))],
       "E-Autos": ["Autos", grid(nameField("car1_name", "Name Auto 1"), nf("car1_kwh", "Akku " + esc(NM.car1_name || "Auto 1") + " (kWh)", 0.1), nameField("car2_name", "Name Auto 2", "Leer = Name aus dem Stellantis-Plugin, Loxone oder der Gerätesuche."), nf("car2_kwh", "Akku " + esc(NM.car2_name || "Auto 2") + " (kWh)", 0.1), nf("car_kw", "Ladeleistung der Wallbox (kW)", 0.1)) + '<p class="sw-muted">Ladeziel und Abfahrtszeit stehen unter „Wann laden?“.</p>', ""],
+      Haushalt: ["Haushaltsgeräte", '<p class="sw-muted">Waschmaschine, Trockner und Geschirrspüler zusammen. Aus dem Zähler lernt das Plugin, wie viel sie am Tag brauchen, und zeichnet diese Menge im Energiefahrplan in die günstigste Zeit. Die Laufzeit steht unter „Wann laden?“.</p>', ""],
       Anwesenheit: ["Anwesenheit", "", ""]
     };
     var form = el("<div></div>"), secs = {};
@@ -591,7 +658,7 @@
         return !(r.querySelector('[data-q="typ"]').value === "baustein" && r.querySelector(".sw-part").getAttribute("data-uuid"));
       });
       if (!keys.length) { toast("Alle passenden Bausteine sind schon übernommen."); return; }
-      keys.forEach(function (k) { useBlock(form.querySelector('[data-src="' + k + '"]'), { ms: v[k].ms, uuid: v[k].u, aus: v[k].aus }); });
+      keys.forEach(function (k) { useBlock(form.querySelector('[data-src="' + k + '"]'), { ms: v[k].ms, uuid: v[k].u, aus: v[k].aus }, (v[k].teile || []).slice(1).map(function (p) { return { ms: p.ms, uuid: p.u, aus: p.aus }; })); });
       form.querySelector("#sw-found").innerHTML = keys.map(function (k) {
         var q = src.filter(function (x) { return x.key === k; })[0];
         return "<li><span>" + esc((DEV[q.geraet] || [q.geraet])[0] + ": " + q.label) + "</span><b>" + esc(form.querySelector('[data-src="' + k + '"] .sw-from').textContent) + "</b></li>";
@@ -756,10 +823,10 @@
   }
 
   function render() {
-    root.innerHTML = "";
+    root.innerHTML = ""; LIVE = null;
     var map = { overview: overview, settings: settings, loxone: loxone, log: logtab };
     root.appendChild((map[TAB] || overview)());
   }
 
-  load();
+  load().then(tick);
 })();

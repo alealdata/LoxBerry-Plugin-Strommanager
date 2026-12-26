@@ -1,5 +1,6 @@
 """Weather page for the Loxone app (one self-contained HTML file in the style of the Loxone app, no scripts, nothing from the internet)."""
 import datetime
+import re
 from html import escape
 
 import charts
@@ -12,6 +13,9 @@ SUN_SMALL = '<path class="s" d="M32 6v3M43 17h-3M39.8 9.2l-2.1 2.1M24.2 9.2l2.1 
 CLOUD = '<path d="M15 %d a8 8 0 0 1 .6-16 a11 11 0 0 1 20.6 3.2 a6.6 6.6 0 0 1-1.2 12.8z"/>'
 DROPS = '<path class="r" d="M17 36l-2 5M25 36l-2 5M33 36l-2 5"/>'
 FLAKES = '<path class="r" d="M16 36v6M13.4 37.5l5.2 3M18.6 37.5l-5.2 3M32 36v6M29.4 37.5l5.2 3M34.6 37.5l-5.2 3"/>'
+ICON_PREIS = "M17 6.5A7 7 0 1 0 17 17.5M4 10.5h9M4 13.5h9"
+ICON_WASCHEN = "M5 3h14v18H5zM5 7h14M8 5h2M12 18a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"
+PANES = (("haus", "Übersicht", charts.ICONS["haus"]), ("fahrplan", "Fahrplan", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3.5 2"), ("preise", "Preise", ICON_PREIS), ("geraete", "Geräte", charts.ICONS["wp"]), ("energie", "Energie", "M4 20V10M10 20V4M16 20v-7M21 20H3"))
 SHAPES = {
     0: '<circle cx="24" cy="24" r="15"/><path d="M19.5 20a4.5 4.5 0 1 1 6.5 4c-1.5.9-2 1.7-2 3.5M24 32.5v.2"/>',
     1: '<g class="s">' + SUN + "</g>", 2: SUN_SMALL + CLOUD % 37, 3: CLOUD % 36, 4: SUN_SMALL + CLOUD % 32 + DROPS, 5: CLOUD % 31 + DROPS,
@@ -21,17 +25,27 @@ SHAPES = {
 
 CSS = """
 :root{--bg:#000;--surface:#1c1c1e;--surface-2:#2c2c2e;--line:#3a3a3c;--ink:#fff;--muted:#a5a5aa;--pv:#5fc043;--pv-text:#5fc043;--forecast:#3a3a3c;--import:#eba53c;--battery:#5fc043;--rain:#a5a5aa;--export:#5fc043;--ch-ink:#a5a5aa;--ch-grid:#333336;--flow-bg:#1c1c1e}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 system-ui,"Segoe UI",Roboto,sans-serif}
-main{max-width:1240px;margin:0 auto;padding:16px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);-webkit-tap-highlight-color:transparent;font:400 16px/1.5 system-ui,"Segoe UI",Roboto,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:12px 12px 24px}
 h1,h2,.fig,.xl{font-family:system-ui,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
 h1{font-size:clamp(21px,5vw,28px);line-height:1.2;font-weight:600;margin:8px 4px 16px;text-wrap:balance}
 h2{font-size:18px;line-height:1.25;font-weight:600;margin:0 0 12px}
 .wrap{display:flex;flex-wrap:wrap;gap:12px}.card{background:var(--surface);border-radius:14px;padding:18px;margin-bottom:12px;min-width:0}
 .now{flex:1 1 300px}.pv{flex:1 1 300px}.week{flex:1 1 100%}
 .big{display:flex;align-items:center;gap:16px}.big svg{width:88px;height:88px;flex:none}
-.xl{font-size:36px;line-height:1.1;font-weight:600;white-space:nowrap}.fig{font-size:20px;line-height:1.3;font-weight:600;white-space:nowrap}
+.xl{font-size:30px;line-height:1.1;font-weight:600;white-space:nowrap}.fig{font-size:20px;line-height:1.3;font-weight:600;white-space:nowrap}
 .lab{color:var(--muted);font-size:14px;line-height:1.4}
-.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:12px;margin-top:20px}
+.facts{margin-top:12px}.facts>div{display:flex;justify-content:space-between;align-items:baseline;gap:14px;padding:10px 0;border-top:1px solid var(--line)}.facts>div:last-child{padding-bottom:0}.facts .lab{font-size:15px;color:var(--ink)}.facts .fig{font-size:16px;color:var(--muted);text-align:right}
+.head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:6px 4px 14px}.head h1{margin:0}.lv{flex:none;font-size:13px;color:var(--muted);white-space:nowrap}.lv::before{content:"";display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;background:#808086}.lv.on::before{background:var(--export)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px;margin-bottom:12px}
+.tile{display:flex;align-items:center;gap:12px;min-height:76px;margin:0;padding:12px;border:0;border-radius:14px;background:var(--surface);color:var(--ink);font:inherit;text-align:left;cursor:pointer;min-width:0}.tile:active{background:var(--surface-2)}
+.tile i{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;border:2px solid #808086}.tile svg{width:24px;height:24px;stroke-width:1.7}.tile.on i{border-color:var(--export)}.tile.use i{border-color:var(--import)}
+.tile span{min-width:0}.tile b{display:block;font-size:15px;line-height:1.25;font-weight:600;overflow-wrap:anywhere;hyphens:auto}.tile small{display:block;font-size:14px;line-height:1.3;color:var(--muted)}.tile.on small{color:var(--export)}.tile.use small{color:var(--import)}
+.nav{display:none}.js .nav{position:sticky;z-index:5;top:0;display:flex;gap:4px;margin:0 -12px 12px;padding:8px 12px;background:rgba(0,0,0,.92)}.js .pane{display:none}.js .pane.on{display:block}
+.nav button{flex:1;display:flex;align-items:center;justify-content:center;gap:9px;min-width:0;margin:0;padding:9px 4px;border:0;border-radius:12px;background:none;color:var(--muted);font:inherit;font-size:14px;cursor:pointer}.nav svg{width:24px;height:24px;stroke:currentColor;stroke-width:1.7;flex:none}.nav button[aria-current=true]{color:var(--export);background:var(--surface)}
+button:focus-visible{outline:2px solid var(--export);outline-offset:2px}
+@media(min-width:900px){.js .pane.on{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}.pane>.card{margin:0}.pane>.full,.pane>.card:has(.ch),.pane>.card:has(.tl){grid-column:1/-1}.live{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:12px}.live>*{margin:0;align-content:start}.tips{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px}.tips .tip{margin:0}}
+@media(max-width:640px){.js main{padding-bottom:86px}.js .nav{position:fixed;top:auto;bottom:0;left:0;right:0;margin:0;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--line)}.nav button{flex-direction:column;gap:2px;padding:5px 0;font-size:11px}.nav button[aria-current=true]{background:none}.card{padding:16px}.head{display:block}.head h1{font-size:19px}.lv{display:block;margin-top:4px}.tile{padding:12px 10px;gap:10px}}
 svg{fill:none;stroke:var(--ink);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}.s{stroke:var(--pv-text)}.r{stroke:var(--rain)}
 .two{display:flex;flex-wrap:wrap;gap:12px 32px}.two .xl{color:var(--pv-text)}
 .bar{height:14px;border-radius:7px;background:var(--forecast);overflow:hidden;margin:20px 0 8px}.bar i{display:block;height:100%;background:var(--pv);border-radius:7px}
@@ -43,14 +57,34 @@ footer{color:var(--muted);font-size:13px;margin:16px 4px}
 .flow{flex:1 1 100%}
 .dev{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .chip{display:flex;align-items:center;gap:8px;background:var(--surface-2);border-radius:999px;padding:6px 14px;font-size:14px}
-.cdot{width:9px;height:9px;border-radius:50%;flex:none}.con{background:var(--export)}.coff{background:var(--off,#5a6cb8)}
+.cdot{width:9px;height:9px;border-radius:50%;flex:none}.con{background:var(--export)}.coff{background:var(--off,#808086)}
 .chip b{font-variant-numeric:tabular-nums}
 .pch{--ch-a:var(--import);--ch-b:var(--export)}.ech{--ch-a:var(--export);--ch-b:var(--import)}h3{font-size:16px;margin:20px 0 8px}
-.tip{background:var(--surface-2);border-radius:16px;padding:12px 16px;margin-top:10px;border-left:4px solid var(--line)}.tip.on{border-color:var(--export)}.tip b{display:block;font-size:18px}
+.tip{background:var(--surface-2);border-radius:12px;padding:12px 16px;margin-top:10px;border-left:4px solid var(--line)}.tip.on{border-color:var(--export)}.tip b{display:block;font-size:16px;font-weight:600}
 .export{color:var(--export)}.import{color:var(--import)}
-@media(max-width:520px){li{grid-template-columns:52px 34px 38px 1fr 38px;padding:8px}li .t{display:none}.xl{font-size:38px}}
+@media(max-width:520px){li{grid-template-columns:52px 34px 38px 1fr 38px;padding:8px}li .t{display:none}.xl{font-size:30px}}
 .tip.bad{border-color:var(--import)}
 """ + charts.CSS + charts.FLOW_CSS + fahrplan.CSS
+
+
+# parts at the bottom like in the Loxone app; energy flow and tiles every 10 s, the rest as soon as it was computed again. Without JavaScript everything stands one below the other.
+SCRIPT = """
+(function(){var D=document,H=D.documentElement,T=0,cur;H.className='js';
+function show(k,top){if(!D.querySelector('[data-pane="'+k+'"]'))k='haus';cur=k;D.querySelectorAll('.pane').forEach(function(p){p.classList.toggle('on',p.dataset.pane===k)});
+D.querySelectorAll('.nav button').forEach(function(b){b.setAttribute('aria-current',b.dataset.go===k)});if(top){history.replaceState(null,'','#'+k);scrollTo(0,0)}}
+function url(x){return location.pathname+location.search+x}
+function chip(on,t){var c=D.querySelector('.lv');c.className='lv'+(on?' on':'');c.textContent=t}
+function part(h){var l=D.getElementById('live');if(h&&l.innerHTML!==h&&!l.contains(D.activeElement))l.innerHTML=h}
+function next(){clearTimeout(T);if(!D.hidden)T=setTimeout(poll,10000)}
+function poll(){clearTimeout(T);if(D.hidden)return;
+fetch(url('&live=1'),{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){if(!d.ok)throw 0;
+var ok=!d.fehler&&d.values.daten_ok;function done(){chip(ok,ok?'live, '+new Date(d.gesehen*1000).toLocaleTimeString('de-AT'):d.fehler||'keine aktuellen Messwerte');part(d.app)}
+if(d.ts<=TS)return done();
+return fetch(url(''),{cache:'no-store'}).then(function(r){return r.ok?r.text():''}).then(function(t){var n=new DOMParser().parseFromString(t,'text/html').querySelector('main');
+if(n){D.querySelector('main').replaceWith(D.adoptNode(n));TS=d.ts;show(cur)}done()})}).catch(function(){chip(false,'keine Verbindung')}).then(next)}
+D.addEventListener('click',function(e){var b=e.target.closest('[data-go]');if(b){show(b.dataset.go,true);b.blur()}});
+D.addEventListener('visibilitychange',poll);addEventListener('hashchange',function(){show(location.hash.slice(1))});show(location.hash.slice(1));poll()})();
+"""
 
 
 def icon(code, label):
@@ -91,14 +125,14 @@ def energy_card(v, flow):
 def advice_card(tips):
     if not tips:
         return ""
-    return ('<section class="card flow"><h2>Was jetzt tun?</h2>%s</section>'
+    return ('<section class="card flow full"><h2>Was jetzt tun?</h2><div class="tips">%s</div></section>'
             % "".join('<div class="tip%s"><b>%s</b><span class="lab">%s</span></div>' % (" bad" if t.get("art") == "warnung" else " on" if t.get("aktiv") else "", escape(t["titel"]), escape(t["text"])) for t in tips))
 
 
-def charts_card(pics):
+def charts_card(pics, keys):
     out = ""
     for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("heizung", "pch", "Heizung: Strombedarf nach Außentemperatur"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
-        if pics.get(key):
+        if key in keys and pics.get(key):
             out += '<section class="card flow %s"><h2>%s</h2>%s</section>' % (cls, head, pics[key])
     return out
 
@@ -186,7 +220,7 @@ def storage_card(v, names=None):
         limit, exp = g("leistung_grenze_kw"), g("leistung_15min_prognose_kw") or 0
         facts = [("Viertelstunde", num(g("leistung_15min_kw"), 1, "kW")), ("erwartet", num(exp, 1, "kW"))]
         if limit:
-            facts += [("Grenze", num(limit, 1, "kW")), ("noch frei", num(g("leistung_frei_kw"), 1, "kW"))]
+            facts += [("Grenze", num(limit, 1, "kW")), ("noch frei", num(max(0.0, limit - exp), 1, "kW"))]
         if g("spitze_monat_kw") is not None:
             facts.append(("Spitze im Monat", num(g("spitze_monat_kw"), 1, "kW")))
         note = {0: "Genug Leistung frei.", 1: "Bezugsgrenze fast erreicht.", 2: "Bezugsgrenze wird überschritten."}.get(g("last_stufe"), "Keine Bezugsgrenze eingestellt.")
@@ -270,8 +304,8 @@ def consumption_card(v, labels=None):
     if g("verbrauch_prognose_treffer") is not None:
         facts.append(("Prognose-Treffer", num(g("verbrauch_prognose_treffer"), 0, "%")))
     if g("verbrauch_gestern_kwh") is not None:
-        gp = (" (Prog. %s)" % num(g("verbrauch_gestern_prognose_kwh"), 1, "kWh")) if g("verbrauch_gestern_prognose_kwh") is not None else ""
-        facts.append(("gestern", num(g("verbrauch_gestern_kwh"), 1, "kWh") + gp))
+        gp = (" (Prognose %s)" % num(g("verbrauch_gestern_prognose_kwh"), 1, "kWh")) if g("verbrauch_gestern_prognose_kwh") is not None else ""
+        facts.append(("gestern" + gp, num(g("verbrauch_gestern_kwh"), 1, "kWh")))
     if g("soc_auto1_proz") is not None:
         facts.append(((labels or {}).get("soc_auto1_proz") or "Auto 1 Ladestand", num(g("soc_auto1_proz"), 0, "%")))
     if g("soc_auto2_proz") is not None:
@@ -283,7 +317,7 @@ def consumption_card(v, labels=None):
         tag = ('<span class="chip"><i class="cdot con"></i>jemand zuhause</span>' if g("anwesend")
                else '<span class="chip"><i class="cdot coff"></i>niemand zuhause</span>')
     note = '<p class="lab">Lernphase – die Prognose wird mit jedem Tag genauer.</p>' if g("verbrauch_lernphase") else ""
-    factsHtml = "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, escape(b)) for a, b in facts)
+    factsHtml = "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (escape(a), escape(b)) for a, b in facts)
     return ('<section class="card flow"><h2>Verbrauch &amp; Prognose</h2><div class="two">%s</div>%s<div class="facts">%s</div>%s</section>'
             % ("".join(main), ('<div class="dev">%s</div>' % tag) if tag else "", factsHtml, note))
 
@@ -310,30 +344,67 @@ def recommend_card(v):
             % ("".join(main), grund))
 
 
+def _svg(d):
+    return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="%s"/></svg>' % d
+
+
+def tiles(v, names=None):
+    """state of the devices like in the Loxone app: green = good or running, orange = consumption or expensive. A tap opens the matching part."""
+    g, n, out, ic = v.get, names or {}, [], charts.ICONS
+
+    def tile(go, icon, title, text, state=""):
+        out.append('<button type="button" class="tile %s" data-go="%s"><i>%s</i><span><b>%s</b><small>%s</small></span></button>' % (state, go, _svg(icon), re.sub(r"(?<=\w)(speicher|geräte|pumpe|manager)", "\u00ad\\1", escape(title)), escape(text)))
+    if g("gesamt_ct") is not None or g("bezug_ct") is not None:
+        cheap = g("boerse_guenstig")
+        tile("preise", ICON_PREIS, "Strompreis", num(g("gesamt_ct") if g("gesamt_ct") is not None else g("bezug_ct"), 1, "ct"), "" if cheap is None else "on" if cheap else "use")
+    if g("batterie_soc") is not None:
+        w = g("batterie_w") or 0
+        tile("fahrplan", ic["akku"], n.get("speicher_name") or "Speicher", num(g("batterie_soc"), 0, "%") + (" · lädt" if w > 50 else " · liefert" if w < -50 else ""), "on" if abs(w) > 50 else "")
+    if g("laden_empfehlung") is not None:
+        kw = g("autos_kw") or 0
+        tile("geraete", ic["auto"], "Autos laden", "lädt, " + num(kw, 1, "kW") if kw > 0.1 else {0: "Warten", 1: "Jetzt, günstig", 2: "Jetzt, PV"}.get(g("laden_empfehlung"), "Warten"), "use" if kw > 0.1 else "on" if g("laden_empfehlung") else "")
+    if g("ww_temp") is not None:
+        kw = g("ww_leistung_kw") or 0
+        tile("geraete", ic["ww"], n.get("ww_name") or "Warmwasser", num(g("ww_temp"), 0, "°C") + (" · heizt" if kw > 0.1 else ""), "use" if kw > 0.1 else "")
+    kw = (g("wp1_kw") or 0) + (g("wp2_kw") or 0)
+    if g("wp1_kw") is not None or g("heiz_modus") is not None:
+        tile("geraete", ic["wp"], n.get("wp1_name") or "Heizung", num(kw, 1, "kW") if kw > 0.1 else {0: "Absenken", 2: "Vorheizen"}.get(g("heiz_modus"), "Normalbetrieb"), "use" if kw > 0.1 else "on" if g("heiz_modus") == 2 else "")
+    if g("waschen_kw") is not None:
+        on = g("waschen_kw") > 0.1
+        tile("fahrplan", ICON_WASCHEN, "Haushaltsgeräte", num(g("waschen_kw"), 1, "kW") if on else "aus", "use" if on else "")
+    if g("leistung_15min_prognose_kw") is not None:
+        limit = g("leistung_grenze_kw")
+        tile("geraete", ic["netz"], "Lastmanager", num(g("leistung_15min_prognose_kw"), 1) + (" von " + num(limit, 0, "kW") if limit else "\u00a0kW"), "use" if g("last_stufe") else "")
+    if g("pv_prognose_heute_kwh") is not None:
+        tile("energie", ic["pv"], "Sonne heute", num(g("pv_prognose_heute_kwh"), 1, "kWh"), "on" if (g("pv_w") or 0) > 50 else "")
+    return '<div class="tiles">%s</div>' % "".join(out) if out else ""
+
+
+def live_part(v, flow, names=None):
+    return energy_card(v, flow) + tiles(v, names)
+
+
 def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None, weigh=None, zones=None, planned=None, compared=None):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-           '<meta name="robots" content="noindex"><meta http-equiv="refresh" content="300"><title>Strommanager</title><style>%s</style></head>\n<body><main>' % CSS,
-           "<h1>%s</h1>" % escape(headline(v))]
+           '<meta name="robots" content="noindex"><noscript><meta http-equiv="refresh" content="300"></noscript><title>Strommanager</title><style>%s</style></head>\n<body><main>' % CSS,
+           '<div class="head"><h1>%s</h1><span class="lv" role="status"></span></div>' % escape(headline(v)),
+           '<nav class="nav" aria-label="Bereiche">%s</nav>' % "".join('<button type="button" data-go="%s">%s<span>%s</span></button>' % (k, _svg(d), t) for k, t, d in PANES)]
     if not g("daten_ok"):
         out.append('<p class="warn">Die Daten sind nicht aktuell%s</p>' % (": " + escape(error) if error else "."))
-    out.append(advice_card(tips))
-    out.append(zones_card(zones))
-    out.append(plan_card(planned, weigh, (pics or {}).get("fahrplan") or ""))
-    out.append(weigh_card(weigh, v))
-    out.append(compare_card(compared, (pics or {}).get("vergleich"), v))
-    out.append(energy_card(v, (pics or {}).get("fluss")))
-    out.append(recommend_card(v))
-    out.append(storage_card(v, names))
-    out.append(price_card(v))
-    out.append(bill_card(bill))
-    out.append(consumption_card(v, labels))
-    out.append(charts_card(pics or {}))
-    out.append(stats_card(v))
+    pics = pics or {}
+
+    def pane(key, *parts):
+        out.append('<div class="pane" data-pane="%s">%s</div>' % (key, "".join(parts)))
+    pane("haus", '<div class="live full" id="live">%s</div>' % live_part(v, pics.get("fluss"), names), advice_card(tips))
+    pane("fahrplan", plan_card(planned, weigh, pics.get("fahrplan") or ""), zones_card(zones), weigh_card(weigh, v), compare_card(compared, pics.get("vergleich"), v))
+    pane("preise", price_card(v), bill_card(bill), charts_card(pics, ("preis", "preis_tage", "rechnung")))
+    pane("geraete", recommend_card(v), storage_card(v, names), charts_card(pics, ("heizung", "spitzen")))
+    out.append('<div class="pane" data-pane="energie">' + consumption_card(v, labels) + stats_card(v) + charts_card(pics, ("energie",)))
     if g("wetter_text") is not None:
         facts = [("Wind", num(g("wind"), 1, "m/s")), ("Niederschlag", num(g("niederschlag"), 1, "mm")), ("Einstrahlung", num(g("einstrahlung"), 0, "W/m²")),
                  ("Sonnenaufgang", g("sonnenaufgang") or "–"), ("Sonnenuntergang", g("sonnenuntergang") or "–")]
-        out.append('<div class="wrap"><section class="card now"><h2>Jetzt</h2><div class="big">%s<div><div class="xl">%s</div><div class="lab">%s</div></div></div><div class="facts">%s</div></section>'
+        out.append('<div class="wrap full"><section class="card now"><h2>Jetzt</h2><div class="big">%s<div><div class="xl">%s</div><div class="lab">%s</div></div></div><div class="facts">%s</div></section>'
                    % (icon(g("wetter_code", 0), g("wetter_text")), num(g("temperatur"), 0, "°C"), escape(g("wetter_text")),
                       "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, escape(b)) for a, b in facts)))
         if g("pv_prognose_heute_kwh") is not None:
@@ -365,5 +436,5 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=N
     if g("wetter_text") is not None:
         out.append("</div>")
     stand = datetime.datetime.fromtimestamp(fetched).strftime("%d.%m. %H:%M") if fetched else "–"
-    out.append("<footer>Messwerte vom %s</footer></main></body></html>\n" % stand)
+    out.append('</div><footer>Messwerte vom %s</footer></main><script>var TS=%d;%s</script></body></html>\n' % (stand, now, SCRIPT))
     return "".join(out)

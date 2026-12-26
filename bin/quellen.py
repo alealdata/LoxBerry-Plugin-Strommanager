@@ -40,11 +40,12 @@ KEYS = [
     ("home2", "E-Autos", "Auto 2 zuhause (1/0)", "", 0, 1),
     ("ziel2", "E-Autos", "Ladeziel Auto 2", "%", 0, 100),
     ("autos", "E-Autos", "Ladeleistung aller Wallboxen", "kW", 0, 200),
+    ("waschen", "Haushalt", "Leistung Waschmaschine, Trockner, Geschirrspüler", "kW", 0, 50),
     ("presence", "Anwesenheit", "Jemand zuhause (1/0)", "", 0, 1),
     ("persons", "Anwesenheit", "Anzahl Personen zuhause", "", 0, 50),
 ]
 NAMES = [k[0] for k in KEYS]
-STANDARD = {"soc2": "stellantis", "home2": "stellantis", "wp2": "aus", "heizvl": "aus", "heizrl": "aus", "wwheat": "aus", "wpheat": "aus", "raum": "aus", "ziel1": "aus", "ziel2": "aus"}
+STANDARD = {"soc2": "stellantis", "home2": "stellantis", "wp2": "aus", "heizvl": "aus", "heizrl": "aus", "wwheat": "aus", "wpheat": "aus", "raum": "aus", "ziel1": "aus", "ziel2": "aus", "waschen": "aus"}
 NUR_BAUSTEIN = ("wwheat", "wpheat")                         # needs the record of a meter in Loxone
 DEFAULTS = {"quellen": {}, "wp1_name": "Wärmepumpe", "wp2_name": "Wärmepumpe 2", "speicher_name": "Speicher", "ww_name": "Warmwasser"}
 SAMMEL = ("EFM", "WallboxManager", "CentralPresence")      # these blocks stand for the whole house, not for one device
@@ -220,9 +221,9 @@ def check(key, x):
     return x
 
 
-def read_blocks(cfg, servers, getter=loxone.outputs):
+def read_blocks(cfg, servers, getter=loxone.outputs, only=None):
     """-> ({key: value}, {key: error text}, login refused?) for all sources of the type "baustein" """
-    jobs = {k: e for k, e in (cfg.get("quellen") or {}).items() if k in NAMES and e.get("typ") == "baustein"}
+    jobs = {k: e for k, e in (cfg.get("quellen") or {}).items() if k in NAMES and e.get("typ") == "baustein" and (only is None or k in only)}
     raw, errors, denied = loxone.read(servers, jobs, getter)
     values = {}
     for k, x in raw.items():

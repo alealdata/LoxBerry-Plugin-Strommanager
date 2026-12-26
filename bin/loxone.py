@@ -204,6 +204,9 @@ def suggest(controls, cfg):
     put("wpheat", "Pf", lambda c: c["t"] == "Meter" and c.get("z") and has(c, "wärmemenge", "wärmezähler") and has(c, "heizung", "wärmepumpe", "fußboden", "fbh"))
     for wohn in (("wohnzimmer",), ("wohn", "küche", "esszimmer")):          # the room that counts most
         put("raum", "", lambda c: c["t"] == "InfoOnlyAnalog" and c["e"].startswith("°") and any(w in (c["r"] + " " + c["n"]).lower() for w in wohn) and has(c, "temperatur") and not has(c, "soll", "außen", "vorlauf", "boden"))
+    wash = [{"ms": c["ms"], "u": c["u"], "aus": "Pf"} for c in controls if c["t"] == "Meter" and c["e"].startswith("kW") and has(c, "waschmaschine", "trockner", "geschirrspüler", "spülmaschine")][:12]
+    if wash:                                                             # all of them together
+        out["waschen"] = dict(wash[0], teile=wash)
     put("autos", "Cp", lambda c: c["t"] == "WallboxManager")
     put("presence", "P", lambda c: c["t"] == "CentralPresence")
     for i in ("1", "2"):

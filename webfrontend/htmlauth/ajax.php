@@ -24,6 +24,9 @@ switch ($action) {
 case 'state':
     out(sw_run('state'));
 
+case 'live':
+    out(sw_run('live', array(), null, 20));
+
 case 'save':
     if (!isset($in['config']) || !is_array($in['config'])) fail('Keine Daten');
     out(sw_run('save', array(), json_encode($in['config'], JSON_UNESCAPED_UNICODE)));

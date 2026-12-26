@@ -6,7 +6,7 @@ Netz: + = Bezug, − = Lieferung.
 """
 import datetime
 
-DEVICES = ("wp1", "wp2", "wwpower", "autos")
+DEVICES = ("wp1", "wp2", "wwpower", "autos", "waschen")
 METRICS = ("grid", "pv", "load") + DEVICES
 HOLD_S = 15 * 60
 HOLD_NULL_S = 20 * 3600          # Loxone wiederholt 0 nicht: PV bleibt nachts einfach 0
@@ -27,7 +27,7 @@ STAT_VALUES = [
     ("kosten_monat_eur", "Stromkosten Monat (ohne Fixkosten)", "€", True),
     ("erloes_monat_eur", "Erlös Monat", "€", True),
 ]
-NAMES = {"wp1": "wp1", "wp2": "wp2", "wwpower": "ww_strom", "autos": "autos"}
+NAMES = {"wp1": "wp1", "wp2": "wp2", "wwpower": "ww_strom", "autos": "autos", "waschen": "waschen"}
 
 
 def device_defs(names):
