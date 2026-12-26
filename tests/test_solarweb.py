@@ -658,7 +658,10 @@ def test_storage_room():
     items = speicher.rows(cfg, v, 10, names)
     check(any("Platz 1,7 kWh Wärme = 1,0 kWh Strom" in r["text"] for r in items) and any("Platz 8,0 kWh Wärme = 2,0 kWh Strom" in r["text"] for r in items), "room as heat and as electricity: %s" % [r["text"] for r in items])
     check(speicher.compute(items)["speicher_platz_kwh"] == 23.6, "the rows add up: 2.6 + 18 + 1 + 2")
-    check("Strom, Autos bis zum Ladeziel" in speicher.html(items) and "Ladeziel" not in speicher.html(speicher.rows(cfg, {"batterie_soc": 74}, 10, names)), "charging target only with a car")
+    x, h = speicher.compute(items), speicher.html(items)
+    check((x["speicher_platz_strom_kwh"], x["speicher_platz_waerme_kwh"]) == (20.6, 3.0) and "ergibt 9,7 kWh Wärme" in h and "Potential gesamt</span><b>23,6 kWh" in h, "electric and heat potential add up: %s" % x)
+    check("Potential gesamt" not in speicher.html(items[:1]) and "Summe" not in speicher.html(items[:1]), "one kind only: no sum")
+    check("Autos bis zum Ladeziel" in h and "Ladeziel" not in speicher.html(speicher.rows(cfg, {"batterie_soc": 74}, 10, names)), "charging target only with a car")
 
 
 def test_setback_text():
@@ -2141,7 +2144,7 @@ def test_storage():
     check([(k, x["kwh"], x["proz"]) for k, x in r.items()] == [("batterie", 10.0, 50), ("auto1", 48.0, 60), ("auto2", 20.0, 40), ("ww", 4.2, 80), ("estrich", 2.0, 20)], "kWh and %%: %s" % r)
     check("nutzbar 6,0 kWh" in r["batterie"]["text"] and r["auto2"]["platz"] == 0 and "unterwegs" in r["auto2"]["text"] and abs(r["ww"]["platz"] - 0.42) < 0.01 and r["estrich"]["platz"] == 2.0, "room in kWh electricity: %s" % r)
     x = speicher.compute(r.values())
-    check(x == {"batterie_kwh": 10.0, "speicher_strom_kwh": 78.0, "speicher_strom_proz": 52, "speicher_waerme_kwh": 6.2, "speicher_waerme_proz": 41, "speicher_platz_kwh": 30.2}, "sums: %s" % x)
+    check(x == {"batterie_kwh": 10.0, "speicher_strom_kwh": 78.0, "speicher_strom_proz": 52, "speicher_waerme_kwh": 6.2, "speicher_waerme_proz": 41, "speicher_gesamt_kwh": 84.2, "speicher_gesamt_proz": 51, "speicher_platz_strom_kwh": 27.8, "speicher_platz_waerme_kwh": 2.4, "speicher_platz_kwh": 30.2}, "sums: %s" % x)
     h = speicher.html(list(r.values()))
     check(h.count('class="sp-r') == 5 and "&lt;A&gt;" in h and "<A>" not in h and h.count("<div") == h.count("</div>"), "card")
     check(speicher.rows(c, {"batterie_soc": 50, "ww_temp": 40.0, "soc_auto1_proz": 5}, None, names)[0]["kwh"] == 0.0 and speicher.html([]) == "" and speicher.compute([]) == {}, "unknown sizes are left out, cold water holds nothing")

@@ -142,9 +142,9 @@ Einstellungen, Verbindung, **UDP**: Das Plugin schickt die gewählten Werte dire
 Die Übersicht zeigt Batterie, E-Autos, Warmwasser und Estrich mit Inhalt in kWh und %:
 - **Strom:** Ladestand × Akkugröße. Bei der Batterie steht dabei, wie viel über der Reserve nutzbar ist, bei Autos der Bedarf bis zum Ladeziel. Der weiße Strich im Balken ist Reserve bzw. Ladeziel.
 - **Wärme:** Warmwasser zwischen Mindest- und Höchsttemperatur, Estrich über dem Normalzustand. Der Estrich erscheint nur, solange geheizt werden muss.
-- **Platz für Strom** (`speicher_platz_kwh`): was jetzt noch hineinpasst, Wärme über die Arbeitszahl in Strom umgerechnet; Autos zählen nur zuhause.
+- **Potential** von Stromspeichern, Wärmespeichern und Summe (`speicher_platz_strom_kwh`, `speicher_platz_waerme_kwh`, `speicher_platz_kwh`): was jetzt noch hineinpasst, Wärme über die Arbeitszahl in Strom umgerechnet; Autos zählen nur zuhause.
 
-Für Loxone: `batterie_kwh`, `speicher_strom_kwh`, `speicher_strom_proz`, `speicher_waerme_kwh`, `speicher_waerme_proz`, `speicher_platz_kwh`.
+Für Loxone: `batterie_kwh`, `speicher_strom_kwh`, `speicher_strom_proz`, `speicher_waerme_kwh`, `speicher_waerme_proz`, `speicher_gesamt_kwh`, `speicher_gesamt_proz` und die drei Potentiale.
 
 ## Plan und Wirklichkeit
 
