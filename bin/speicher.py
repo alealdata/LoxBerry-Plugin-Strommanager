@@ -51,14 +51,16 @@ def rows(cfg, v, size, names):
         lo, hi = float(cfg["ww_min"]), float(cfg["ww_max"])
         k = float(cfg["ww_liter"]) * warmwasser.WH_JE_LITER_K / 1000
         room = max(0.0, hi - t) * k
-        add("ww", names["ww"], "waerme", max(0.0, t - lo) * k, (hi - lo) * k, (t - lo) / (hi - lo) * 100, max(0.0, hi - t) * warmwasser.per_degree(dict(cfg, ww_je_grad=v.get("ww_kwh_je_grad"))),
-            "von %s kWh Wärme · jetzt %s °C, genutzt von %d bis %d °C · Platz %s kWh" % (_de((hi - lo) * k), _de(t), lo, hi, _de(room)))
+        power = max(0.0, hi - t) * warmwasser.per_degree(dict(cfg, ww_je_grad=v.get("ww_kwh_je_grad")))
+        add("ww", names["ww"], "waerme", max(0.0, t - lo) * k, (hi - lo) * k, (t - lo) / (hi - lo) * 100, power,
+            "von %s kWh Wärme · jetzt %s °C, genutzt von %d bis %d °C · Platz %s kWh Wärme = %s kWh Strom" % (_de((hi - lo) * k), _de(t), lo, hi, _de(room), _de(power)))
     kwh, full = v.get("estrich_kwh"), v.get("estrich_max_kwh")
     if cfg.get("heiz_enabled") and kwh is not None and full:
         free = min(1.0, max(0.0, float(cfg.get("raum_max") or 24) - v["raum_temp"])) if v.get("raum_temp") is not None else 1.0
         room = max(0.0, full * free - kwh)
-        add("estrich", "Estrich", "waerme", kwh, full, kwh / full * 100, room / max(0.5, float(cfg["heiz_cop"])),
-            "von %s kWh Wärme über normal, %s · Platz %s kWh%s" % (_de(full), "gemessen" if v.get("estrich_gemessen") else "berechnet", _de(room),
+        power = room / max(0.5, float(cfg["heiz_cop"]))
+        add("estrich", "Estrich", "waerme", kwh, full, kwh / full * 100, power,
+            "von %s kWh Wärme über normal, %s · Platz %s kWh Wärme = %s kWh Strom%s" % (_de(full), "gemessen" if v.get("estrich_gemessen") else "berechnet", _de(room), _de(power),
                                                                   " · für genauere Werte die Estrichfläche eintragen" if not cfg.get("estrich_m2") else ""))
     return out
 
@@ -84,7 +86,7 @@ def html(items):
     for kind, name in (("strom", "Strom"), ("waerme", "Wärme")):
         if "speicher_%s_kwh" % kind in v:
             out.append("<div><span>%s gespeichert</span><b>%s kWh</b><span>%d %% voll</span></div>" % (name, _de(v["speicher_%s_kwh" % kind]), v["speicher_%s_proz" % kind]))
-    out = ['<div class="sp-s">%s<div><span>Platz für</span><b>%s kWh</b><span>Strom</span></div></div>' % ("".join(out), _de(v["speicher_platz_kwh"]))]
+    out = ['<div class="sp-s">%s<div><span>Platz für</span><b>%s kWh</b><span>Strom%s</span></div></div>' % ("".join(out), _de(v["speicher_platz_kwh"]), ", Autos bis zum Ladeziel" if any(r["key"].startswith("auto") for r in items) else "")]
     icon = {"batterie": "akku", "auto1": "auto", "auto2": "auto", "ww": "ww", "estrich": "wp"}
     for r in items:
         out.append('<div class="sp-r%s%s"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="%s"/></svg></i><b>%s</b><b class="n">%s kWh <em>%d %%</em></b><span class="sp-b"><s style="width:%d%%"></s>%s</span><small>%s</small></div>'

@@ -35,7 +35,9 @@ CSS += ('.tl-p{position:relative;height:250px;margin:2px 0 4px;border-radius:5px
         'n-top:12px}.tl-l .tl-r>i{flex:none;width:12px;height:12px;margin-top:5px;border-radius:3px}.tl-l .tl-r>.cs{height:3px;margin-top:9px}.tl-l .tl-h{flex:1;margin:0;min-width'
         ':0}')
 CSS += ('.tl-p .d{background:repeating-linear-gradient(135deg,#9887ef 0 3px,rgba(20,20,22,.55) 3px 8px);border-top:2px solid #9887ef;opacity:.9}.tl-l .tl-r>.c5d{background:repeati'
-        'ng-linear-gradient(135deg,#9887ef 0 3px,#2c2c2e 3px 6px)}')
+        'ng-linear-gradient(135deg,#9887ef 0 3px,#2c2c2e 3px 6px)}'
+        '.tl-ax{height:34px;line-height:17px;margin-top:3px;font-variant-numeric:tabular-nums}.tl-ax span.l{transform:none}.tl-ax span.r{transform:translateX(-100%)}.tl-ax b{color:var(--ink,#fff);font-weight:600}'
+        '.tl-ax .d{top:17px}.tl-p .h{top:0;bottom:0;width:1px;background:#fff;opacity:.22}')
 WASCH_H = range(8, 22)            # hours in which washing is assumed to happen without a plan
 GERAETE_KW = 1.0                 # washing machine etc. are not measured: assumed only for drawing
 
@@ -166,6 +168,13 @@ def _scale(top):
     return next((s for s in (0.5, 1, 2, 5, 10, 20) if top / s <= 4.5), 50)
 
 
+def _axis(t0, t1):
+    """labelled hours between two times: every 1 to 6 hours, never more than seven, so that a phone has room for all of them"""
+    step = next((s for s in (1, 2, 3, 4) if (t1 - t0) / 3600.0 / s <= 7.5), 6)
+    first = int(t0 // 3600 + 1) * 3600
+    return [ts for ts in range(first, int(t1) + 1, 3600) if datetime.datetime.fromtimestamp(ts).hour % step == 0]
+
+
 def overview(hours, plan, rows, lanes, zones, now):
     """HTML: one picture for all devices. Blocks stacked per hour (height = kW), above them the PV curve, behind them the cheap hours; below it the list with times and prices. Fits a phone without scrolling."""
     if len(hours) < 3 or not lanes:
@@ -174,13 +183,8 @@ def overview(hours, plan, rows, lanes, zones, now):
     pos = lambda ts: 100.0 * (min(t1, max(t0, ts)) - t0) / (t1 - t0)  # noqa: E731
     wide = lambda a, b: "left:%.2f%%;width:%.2f%%" % (pos(a), max(0.0, pos(b) - pos(a)))  # noqa: E731
     info = {la["name"]: la for la in lanes}
-    ticks = [h["ts"] for h in hours if datetime.datetime.fromtimestamp(h["ts"]).hour % 6 == 0 and h["ts"] > t0]
-    out = ['<div class="tl"><div class="tl-ax" aria-hidden="true">']
-    for ts in ticks:
-        if 4 < pos(ts) < 95:
-            d = datetime.datetime.fromtimestamp(ts)
-            out.append('<span style="left:%.2f%%">%s</span>' % (pos(ts), "%d Uhr" % d.hour))
-    out.append('</div>')
+    ticks = _axis(t0, t1)
+    out = ['<div class="tl">']
     shown = [z for z in (zones or {}).get("heute", []) + (zones or {}).get("morgen", []) if z["bis"] > t0 and z["von"] < t1]
     if shown:
         out.append('<div class="tl-t tl-z">%s</div>' % "".join('<i class="p%d" style="%s">%s</i>' % (
@@ -196,7 +200,6 @@ def overview(hours, plan, rows, lanes, zones, now):
     out += ['<i class="q q%d" style="%s"></i>' % (z["stufe"], wide(z["von"], z["bis"])) for z in shown if z["stufe"] <= 2]
     lines = [step * i for i in range(1, int(top / step) + 1) if pct(step * i) < 93]
     out += ['<i class="y" style="bottom:%.2f%%"></i>' % pct(kw) for kw in lines]
-    out += ['<i class="n" style="left:%.2f%%"></i>' % pos(ts) for ts in ticks if datetime.datetime.fromtimestamp(ts).hour == 0]
     foot, by_pv = dict.fromkeys(high, 0.0), {h["ts"]: h["pv"] for h in hours}
     for art, name, kws in stack:
         for b in blocks(kws):
@@ -214,6 +217,7 @@ def overview(hours, plan, rows, lanes, zones, now):
     for ts, kw in gives.items():                                         # what the battery covers, on top of the sun
         if kw > 0.05:
             out.append('<i class="d" style="%s;bottom:%.2f%%;height:%.2f%%"></i>' % (wide(ts, ts + 3600), pct(by_pv[ts]), pct(kw)))
+    out += ['<i class="%s" style="left:%.2f%%"></i>' % ("h" if datetime.datetime.fromtimestamp(ts).hour else "n", pos(ts)) for ts in ticks if ts < t1]
     if most > 0.05:
         pts = " ".join("%.2f,%.2f %.2f,%.2f" % (pos(h["ts"]), 100 - pct(h["pv"]), pos(h["ts"] + 3600), 100 - pct(h["pv"])) for h in hours)
         out.append('<svg viewBox="0 0 100 100" preserveAspectRatio="none"><polyline class="o" vector-effect="non-scaling-stroke" points="%s"/><polyline class="v" vector-effect="non-scaling-stroke" points="%s"/></svg>' % (pts, pts))
@@ -228,6 +232,15 @@ def overview(hours, plan, rows, lanes, zones, now):
         tip += ["%s %s kW%s" % (n, _de(kw[h["ts"]]), " (angenommen)" if a == 6 and not measured else "") for a, n, kw in reversed(stack) if h["ts"] in kw]
         tip += ["%s liefert %s kW" % (la["name"], _de(gives[h["ts"]])) for la in lanes if la.get("art") == 5 and gives.get(h["ts"])]
         out.append('<i class="hit" style="%s" title="%s"></i>' % (wide(h["ts"], h["ts"] + 3600), escape("\n".join(tip))))
+    out.append('</div><div class="tl-ax" aria-hidden="true"><span class="l" style="left:0%%"><b>%s</b></span><span class="l d" style="left:0%%"><b>jetzt</b></span>' % datetime.datetime.fromtimestamp(t0).strftime("%H:%M"))
+    for i, ts in enumerate(ticks):
+        d, p = datetime.datetime.fromtimestamp(ts), pos(ts)
+        if p > 94 and i and p - pos(ticks[i - 1]) < 19:                  # no room for the last one at the edge
+            continue
+        if p >= 18:                                                      # left of it stands the current time
+            out.append('<span%s style="left:%.2f%%">%s</span>' % (' class="r"' if p > 94 else "", p, "24:00" if p > 94 and not d.hour else d.strftime("%H:00")))
+        if not d.hour and p <= 94:
+            out.append('<span class="%s" style="left:%.2f%%"><b>morgen</b></span>' % ("d" if p >= 18 else "l d", p if p >= 18 else max(12.0, p)))
     out.append('</div><p class="tl-n">Höhe = Leistung.%s%s%s%s</p><div class="tl-l">' % (" Was unter der grünen Linie liegt, deckt die Sonne." if most > 0.05 else "", " Schraffiert: versorgt der Speicher." if gives else "", " Grün hinterlegt: günstige Zeiten." if any(z["stufe"] <= 2 for z in shown) else "", " Gestrichelt: Abfahrt." if any(la.get("frist") for la in lanes) else ""))
 
     # the list: what is planned, in the order it starts
@@ -298,7 +311,10 @@ def chart(hours, lanes, plan, zones, now, limit=None):
         d = datetime.datetime.fromtimestamp(h["ts"])
         if d.hour % 3 == 0 and h["ts"] > t0:
             o.append('<path class="%s" d="M%.1f %dV%d"/>' % ("z" if d.hour == 0 else "g", x(h["ts"]), y - 4, y_bar + bar_h))
-            o.append('<text x="%.1f" y="12" text-anchor="middle">%s</text>' % (x(h["ts"]), "Morgen" if d.hour == 0 else "%d h" % d.hour))
+            for yt in (12, height - 6) if x(h["ts"]) > x(now) + 50 else ():
+                o.append('<text x="%.1f" y="%d" text-anchor="middle">%s</text>' % (x(h["ts"]), yt, "morgen" if d.hour == 0 else d.strftime("%H:00")))
+    for yt in (12, height - 6):
+        o.append('<text x="%.1f" y="%d" style="fill:var(--ink)">%s</text>' % (x(now), yt, datetime.datetime.fromtimestamp(now).strftime("%H:%M")))
     for z in (zones or {}).get("heute", []) + (zones or {}).get("morgen", []):
         a, b = x(z["von"]), x(z["bis"])
         if b - a > 1 and z["bis"] > t0:

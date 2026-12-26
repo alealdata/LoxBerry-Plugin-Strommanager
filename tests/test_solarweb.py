@@ -620,6 +620,33 @@ def test_day_kinds():
     check(v["anwesend_gilt_h"] == 48 and abs(sum(g["base"]) - sum(h["base"]) - 4.8) < 0.5, "journey: less hot water in the forecast")
 
 
+def test_time_axis():
+    hour = lambda ts: datetime.fromtimestamp(ts).hour  # noqa: E731
+    t0 = datetime(2026, 12, 9, 12, 40).timestamp()
+    for span, step in ((3, 1), (11.3, 2), (20, 3), (29, 4), (40, 6)):
+        ax = fahrplan._axis(t0, t0 + span * 3600)
+        check(ax and len(ax) <= 8 and all(hour(a) % step == 0 for a in ax) and all(b - a == step * 3600 for a, b in zip(ax, ax[1:])), "hours at the axis for %s h: %s" % (span, [hour(a) for a in ax]))
+    lanes = [{"name": "B", "h": {}, "pegel": [], "info": "", "kurz": "70 %"}]
+    for start in ((12, 40), (19, 10), (22, 50)):
+        now = datetime(2026, 12, 9, *start).timestamp()
+        hs, first = _hours([10] * 28, [1] * 28), int(now // 3600) * 3600
+        for i, h in enumerate(hs):
+            h["ts"] = first + i * 3600
+        html = fahrplan.overview(hs, {"zeiten": []}, [], lanes, None, now)
+        at = [float(x) for x in re.findall(r'<span(?: class="r")? style="left:([\d.]+)%">', html)]
+        check("<b>%02d:%02d</b>" % start in html and html.count("<b>morgen</b>") >= 1 and len(at) >= 4 and at[0] >= 18 and all(b - a > (19 if b > 94 else 11) for a, b in zip(at, at[1:])), "labels keep their distance: %s %s" % (start, at))
+
+
+def test_storage_room():
+    cfg = dict(solarweb.DEFAULTS, ww_enabled=True, ww_liter=300, ww_min=45, ww_max=55, heiz_enabled=True, heiz_cop=4, estrich_m2=140)
+    v = {"batterie_soc": 74, "soc_auto1_proz": 50, "auto1_akku_kwh": 60, "auto1_bedarf_kwh": 18.0, "auto1_ziel_proz": 80, "ww_temp": 50.0, "ww_kwh_je_grad": 0.2, "estrich_kwh": 4.0, "estrich_max_kwh": 12.0}
+    names = {"batterie": "Akku", "auto1": "A", "auto2": "B", "ww": "Boiler"}
+    items = speicher.rows(cfg, v, 10, names)
+    check(any("Platz 1,7 kWh Wärme = 1,0 kWh Strom" in r["text"] for r in items) and any("Platz 8,0 kWh Wärme = 2,0 kWh Strom" in r["text"] for r in items), "room as heat and as electricity: %s" % [r["text"] for r in items])
+    check(speicher.compute(items)["speicher_platz_kwh"] == 23.6, "the rows add up: 2.6 + 18 + 1 + 2")
+    check("Strom, Autos bis zum Ladeziel" in speicher.html(items) and "Ladeziel" not in speicher.html(speicher.rows(cfg, {"batterie_soc": 74}, 10, names)), "charging target only with a car")
+
+
 def test_setback_text():
     keep = absenkung.verdict
     model, curve = {"tau": 100.0, "pv": 0.0, "rest": 0.0, "ref": 22.0, "n": 99, "fehler": 0.2}, {"k": 1.2, "g": 18.0, "b": 0.0}
