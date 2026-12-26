@@ -167,6 +167,8 @@
       var fc = card('Energiefluss<small class="sw-muted sw-livechip">live</small>', '<div class="sw-flow">' + flow() + "</div>"), chip = fc.querySelector(".sw-livechip");
       var tiles = el('<div class="tiles">' + (STATE.kacheln || "") + "</div>");
       panes.haus.insertBefore(tiles, panes.haus.firstChild); panes.haus.insertBefore(fc, tiles);
+      var stores = STATE.speicher ? card("Speicher", '<div class="sw-stores">' + STATE.speicher + "</div>") : null;
+      if (stores) panes.haus.insertBefore(stores, tiles.nextSibling);
       LIVE = function (d) {
         var ok = d && !d.fehler && d.values.daten_ok;
         chip.className = "sw-muted sw-livechip" + (ok ? " on" : "");
@@ -175,6 +177,7 @@
         Object.assign(STATE.values, d.values);
         cs.gesehen = d.gesehen || cs.gesehen; now = d.now; ch.fluss = d.fluss || ch.fluss;
         fc.querySelector(".sw-flow").innerHTML = flow();
+        if (d.speicher && stores) stores.querySelector(".sw-stores").innerHTML = d.speicher;
         if (d.kacheln && !tiles.contains(document.activeElement)) tiles.innerHTML = d.kacheln;
         status(); box.className = "sw-state " + cls; box.innerHTML = msg;
       };
@@ -203,7 +206,7 @@
     if (has("ww_temp")) {
       var wn = ["Nutzbar zwischen " + fnum(cfg.ww_min) + " und " + fnum(cfg.ww_max) + " °C. Beste Heizzeit: " + (val("ww_zeit") || "–") + "."];
       wn.push(has("ww_verbrauch_kwh") ? "Üblicher Wärmebedarf " + fnum(val("ww_verbrauch_kwh"), 1) + " kWh am Tag, aus dem Temperaturverlauf gelernt." : "Der tägliche Wärmebedarf wird in den ersten drei Tagen gelernt.");
-      add("geraete", card(esc(NM.ww_name || "Warmwasserspeicher"), figs(fig("Temperatur", "ww_temp", 1, "°C"), fig("Nutzbare Wärme", "ww_waerme_kwh", 1, "kWh"), fig("Arbeitszahl 7 Tage", "ww_cop_7t", 1, ""), fig("Reicht noch", "ww_reicht_h", 0, "h"), fig("Nimmt noch auf (Strom)", "ww_aufnahme_kwh", 1, "kWh", "sw-exp"))
+      add("geraete", card(esc(NM.ww_name || "Warmwasserspeicher"), figs(fig("Temperatur", "ww_temp", 1, "°C"), fig("Nutzbare Wärme", "ww_waerme_kwh", 1, "kWh"), fig("Arbeitszahl 7 Tage", "ww_cop_7t", 1, ""), fig("Reicht noch", "ww_reicht_h", 0, "h"), fig("Wärme 7 Tage", "ww_waerme_7t_kwh", 0, "kWh"), fig("Nimmt noch auf (Strom)", "ww_aufnahme_kwh", 1, "kWh", "sw-exp")) + (val("ww_cop_text") && val("ww_cop_quelle") === 1 ? '<p class="sw-muted">Arbeitszahl: ' + esc(val("ww_cop_text")) + "</p>" : "")
         + '<div class="sw-bar"><i style="width:' + Math.max(0, Math.min(100, val("ww_fuellung_proz") || 0)) + '%"></i></div><p class="sw-muted">' + wn.map(esc).join("<br>") + "</p>"));
     }
 

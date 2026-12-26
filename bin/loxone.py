@@ -91,6 +91,13 @@ def statistic(ms, uuid, group, since, until):
     return get_raw(ms, "/jdev/sps/getStatistic/%s/diff/%d/%d/hour/%d" % (uuid, since, until, int(group)), 30)
 
 
+def record(ms, uuid, month):
+    """recorded analog value of a month (YYYYMM), XML"""
+    if not UUID.match(uuid or "") or not re.match(r"^\d{6}$", month):
+        raise LoxoneError("Baustein ungültig")
+    return get_raw(ms, "/stats/%s.%s.xml" % (uuid, month), 30)
+
+
 def parse_structure(raw, nr):
     """-> [{"ms","u","n","t","r","k","e","s","z"}]: number, uuid, name, type, room, category, unit, direction, recorded counter"""
     try:

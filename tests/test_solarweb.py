@@ -36,11 +36,13 @@ import projekt  # noqa: E402
 import pv  # noqa: E402
 import quellen  # noqa: E402
 import steuerung  # noqa: E402
+import speicher  # noqa: E402
 import temperature  # noqa: E402
 import udp  # noqa: E402
 import vehicles  # noqa: E402
 import vergleich  # noqa: E402
 import warmwasser  # noqa: E402
+import wwtemp  # noqa: E402
 import weather  # noqa: E402
 import zonen  # noqa: E402
 import solarweb  # noqa: E402
@@ -1770,6 +1772,65 @@ def test_app_page():
     panes = re.findall(r'data-pane="(\w+)">', h)
     check(panes == [p[0] for p in page.PANES] and all(h.count('data-go="%s"' % p) >= 1 for p in panes) and h.count("PREISBILD") == 1, "five parts, each with its button: %s" % panes)
     check(set(re.findall(r'data-go="(\w+)"', h)) <= set(panes) and h.count("<div") == h.count("</div>") and "<noscript><meta" in h, "every tile leads somewhere, everything is closed: %d %d" % (h.count("<div"), h.count("</div>")))
+
+
+def test_tank_efficiency():
+    today = date(2026, 12, 25)
+    day = lambda i: (today - timedelta(days=i)).isoformat()  # noqa: E731
+
+    def books(week, meter):
+        temp, strom = {}, {}
+        for i in range(1, 41):
+            k = week if i <= 7 else 4.0
+            temp[day(i)] = [45.0] * 6 + [45.0 + 0.5 * k * j for j in range(1, 7)] + [45.0] * 12        # 0.5 kWh an hour from 5 to 11 o'clock
+            strom[day(i)] = [0.0] * 5 + [0.5] * 6 + [0.0] * 13
+        return {"ww_temp_h": temp, "ww_strom_h": strom, "ww_strom": {d: 3.0 for d in strom}, "ww_waerme": {d: meter for d in strom} if meter else {}}
+    cfg = dict(solarweb.DEFAULTS, ww_cop=2.6)
+    run = lambda *a: effizienz.compute(cfg, books(*a), None, today, {"ww": "W", "heiz": "H"})  # noqa: E731
+    v, t = run(4.0, 2.0)
+    check(v["ww_cop_7t"] == 2.6 and v["ww_cop_quelle"] == 1 and v["ww_waerme_7t_kwh"] == 54.6 and v["ww_grad_je_kwh"] == 4.0 and "0,7" in v["ww_cop_text"] and not t, "wrong heat meter is not used: %s %s" % (v, t))
+    v, t = run(2.0, 4.0)
+    check(v["ww_cop_7t"] == 1.33 and v["ww_cop_quelle"] == 0 and v["effizienz_warnung"] == 1, "tank and meter agree: really worse")
+    v, t = run(3.2, 2.0)
+    check(v["ww_cop_7t"] == 2.08 and v["ww_cop_quelle"] == 1 and not t, "a little worse, the meter is wrong all the same")
+    v, t = run(2.0, None)
+    check(v["ww_cop_7t"] == 1.3 and v["effizienz_warnung"] == 1 and "nur um 2,0 °C" in t[0]["text"] and "ineffizient" in t[0]["titel"], "without meter: %s" % t)
+    v, t = run(4.0, 7.5)
+    check(v["ww_cop_7t"] == 2.5 and v["ww_cop_quelle"] == 0 and v["ww_waerme_7t_kwh"] == 52.5, "a good meter is used")
+    check("ww_cop_quelle" not in effizienz.compute(cfg, {"ww_strom": {day(i): 3.0 for i in range(1, 9)}}, None, today, {"ww": "W", "heiz": "H"})[0], "no temperatures")
+    xml = b'<?xml version="1.0"?>\r\n<Statistics Name="W">\r\n<S T="2026-12-24 05:00:00" V="45.5"/>\r\n<S T="2026-12-24 05:30:00" V="50"/>\r\n<S T="2026-12-24 06:01:00" V="47.25"/>\r\n<S T="2026-12-24 07:30:00" V="60"/><S T="2026-12-24 08:00:00" V="999"/>'
+    row = wwtemp.parse(xml)["2026-12-24"]
+    check(row[5:9] == [45.5, 47.25, None, None] and wwtemp.parse(b"<html>") == {}, "record in Loxone: %s" % row)
+    check(wwtemp.gains({"2026-12-24": [None] * 23 + [50.0], "2026-12-25": [51.0] + [None] * 23}, {"2026-12-24": [0.0] * 23 + [0.5]}) == {"2026-12-24": [2.0]}, "hour before midnight")
+    asked, now = [], int(datetime(2026, 12, 25, 12).timestamp())
+    c = dict(solarweb.DEFAULTS, quellen={"ww": {"typ": "baustein", "teile": [{"ms": "1", "uuid": "u", "aus": "", "name": ""}]}})
+    rec = lambda ms, u, m: asked.append(m) or xml  # noqa: E731
+    s = solarweb.tank_record(c, {}, now, rec)
+    check(asked == ["202610", "202611", "202612"] and s["h"]["2026-12-24"][5] == 45.5 and solarweb.tank_record(c, s, now + 600, rec) and len(asked) == 3, "asked once a day: %s" % asked)
+    solarweb.tank_record(c, s, now + 86400, rec)
+    check(asked[3:] == ["202612"], "then only the current month")
+
+    def no(ms, u, m):
+        raise loxone.LoxoneError("404")
+    check(solarweb.tank_record(c, {}, now, no)["h"] == {} and solarweb.tank_record(dict(c, quellen={"ww": {"typ": "aus"}}), {}, now, rec) == {}, "no record")
+
+
+def test_storage():
+    names = {"batterie": "Akku", "auto1": "<A>", "auto2": "B", "ww": "Boiler"}
+    c = dict(solarweb.DEFAULTS, battery_min_soc=20, ww_enabled=True, ww_min=45, ww_max=60, ww_liter=300, ww_cop=2.5, heiz_cop=4.0, estrich_m2=0)
+    v = {"batterie_soc": 50, "soc_auto1_proz": 60.0, "auto1_akku_kwh": 80.0, "auto1_ziel_proz": 80, "auto1_bedarf_kwh": 17.8, "auto1_zuhause": 1, "soc_auto2_proz": 40.0, "auto2_akku_kwh": 50.0, "auto2_bedarf_kwh": 20.0,
+         "auto2_zuhause": 0, "ww_temp": 57.0, "estrich_kwh": 2.0, "estrich_max_kwh": 10.0}
+    r = {x["key"]: x for x in speicher.rows(c, v, 20.0, names)}
+    check([(k, x["kwh"], x["proz"]) for k, x in r.items()] == [("batterie", 10.0, 50), ("auto1", 48.0, 60), ("auto2", 20.0, 40), ("ww", 4.2, 80), ("estrich", 2.0, 20)], "kWh and %%: %s" % r)
+    check("nutzbar 6,0 kWh" in r["batterie"]["text"] and r["auto2"]["platz"] == 0 and "unterwegs" in r["auto2"]["text"] and abs(r["ww"]["platz"] - 0.42) < 0.01 and r["estrich"]["platz"] == 2.0, "room in kWh electricity: %s" % r)
+    x = speicher.compute(r.values())
+    check(x == {"batterie_kwh": 10.0, "speicher_strom_kwh": 78.0, "speicher_strom_proz": 52, "speicher_waerme_kwh": 6.2, "speicher_waerme_proz": 41, "speicher_platz_kwh": 30.2}, "sums: %s" % x)
+    h = speicher.html(list(r.values()))
+    check(h.count('class="sp-r') == 5 and "&lt;A&gt;" in h and "<A>" not in h and h.count("<div") == h.count("</div>"), "card")
+    check(speicher.rows(c, {"batterie_soc": 50, "ww_temp": 40.0, "soc_auto1_proz": 5}, None, names)[0]["kwh"] == 0.0 and speicher.html([]) == "" and speicher.compute([]) == {}, "unknown sizes are left out, cold water holds nothing")
+    check(speicher.rows(c, dict(v, raum_temp=24.5), 20.0, names)[-1]["platz"] == 0, "warm rooms: nothing more into the screed")
+    check(speicher.CSS in open(os.path.join(ROOT, "webfrontend", "htmlauth", "ui.css"), encoding="utf-8").read(), "same look in the plugin and in the app page")
+    check('id="speicher"' in page.render({"daten_ok": 1}, AT, AT, stores=h) and 'id="speicher"' not in page.render({"daten_ok": 1}, AT, AT), "app page")
 
 
 def test_udp():

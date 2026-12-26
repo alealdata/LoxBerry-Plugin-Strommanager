@@ -18,7 +18,7 @@ def defs(names):
     out = []
     for i in (1, 2):
         n = names.get(i) or "Auto %d" % i
-        out += [("soc_auto%d_proz" % i, n + " Ladestand", "%", True), ("auto%d_zuhause" % i, n + " zuhause (1/0)", "", True),
+        out += [("soc_auto%d_proz" % i, n + " Ladestand", "%", True), ("auto%d_akku_kwh" % i, n + " Akkugröße", "kWh", True), ("auto%d_zuhause" % i, n + " zuhause (1/0)", "", True),
                 ("auto%d_ziel_proz" % i, n + " Ladeziel", "%", True), ("auto%d_bedarf_kwh" % i, n + " Ladebedarf bis Ziel", "kWh", True)]
     return out + [("auto2_reichweite_km", (names.get(2) or "Auto 2") + " Reichweite", "km", True),
                   ("auto2_laedt", (names.get(2) or "Auto 2") + " lädt (1/0)", "", True)]
@@ -99,6 +99,8 @@ def compute(live, stell, cfg, now):
         target = float(own if own is not None and own >= 20 else cfg.get("recommend_soc_target") or 80)
         v["auto%d_ziel_proz" % i] = round(target)
         kwh = c.get("kwh") or cfg.get("car%d_kwh" % i) or 0
+        if kwh:
+            v["auto%d_akku_kwh" % i] = round(float(kwh), 1)
         v["auto%d_bedarf_kwh" % i] = round(max(0.0, target - c["soc"]) / 100 * kwh / LADEWIRKUNGSGRAD, 1)
     if cars[2].get("km") is not None:
         v["auto2_reichweite_km"] = round(cars[2]["km"])

@@ -29,6 +29,7 @@ VALUES = [
     ("heiz_vorheizen_kwh", "Heizung Strom zum Vorheizen (geplant)", "kWh", True),
     ("estrich_kwh", "Estrich gespeicherte Wärme", "kWh", True),
     ("estrich_proz", "Estrich Füllstand", "%", True),
+    ("estrich_max_kwh", "Estrich Speichergröße (Wärme)", "kWh", True),
     ("raum_temp", "Raumtemperatur (für das Vorheizen)", "°C", True),
     ("heiz_zeit", "Heizung beste Zeit zum Vorheizen", "", False),
 ]
@@ -152,6 +153,7 @@ def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, 
             b = max(0.0, b + r - n)
             level.append((h["ts"] + 3600, b))
         v["heiz_plan_kw"], v["heiz_vorheizen_kwh"] = round(kws[0], 2), round(sum(x * h["part"] for h in rows for ts, x in more.items() if ts == h["ts"]), 1)
+        v["estrich_max_kwh"] = round(full_h * mean * heat, 1)
         v["estrich_kwh"], v["estrich_proz"] = round(stock * mean * heat, 1), round(100 * stock / full_h)
         if out is not None:
             out.update(h={h["ts"]: round(x, 2) for h, x in zip(rows, kws)}, mehr=more, pegel=[(ts, x * heat) for ts, x in level], voll=full_h * mean * heat,

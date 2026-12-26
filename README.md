@@ -97,7 +97,9 @@ Mit der Stundenvorhersage aus **Weather4Lox** (an den aktuellen Messwert angegli
 
 **Raumtemperatur:** Mit einem oder mehreren Raumfühlern als Quelle wird ab `raum_max` (Standard 24 °C) nicht mehr vorgeheizt, im letzten Grad darunter weniger.
 
-**Effizienz:** Das Plugin meldet (`effizienz_warnung`, `effizienz_text`), wenn die Arbeitszahl der letzten 7 Tage unter 70 % der eingestellten liegt. Dafür Wärme- und Stromzähler als Quelle wählen. Ohne Wärmezähler vergleicht es das Warmwasser mit den Wochen davor (ab dem 1,5-Fachen) und die Heizung mit der Kennlinie (ab 25 % mehr).
+**Effizienz:** Das Plugin meldet (`effizienz_warnung`, `effizienz_text`), wenn die Arbeitszahl der letzten 7 Tage unter 70 % der eingestellten liegt. Dafür Wärme- und Stromzähler als Quelle wählen. Ohne Wärmezähler vergleicht es den Stromverbrauch fürs Warmwasser mit den Wochen davor (ab dem 1,5-Fachen) und die Heizung mit der Kennlinie (ab 25 % mehr).
+
+**Warmwasser ohne Wärmezähler:** Fehlt der Zähler oder ist er unplausibel, rechnet das Plugin mit Speichertemperatur und Strom: Wie viel °C bringt 1 kWh Strom diese Woche (`ww_grad_je_kwh`), wie viel in den Wochen davor? Dieses Verhältnis mal der eingestellten Arbeitszahl ergibt `ww_cop_7t`, daraus folgt die Wärme `ww_waerme_7t_kwh`. `ww_cop_quelle` = 1 heißt berechnet, 0 aus dem Wärmezähler. Als unplausibel gilt der Zähler, wenn seine Arbeitszahl weit stärker gefallen ist als die Erwärmung des Speichers je kWh (unter 70 % davon). Die Stundenwerte liest das Plugin einmal täglich aus der Aufzeichnung in Loxone, sonst sammelt es sie selbst. Eine schleichende Verschlechterung über Monate erkennt das Verfahren nicht.
 
 **Ladeziel aus dem Auto:** Mit `ziel1`/`ziel2` gilt das Ladelimit des Autos statt des festen Ladeziels.
 
@@ -113,6 +115,15 @@ Einstellungen, Verbindung, **UDP**: Das Plugin schickt die gewählten Werte dire
 - **Schnell:** Leistungswerte werden alle 10 Sekunden gelesen und bei einer Änderung (ab 50 W) sofort gesendet, Pläne und Preise alle 5 Minuten. Alle 10 Minuten kommen alle Werte noch einmal, damit der Miniserver sie nach einem Neustart wieder hat. Leistungswerte, die nur per MQTT oder HTTP ins Plugin kommen, werden alle 5 Minuten gelesen.
 - **Port:** Die Seite zeigt die belegten UDP-Ports, warnt bei doppelter Verwendung und schlägt einen freien Port vor. Dazu liest sie das auf dem Miniserver gespeicherte Loxone-Projekt (nur lesend; behalten werden nur Namen und Ports). Der Miniserver-Benutzer des LoxBerry braucht dafür Vollzugriff.
 - **Auswahl und Vorlage:** Vorgewählt sind die Werte für Energiefluss, Steuerung und Preise. Die Vorlage für Loxone Config enthält genau die gespeicherte Auswahl.
+
+## Speicher
+
+Die Übersicht zeigt Batterie, E-Autos, Warmwasser und Estrich mit Inhalt in kWh und %:
+- **Strom:** Ladestand × Akkugröße. Bei der Batterie steht dabei, wie viel über der Reserve nutzbar ist, bei Autos der Bedarf bis zum Ladeziel. Der weiße Strich im Balken ist Reserve bzw. Ladeziel.
+- **Wärme:** Warmwasser zwischen Mindest- und Höchsttemperatur, Estrich über dem Normalzustand. Der Estrich erscheint nur, solange geheizt werden muss.
+- **Platz für Strom** (`speicher_platz_kwh`): was jetzt noch hineinpasst, Wärme über die Arbeitszahl in Strom umgerechnet; Autos zählen nur zuhause.
+
+Für Loxone: `batterie_kwh`, `speicher_strom_kwh`, `speicher_strom_proz`, `speicher_waerme_kwh`, `speicher_waerme_proz`, `speicher_platz_kwh`.
 
 ## Plan und Wirklichkeit
 

@@ -47,6 +47,7 @@ import pv  # noqa: E402
 import quellen  # noqa: E402
 import rechnung  # noqa: E402
 import recommend  # noqa: E402
+import speicher  # noqa: E402
 import steuerung  # noqa: E402
 import suche  # noqa: E402
 import temperature  # noqa: E402
@@ -54,6 +55,7 @@ import udp  # noqa: E402
 import vehicles  # noqa: E402
 import vergleich  # noqa: E402
 import warmwasser  # noqa: E402
+import wwtemp  # noqa: E402
 import weather  # noqa: E402
 import zonen  # noqa: E402
 
@@ -240,7 +242,7 @@ def value_defs(cfg):
         out += rechnung.VALUES
     if cfg.get("price_enabled"):
         out += zonen.defs()
-    out += vehicles.defs(names) + lastmanager.VALUES + [("betriebsmodus", "Betriebsmodus (0 Kosten/1 Autarkie)", "", True)]
+    out += vehicles.defs(names) + speicher.VALUES + lastmanager.VALUES + [("betriebsmodus", "Betriebsmodus (0 Kosten/1 Autarkie)", "", True)]
     if cfg.get("ww_enabled"):
         out += warmwasser.VALUES
     if cfg.get("heiz_enabled"):
@@ -526,6 +528,12 @@ def fetch_months(last, now):
     write_json(BILL, book, 0o600)
 
 
+def storage(cfg, values, size):
+    """battery, cars, hot water and screed for the overview"""
+    cars = car_names(cfg)
+    return speicher.rows(cfg, values, size or cfg.get("battery_kwh") or None, {"batterie": quellen.namen(cfg)["speicher_name"], "auto1": cars[1], "auto2": cars[2], "ww": label_ww(cfg)})
+
+
 def bill(cfg, days, totals, basis, temps, size, peaks, limit, values, now):
     """-> (values, details); calculated once an hour or when the settings change"""
     today, rows = datetime.date.fromtimestamp(now), ((read_json(LAST, {}) or {}).get("prices") or {}).get("rows") or []
@@ -684,18 +692,57 @@ def heat_history(cfg, days, now, fetch=None):
     return store
 
 
-def efficiency_days(cfg, days, now, fetch=None):
-    """the meters for the efficiency -> {"ww_strom", "ww_waerme", "heiz_waerme": {date: kWh}}"""
+def tank_record(cfg, store, now, fetch=None):
+    """hourly temperature of the tank from the record in Loxone, asked once a day -> store {"h": {date: [24]}}"""
+    part = ((cfg.get("quellen") or {}).get("ww") or {}).get("teile") or []
+    if quellen.typ(cfg, "ww") != "baustein" or len(part) != 1:
+        return {}
+    nr, uuid, today = str(part[0]["ms"]), part[0]["uuid"], datetime.date.fromtimestamp(now)
+    if store.get("quelle") != uuid:
+        store = {"quelle": uuid, "h": {}}
+    if store.get("tag") == today.isoformat() or ((read_json(BLOCKS, {}) or {}).get("pause") or 0) > now:
+        return store
+    store["tag"] = today.isoformat()                         # also after an error: one try a day
+    first = datetime.date.fromisoformat(max(store["h"])) if store["h"] else today - datetime.timedelta(days=60)
+    months = sorted({(first + datetime.timedelta(days=i)).strftime("%Y%m") for i in range((today - first).days + 1)})
+    for m in months:
+        try:
+            ms = servers().get(nr)
+            if not ms and not fetch:
+                break
+            store["h"].update(wwtemp.parse((fetch or loxone.record)(ms, uuid, m)))
+        except loxone.Denied as e:                           # wait, otherwise the Miniserver locks out the LoxBerry
+            book = read_json(BLOCKS, {}) or {}
+            write_json(BLOCKS, dict(book, refused=(book.get("refused") or 0) + 1, pause=now + loxone.PAUSE_S[1]))
+            LOG.warning("Aufzeichnung Speichertemperatur: %s", e)
+            break
+        except loxone.LoxoneError as e:                      # not recorded: the own hourly values have to do
+            LOG.info("Aufzeichnung Speichertemperatur %s: %s", m, e)
+    for d in sorted(store["h"])[:-heizbedarf.KEEP_H]:
+        store["h"].pop(d)
+    return store
+
+
+def efficiency_days(cfg, days, now, fetch=None, record=None):
+    """the meters for the efficiency -> {"ww_strom", "ww_waerme", "heiz_waerme": {date: kWh}, "ww_strom_h", "ww_temp_h": {date: [24]}}"""
     book = read_json(METERS, {}) or {}
-    before = json.dumps(book, sort_keys=True)
+    tank = book.pop("ww_temp", None) or {}
+    before = json.dumps(dict(book, ww_temp=tank), sort_keys=True)
+    if (book.get("ww_strom") or {}).get("tage") and not book["ww_strom"].get("h"):
+        book.pop("ww_strom")                                 # from 0.20 or older, without the hours
     for name, key in (("ww_strom", "wwpower"), ("ww_waerme", "wwheat"), ("heiz_waerme", "wpheat")):
         if quellen.typ(cfg, key) == "aus":
             book.pop(name, None)
         else:
-            book[name] = dict(counter_days(cfg, book.get(name) or {}, (key,), days, now, fetch), h={})
+            book[name] = counter_days(cfg, book.get(name) or {}, (key,), days, now, fetch)
+            if name != "ww_strom":
+                book[name]["h"] = {}
+    book["ww_temp"] = tank_record(cfg, tank, now, record) if book.get("ww_strom") else {}
     if json.dumps(book, sort_keys=True) != before:
         write_json(METERS, book)
-    return {k: x.get("tage") or {} for k, x in book.items()}
+    own = {d: r for d, r in (read_json(WATER, {}) or {}).items() if isinstance(r, list) and len(r) == 24}
+    out = {k: x.get("tage") or {} for k, x in book.items() if k != "ww_temp"}
+    return dict(out, ww_strom_h=(book.get("ww_strom") or {}).get("h") or {}, ww_temp_h=dict(own, **(book["ww_temp"].get("h") or {})))
 
 
 def household(cfg, days, now, fetch=None):
@@ -918,7 +965,7 @@ def live_now(now, getter=loxone.outputs):
     cfg = load_config()
     values, seen, error, stored = live_read(cfg, now, getter)
     flow, both, names = charts.flow_chart(values, cfg), dict(stored.get("values") or {}, **values), dict(quellen.namen(cfg), ww_name=label_ww(cfg))
-    return {"ok": True, "now": now, "app": page.live_part(both, flow, names), "kacheln": page.tiles(both, names), "ts": stored.get("ts") or 0, "gesehen": seen, "values": values,
+    return {"ok": True, "now": now, "app": page.live_part(both, flow, names), "kacheln": page.tiles(both, names), "speicher": speicher.html(storage(cfg, both, (stored.get("consumption") or {}).get("batterie_kwh"))), "ts": stored.get("ts") or 0, "gesehen": seen, "values": values,
             "fluss": flow, "fehler": error}
 
 
@@ -1134,6 +1181,7 @@ def evaluate(cfg, last, values, now, force=False):
         # a car that is known but does not report its level must not be locked out
         blind = any("auto%d_bedarf_kwh" % i not in values and values.get("auto%d_zuhause" % i) != 0 and (live.get("soc%d" % i) or "auto%d_zuhause" % i in values) for i in (1, 2))
         values.update(steuerung.wallbox(cfg, values, limit, plan, rows, blind, now))
+    values.update(speicher.compute(storage(cfg, values, size)))
     if status is not None:
         status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast), station=cfg.get("grid_area") in temperature.STATIONS)
     return pics, ltips + tips, dict(status or {}, rechnung=bdetails, abwaegung=weighed, planung=planned, vergleich=done, heizkurve={"fehler": warm.get("fehler") or "", "loxone": bool(warm.get("bis")), "estrich": screed_state} if heat_on else None, zonen=zones, gesehen=seen, eingaenge=live, ladeplan=sorted(t for t, kw in (plan.get("auto_kw") or {}).items() if kw > 0), quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
@@ -1321,7 +1369,7 @@ def update(force=False, send=mqtt_send, now=None):
         udp_publish(cfg, values, now)
         write_json(VALUES, {"ts": now, "values": values, "mqtt_error": err, "consumption": status, "charts": pics, "advice": tips})
         labels = {k: la for k, la, u, n in value_defs(cfg)}
-        write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips, dict(quellen.namen(cfg), ww_name=label_ww(cfg)), status.get("rechnung"), status.get("abwaegung"), status.get("zonen"), status.get("planung"), status.get("vergleich")))
+        write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips, dict(quellen.namen(cfg), ww_name=label_ww(cfg)), status.get("rechnung"), status.get("abwaegung"), status.get("zonen"), status.get("planung"), status.get("vergleich"), speicher.html(storage(cfg, values, status.get("batterie_kwh")))))
     return {"ok": True, "error": last.get("prices_error") or "" if force else ""}
 
 
@@ -1358,6 +1406,7 @@ def state():
             "namen": dict(quellen.namen(cfg), ww_name=label_ww(cfg), car1_name=names[1], car2_name=names[2]),
             "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis", "nur": k in quellen.NUR_BAUSTEIN, "summe": k not in quellen.EINZELN}
                         for k, d, la, u in quellen.labels(cfg, names)],
+            "speicher": speicher.html(storage(cfg, st.get("values") or {}, (st.get("consumption") or {}).get("batterie_kwh"))),
             "kacheln": page.tiles(st.get("values") or {}, dict(quellen.namen(cfg), ww_name=label_ww(cfg))),
             "udp": {"empfohlen": list(udp.RECOMMENDED), "schnell": list(udp.FLOW_KEYS), "ms": {n: m for n, m in udp.miniservers(LBHOME).items() if m["ip"]}, "sent": sent.get("sent") or 0, "error": (sent.get("error") or "") if cfg["udp_enabled"] else ""},
             "ts": st.get("ts") or 0, "now": int(time.time())}

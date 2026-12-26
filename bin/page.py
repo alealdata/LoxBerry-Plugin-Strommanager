@@ -5,6 +5,7 @@ from html import escape
 
 import charts
 import fahrplan
+import speicher
 
 WD = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
@@ -64,7 +65,7 @@ footer{color:var(--muted);font-size:13px;margin:16px 4px}
 .export{color:var(--export)}.import{color:var(--import)}
 @media(max-width:520px){li{grid-template-columns:52px 34px 38px 1fr 38px;padding:8px}li .t{display:none}.xl{font-size:30px}}
 .tip.bad{border-color:var(--import)}
-""" + charts.CSS + charts.FLOW_CSS + fahrplan.CSS
+""" + charts.CSS + charts.FLOW_CSS + fahrplan.CSS + speicher.CSS
 
 
 # parts at the bottom like in the Loxone app; energy flow and tiles every 10 s, the rest as soon as it was computed again. Without JavaScript everything stands one below the other.
@@ -74,11 +75,11 @@ function show(k,top){if(!D.querySelector('[data-pane="'+k+'"]'))k='haus';cur=k;D
 D.querySelectorAll('.nav button').forEach(function(b){b.setAttribute('aria-current',b.dataset.go===k)});if(top){history.replaceState(null,'','#'+k);scrollTo(0,0)}}
 function url(x){return location.pathname+location.search+x}
 function chip(on,t){var c=D.querySelector('.lv');c.className='lv'+(on?' on':'');c.textContent=t}
-function part(h){var l=D.getElementById('live');if(h&&l.innerHTML!==h&&!l.contains(D.activeElement))l.innerHTML=h}
+function part(h,i){var l=D.getElementById(i);if(h&&l&&l.innerHTML!==h&&!l.contains(D.activeElement))l.innerHTML=h}
 function next(){clearTimeout(T);if(!D.hidden)T=setTimeout(poll,10000)}
 function poll(){clearTimeout(T);if(D.hidden)return;
 fetch(url('&live=1'),{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){if(!d.ok)throw 0;
-var ok=!d.fehler&&d.values.daten_ok;function done(){chip(ok,ok?'live, '+new Date(d.gesehen*1000).toLocaleTimeString('de-AT'):d.fehler||'keine aktuellen Messwerte');part(d.app)}
+var ok=!d.fehler&&d.values.daten_ok;function done(){chip(ok,ok?'live, '+new Date(d.gesehen*1000).toLocaleTimeString('de-AT'):d.fehler||'keine aktuellen Messwerte');part(d.app,'live');part(d.speicher,'speicher')}
 if(d.ts<=TS)return done();
 return fetch(url(''),{cache:'no-store'}).then(function(r){return r.ok?r.text():''}).then(function(t){var n=new DOMParser().parseFromString(t,'text/html').querySelector('main');
 if(n){D.querySelector('main').replaceWith(D.adoptNode(n));TS=d.ts;show(cur)}done()})}).catch(function(){chip(false,'keine Verbindung')}).then(next)}
@@ -227,6 +228,8 @@ def storage_card(v, names=None):
         out += card("Lastmanager", facts, exp / limit * 100 if limit else None, note)
     if g("ww_temp") is not None:
         facts = [("Temperatur", num(g("ww_temp"), 1, "°C")), ("nutzbar", num(g("ww_waerme_kwh"), 1, "kWh")), ("reicht noch", num(g("ww_reicht_h"), 0, "h"))]
+        if g("ww_cop_7t") is not None:
+            facts.append(("Arbeitszahl 7 Tage", num(g("ww_cop_7t"), 1, "").strip()))
         out += card(escape((names or {}).get("ww_name") or "Warmwasserspeicher"), facts, g("ww_fuellung_proz"), "Beste Heizzeit: %s" % g("ww_zeit") if g("ww_zeit") else "")
     if g("heiz_noetig"):
         facts = [("außen, tiefster Wert 24 h", num(g("aussen_min_24h"), 0, "°C")), ("Strombedarf 24 h", num(g("heiz_bedarf_24h_kwh"), 1, "kWh"))]
@@ -384,7 +387,7 @@ def live_part(v, flow, names=None):
     return energy_card(v, flow) + tiles(v, names)
 
 
-def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None, weigh=None, zones=None, planned=None, compared=None):
+def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=None, bill=None, weigh=None, zones=None, planned=None, compared=None, stores=""):
     g = v.get
     out = ['<!DOCTYPE html>\n<html lang="de" data-theme="dark">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
            '<meta name="robots" content="noindex"><noscript><meta http-equiv="refresh" content="300"></noscript><title>Strommanager</title><style>%s</style></head>\n<body><main>' % CSS,
@@ -396,7 +399,7 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=N
 
     def pane(key, *parts):
         out.append('<div class="pane" data-pane="%s">%s</div>' % (key, "".join(parts)))
-    pane("haus", '<div class="live full" id="live">%s</div>' % live_part(v, pics.get("fluss"), names), advice_card(tips))
+    pane("haus", '<div class="live full" id="live">%s</div>' % live_part(v, pics.get("fluss"), names), '<section class="card full"><h2>Speicher</h2><div id="speicher">%s</div></section>' % stores if stores else "", advice_card(tips))
     pane("fahrplan", plan_card(planned, weigh, pics.get("fahrplan") or ""), zones_card(zones), weigh_card(weigh, v), compare_card(compared, pics.get("vergleich"), v))
     pane("preise", price_card(v), bill_card(bill), charts_card(pics, ("preis", "preis_tage", "rechnung")))
     pane("geraete", recommend_card(v), storage_card(v, names), charts_card(pics, ("heizung", "spitzen")))
