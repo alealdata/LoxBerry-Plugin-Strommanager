@@ -176,7 +176,8 @@ def compute(cfg, model, curve, temps, pv, rows, book, kw, now):
         return {}, [], ""
     n = v["absenkung_ab_h"]
     v["absenkung_text"] = {1: "Nachts absenken spart Strom.", 0: "Ob sich Absenken in der Nacht lohnt, ist noch unsicher.", -1: "Nachts absenken lohnt sich nicht."}.get(v.get("absenkung_nacht"), "")
-    v["absenkung_text"] = (v["absenkung_text"] + (" Sicher spart eine Pause erst ab etwa %s." % ("%d Stunden" % n if n <= 48 else "%d Tagen" % (n // 24)) if n else " Ab wann eine Pause sicher spart, lässt sich noch nicht sagen.")).strip()
+    if v.get("absenkung_nacht") != 1:                              # otherwise the night itself is already a pause that saves
+        v["absenkung_text"] = (v["absenkung_text"] + (" Sicher spart eine Pause erst ab etwa %s." % ("%d Stunden" % n if n <= 48 else "%d Tagen" % (n // 24)) if n else " Ab wann eine Pause sicher spart, lässt sich noch nicht sagen.")).strip()
     e, note = book.get("erfahrung") or {}, ""
     if e.get("n", 0) >= MIN_TAGE and abs(e["proz"]) > 2 * e["genau"]:
         note = "Gemessen: %d Tage mit langer Heizpause brauchten %s %% %s Strom als ähnliche Tage ohne." % (e["n"], _de(abs(e["proz"]), 0), "weniger" if e["proz"] < 0 else "mehr")

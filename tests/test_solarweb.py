@@ -620,6 +620,18 @@ def test_day_kinds():
     check(v["anwesend_gilt_h"] == 48 and abs(sum(g["base"]) - sum(h["base"]) - 4.8) < 0.5, "journey: less hot water in the forecast")
 
 
+def test_setback_text():
+    keep = absenkung.verdict
+    model, curve = {"tau": 100.0, "pv": 0.0, "rest": 0.0, "ref": 22.0, "n": 99, "fehler": 0.2}, {"k": 1.2, "g": 18.0, "b": 0.0}
+    try:
+        for code in (1, -1):
+            absenkung.verdict = lambda r, code=code: code
+            v, _, _ = absenkung.compute(dict(solarweb.DEFAULTS), model, curve, [5.0] * 48, [0.0] * 48, {}, {}, 3.0, datetime(2026, 12, 9, 12).timestamp())
+            check(v.get("absenkung_nacht") == code and ("ab etwa" in v["absenkung_text"] or "Ab wann" in v["absenkung_text"]) == (code != 1), "no contradiction in the text: %s" % v)
+    finally:
+        absenkung.verdict = keep
+
+
 def test_setback_trial():
     model, curve = {"tau": 300.0, "pv": 0.0, "rest": 0.0, "ref": 22.0}, {"k": 24.0, "g": 18.0, "b": 0.0}
     start = 20000 * 24 + 22
