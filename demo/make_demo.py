@@ -236,7 +236,7 @@ S = solarweb
 S.write_json(S.TARIFE_BUNDLED, prices.fetch_tarife(""))
 S.write_json(S.GENERAL_JSON, {"Miniserver": {"1": {"Name": "Miniserver Demo", "Ipaddress": "192.168.1.10", "Port": "80", "Admin_raw": "demo", "Pass_raw": "demo"}}})
 S.save(json.dumps({"price_enabled": True, "bezug_mwst_pct": 20, "bezug_aufschlag_ct": 1.5, "grid_enabled": True, "grid_area": "oberoesterreich", "limit_kw": 11, "battery_kwh": 10, "battery_kw": 5,
-                   "battery_min_soc": 12, "car1_name": "VW ID.4", "car1_kwh": 77, "car2_name": "Renault 5", "car2_kwh": 52, "car_kw": 5.5, "ww_liter": 300, "ww_kw": 0.62, "ww_cop": 2.6, "ww_min": 45, "ww_max": 55,
+                   "battery_min_soc": 12, "peak_enabled": True, "car1_name": "VW ID.4", "car1_kwh": 77, "car2_name": "Renault 5", "car2_kwh": 52, "car2_ready": "06:15", "car_ready_we": "09:00", "car1_min_soc": 50, "car_kw": 5.5, "ww_liter": 300, "ww_kw": 0.62, "ww_cop": 2.6, "ww_min": 45, "ww_max": 55,
                    "estrich_m2": 140, "estrich_cm": 6, "heiz_hub_k": 2, "raum_min": 21, "spitze_planen": True, "speicher_name": "Speicher", "mqtt_enabled": False}))
 S.write_json(S.CONFIG, dict(S.read_json(S.CONFIG), key="DEMO"), 0o600)      # a key that nobody takes for a real one
 book = S.structure(True)
@@ -261,7 +261,7 @@ for d in range(T):
 S.write_json(S.HISTORY, {"days": hist})
 S.write_json(S.TOTALS, {"tage": totals})
 S.write_json(S.PRESENCE, presence)
-S.write_json(S.TEMPERATURES, {"station": {}, "lokal": {when(d * 24).date().isoformat(): [round(x, 1) for x in out[d * 24:d * 24 + 24]] for d in range(T - 65, T)}})
+S.write_json(S.TEMPERATURES, {"klima": {"%02d" % (m + 1): x for m, x in enumerate([[0, -7], [2, -5], [6, 0], [10, 4], [15, 9], [19, 13], [21, 15], [20, 14], [16, 10], [10, 5], [5, -1], [1, -6]])}, "station": {}, "lokal": {when(d * 24).date().isoformat(): [round(x, 1) for x in out[d * 24:d * 24 + 24]] for d in range(T - 65, T)}})
 sol = lambda d: [round(x, 2) for x in prog[d * 24:d * 24 + 24]]  # noqa: E731
 S.write_json(os.path.join(S.SOLCAST_DIR, "state.json"), {"day": DAY.isoformat(), "hourly_td_kw": sol(T), "hourly_tm_kw": sol(T + 1), "hourly_td_kw_p10": [x * 0.7 for x in sol(T)], "hourly_td_kw_p90": [x * 1.15 for x in sol(T)]})
 S.write_json(os.path.join(S.SOLCAST_DIR, "history.json"), {"days": {when(d * 24).date().isoformat(): {"sum": {"forecast_kwh": round(sum(prog[d * 24:d * 24 + 24]), 1)}} for d in range(T - 14, T)}})

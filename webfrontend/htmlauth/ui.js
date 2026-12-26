@@ -20,6 +20,14 @@
       .then(function (r) { return r.json(); })
       .then(function (d) { if (!d || !d.ok) throw new Error(d && d.error ? d.error : "Fehler"); return d; });
   }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-voll]");
+    if (!b) return;
+    var on = b.getAttribute("aria-pressed") !== "true";
+    b.disabled = true; b.textContent = "Rechnet …";
+    api("voll", { car: +b.getAttribute("data-voll"), ein: on ? 1 : 0 }).then(function () { toast(on ? "Wird bis zur nächsten Abfahrt voll geladen" : "Es gilt wieder die normale Einstellung"); return load(); })
+      .catch(function (x) { toast(x.message, true); b.disabled = false; b.textContent = "Morgen voll"; });
+  });
   function load() { return api("state").then(function (d) { STATE = d; dirty = null; render(); watch(); }).catch(function (e) { root.textContent = "Fehler: " + e.message; }); }
 
   // While the overview is visible: energy flow every 10 s, everything else as soon as it was computed again
@@ -155,11 +163,11 @@
       var zday = function (name, zs) {
         if (!zs.length) return "<h4>" + name + '</h4><p class="sw-muted">Die Preise kommen am frühen Nachmittag.</p>';
         return "<h4>" + name + (zs[0].flach ? " – kaum Preisunterschied" : "") + '</h4><div class="sw-zbar" aria-hidden="true">' + zs.map(function (z) { return '<span class="z' + z.stufe + (z.jetzt ? " now" : "") + '" style="flex:' + z.stunden + '">' + fnum(z.ct) + "</span>"; }).join("") + '</div><div class="sw-zones">' + zs.map(function (z) {
-          return '<div class="z' + z.stufe + (z.jetzt ? " now" : "") + (z.bis <= now ? " past" : "") + '"><div><b>' + esc(z.zeit) + "</b>" + (z.jetzt ? '<em class="sw-chip on">jetzt</em>' : "") + "</div><div><b>" + fnum(z.ct, 1) + " ct</b> " + esc(z.text) + "</div><ul>" + z.aktionen.map(function (a) { return "<li>" + esc(a) + "</li>"; }).join("") + "</ul>"
+          return '<div class="z' + z.stufe + (z.jetzt ? " now" : "") + (z.bis <= now ? " past" : "") + '"><div><b>' + esc(z.zeit) + "</b>" + (z.jetzt ? '<em class="sw-chip on">jetzt</em>' : "") + "</div><div><b>" + fnum(z.ct, 1) + " ct</b> " + (z.teile ? "all-in, " : "") + esc(z.text) + (z.teile ? '<div class="sw-muted">' + esc(z.teile) + "</div>" : "") + "</div><ul>" + z.aktionen.map(function (a) { return "<li>" + esc(a) + "</li>"; }).join("") + "</ul>"
             + (z.ueberschuss >= 0.5 ? '<div class="sw-muted">' + fnum(z.ueberschuss, 1) + " kWh PV-Überschuss, Lieferung " + fnum(z.lieferung, 1) + " ct</div>" : "") + "</div>";
         }).join("") + "</div>";
       };
-      zcard = card("Preiszonen", zday("Heute", Z.heute) + zday("Morgen", Z.morgen) + '<p class="sw-muted">Bezugspreis im Schnitt je Zone, ' + (cfg.zonen_modus === "fix" ? "mit deinen festen Uhrzeiten" : "nach dem Preisverlauf des Tages eingeteilt") + '. Die Stufen vergleichen nur innerhalb eines Tages. <a href="index.php?tab=settings">Ändern</a></p>');
+      zcard = card("Preiszonen", zday("Heute", Z.heute) + zday("Morgen", Z.morgen) + '<p class="sw-muted">' + (Z.heute[0].teile ? "All-in-Preis (Energie, Netz, Abgaben, USt)" : "Preis ohne Netzgebühren und Abgaben") + " im Schnitt je Zone, " + (cfg.zonen_modus === "fix" ? "mit deinen festen Uhrzeiten" : "nach dem Preisverlauf des Tages eingeteilt") + '. Die Stufen vergleichen nur innerhalb eines Tages. <a href="index.php?tab=settings">Ändern</a></p>');
     }
     if (A) {
       var top = Math.max.apply(null, A.zeilen.map(function (r) { return r.ct; }).concat([1]));
@@ -218,6 +226,7 @@
     if (has("laden_empfehlung")) {
       var le = val("laden_empfehlung"), fixp = cfg.recommend_price_mode === "fix";
       add("geraete", card("Autos laden", '<div class="sw-signal' + (le ? " on" : "") + '"><b>' + ["Warten", "Laden mit günstigem Netzstrom", "Laden mit Sonnenstrom"][le] + "</b><span>" + esc(val("laden_grund")) + "</span></div>"
+        + (STATE.abfahrten || []).map(function (a) { return '<div class="sw-voll"><span><b>' + esc(a.name) + '</b><small>' + esc(a.text) + '</small></span><button type="button" class="sw-btn" data-voll="' + a.i + '" aria-pressed="' + !!a.voll + '">Morgen voll</button></div>'; }).join("")
         + '<p class="sw-muted">Sonnenstrom ab ' + fnum(cfg.recommend_pv_surplus_w / 1000, 1) + " kW Überschuss, Netzstrom " + (autark ? "nur bis " + fnum(cfg.autarkie_min_soc) + " % Ladestand" : fixp ? "bis " + fnum(cfg.recommend_price_ct, 1) + " ct" : "zur günstigsten Zeit") + '. <a href="index.php?tab=settings">Ändern</a></p>'));
     }
 
@@ -233,6 +242,14 @@
         + (gr ? '<div class="sw-bar"><i style="width:' + Math.max(0, Math.min(100, g15 / gr * 100)) + '%"></i></div>' : "")
         + (ch.spitzen ? '<h4>Bezugsspitzen der letzten Tage</h4><div class="sw-pch">' + ch.spitzen + '</div><p class="sw-muted">Tage ohne eigene Viertelstundenmessung zeigen die höchste Stunde.</p>' : "")
         + '<p class="sw-muted">' + ln.map(esc).join("<br>") + "</p>"));
+    }
+
+    if (val("ps_text")) {
+      add("geraete", card("Peak Shaving", '<div class="sw-signal' + (val("ps_modus") > 1 ? " on" : "") + '"><b>' + ["Kein Einsatz", "Reserve für Spitzen halten", "Leistungsspitze abdecken", "Teure Stunde abdecken"][val("ps_modus") || 0] + "</b><span>" + esc(val("ps_text")) + "</span></div>"
+        + (has("ps_grenze_kw") ? figs(val("ps_ersparnis_monat_eur") ? fig("Spart im Monat", "ps_ersparnis_monat_eur", 2, "€", "sw-exp") : "", fig("Bezugsgrenze", "ps_grenze_kw", 1, "kW"), fig("Speicher soll liefern", "ps_entladen_kw", 1, "kW"), fig("Reserve", "ps_reserve_kwh", 1, "kWh"), fig("Bedarf laut Plan", "ps_bedarf_kwh", 1, "kWh")) : "")
+        + (ch.peak ? "<h4>Ziel je Monat</h4>" + ch.peak : "")
+        + (has("ps_gehalten_proz") ? '<p class="sw-muted">Grenze in den letzten 30 Tagen an ' + fnum(val("ps_gehalten_proz")) + " % der Tage eingehalten.</p>" : "")
+        + '<p class="sw-muted"><a href="index.php?tab=settings">Grenze ändern</a></p>'));
     }
 
     if (has("ww_temp")) {
@@ -494,7 +511,9 @@
     var DEV = {
       Netz: ["Netzanschluss", grid(nf("limit_kw", "Max. Bezugsleistung (kW)", 0.5, "Leer = gemessener Wert" + (cs.grenze_loxone ? " (derzeit " + fnum(cs.grenze_loxone, 1) + " kW)" : "") + ".", "aus Messwert"), nf("limit_expensive_kw", "In teuren Stunden höchstens (kW)", 0.5, "Senkt den Vorschlag für den Lastmanager, wenn der Strom über dem Tagesschnitt liegt.", "aus")), ""],
       PV: ["PV-Anlage", cb("solcast_enabled", "Prognose von PV Solcast NG verwenden", "falls das Plugin installiert ist"), ""],
-      Speicher: ["Stromspeicher", grid(nameField("speicher_name", "Name"), nf("battery_kwh", "Kapazität (kWh)", 0.1, "", cs.batterie_kwh ? cs.batterie_kwh + " (ermittelt)" : "bitte eintragen"), nf("battery_min_soc", "Reserve (%)", 1, "Bleibt immer im Speicher.")) + cb("battery_grid_charge", "Darf mit günstigem Netzstrom geladen werden"),
+      Speicher: ["Stromspeicher", grid(nameField("speicher_name", "Name"), nf("battery_kwh", "Kapazität (kWh)", 0.1, "", cs.batterie_kwh ? cs.batterie_kwh + " (ermittelt)" : "bitte eintragen"), nf("battery_min_soc", "Reserve (%)", 1, "Bleibt immer im Speicher.")) + cb("battery_grid_charge", "Darf mit günstigem Netzstrom geladen werden")
+        + cb("peak_enabled", "Peak Shaving", "Der Speicher deckt Leistungsspitzen über der Grenze ab und hält dafür Energie zurück. Teure Stunden plant er nach dem Preis.")
+        + grid(nf("peak_kw", "Bezugsgrenze für Peak Shaving (kW)", 0.5, "Leer = automatisch: Das Plugin lernt für jeden Monat die tiefste Grenze, die an allen Tagen hält" + (cs.spitzen && cs.spitzen.length > 1 ? " (jetzt " + fnum(cs.spitzen[0].ziel, 1) + " kW, nächster Monat " + fnum(cs.spitzen[1].ziel, 1) + " kW)" : "") + ". Eine eigene Grenze gilt auch für das Laden der Autos.", "automatisch")),
         grid(nf("battery_kw", "Lade-/Entladeleistung (kW)", 0.5), nf("battery_wear_ct", "Abnutzung (ct je entladener kWh)", 0.5, "Verhindert Empfehlungen für winzige Preisunterschiede."))],
       Warmwasser: ["Warmwasser", cb("ww_enabled", "Als Energiespeicher einplanen") + grid(nameField("ww_name", "Name"), nf("ww_min", "Mindestens (°C)", 1), nf("ww_max", "Höchstens (°C)", 1, "So warm darf es mit günstigem Strom werden."), nf("ww_liter", "Inhalt (Liter)", 10)),
         grid(nf("ww_kw", "Stromaufnahme der Wärmepumpe (kW)", 0.1), nf("ww_cop", "Arbeitszahl (COP)", 0.1, "Wärme je kWh Strom; reiner Elektroboiler = 1."), nf("ww_patrone_kw", "E-Patrone (kW)", 0.5, "Für PV-Überschuss; leer = keine.", "keine"))],
@@ -561,10 +580,18 @@
       + '<div class="sw-btns"><button type="button" class="sw-btn" data-pv="1.4">1-phasig: ab 1,4 kW</button><button type="button" class="sw-btn" data-pv="4.1">3-phasig: ab 4,1 kW</button></div>'
       + '<p class="sw-muted">Überschuss = Einspeisung plus das, was die Autos gerade laden. 1,4 und 4,1 kW entsprechen 6 A, dem kleinsten Ladestrom der meisten Autos.</p></div>'));
     ladenSec.appendChild(el('<div class="sw-card sw-rule"><div class="sw-rulehead"><i>2</i><h3>Mit Netzstrom laden</h3><span class="sw-chip" id="r-pcchip"></span></div>'
-      + '<div id="r-aut"><p>Im Modus „Max. Autarkie“ kommt Netzstrom nur bis zu diesem Ladestand ins Auto, zu den günstigsten Stunden vor der Abfahrt. Den Rest lädt die Sonne.</p>' + grid(nf("autarkie_min_soc", "Mindestladestand (%)", 5)) + '</div><div id="r-kost"><p>Reicht die Sonne nicht, wird aus dem Netz geladen:</p><div class="sw-seg" role="radiogroup" aria-label="Netzstrom"><label><input type="radio" name="r-mode" value="plan"' + (fix ? "" : " checked") + '><span>zur günstigsten Zeit</span></label><label><input type="radio" name="r-mode" value="fix"' + (fix ? " checked" : "") + "><span>bis zu einem festen Preis</span></label></div>"
+      + '<div id="r-aut"><p>Im Modus „Max. Autarkie“ kommt Netzstrom nur bis zum Mindestladestand (unten) ins Auto, zu den günstigsten Stunden vor der Abfahrt. Den Rest lädt die Sonne.</p></div><div id="r-kost"><p>Reicht die Sonne nicht, wird aus dem Netz geladen:</p><div class="sw-seg" role="radiogroup" aria-label="Netzstrom"><label><input type="radio" name="r-mode" value="plan"' + (fix ? "" : " checked") + '><span>zur günstigsten Zeit</span></label><label><input type="radio" name="r-mode" value="fix"' + (fix ? " checked" : "") + "><span>bis zu einem festen Preis</span></label></div>"
       + '<div id="r-fix">' + slider("r-pc", pMin, pMax, 0.5, pWish, "ct", "Netzbezug bis") + "</div></div>"
       + '<div class="sw-hours" id="r-hours"></div><p id="r-pctext"></p><p class="sw-muted" id="r-pchint"></p></div>'));
-    ladenSec.appendChild(el('<div class="sw-card sw-rule"><div class="sw-rulehead"><i>3</i><h3>Fertig, wenn</h3></div>' + grid(nf("recommend_soc_target", "Ladeziel (%)", 5, "Darüber wird nicht mehr geladen. Meldet ein Auto sein eigenes Ladeziel (Einstellungen, Autos), gilt dieses."), tf("car_ready", "Abfahrt um (HH:MM)", "Bis dahin sucht der Ladeplan die günstigsten Stunden.")) + "</div>"));
+    ladenSec.appendChild(el('<div class="sw-card sw-rule"><div class="sw-rulehead"><i>3</i><h3>Fertig, wenn</h3></div>' + grid(nf("recommend_soc_target", "Ladeziel (%)", 5, "Darüber wird nicht mehr geladen. Meldet ein Auto sein eigenes Ladeziel (Einstellungen, Autos), gilt dieses."), tf("car_ready", "Abfahrt um (HH:MM)", "Bis dahin sucht der Ladeplan die günstigsten Stunden."),
+        field("Abfahrt am Wochenende (HH:MM)", '<input class="sw-input" data-cfg="car_ready_we" value="' + esc(c.car_ready_we || "") + '" placeholder="' + esc(c.car_ready) + '">', "Gilt auch an Feiertagen. Leer = wie an Werktagen."),
+        nf("autarkie_min_soc", "Mindestladestand (%)", 5, "So viel ist bis zur Abfahrt auf jeden Fall geladen. Darüber darf das Auto warten: bei max. Autarkie auf die Sonne, sonst auf die nächsten Nächte, wenn es die Monatsspitze (Peak Shaving, Leistungspreis) erhöhen würde. 100 = nie warten."))
+      + "<h4>Eigene Werte je Auto</h4>" + [1, 2].map(function (i) {
+        var n = NM["car" + i + "_name"] || "Auto " + i, own = c["car" + i + "_ready"] || c.car_ready;
+        return grid(field(n + ": Abfahrt um (HH:MM)", '<input class="sw-input" data-cfg="car' + i + '_ready" value="' + esc(c["car" + i + "_ready"] || "") + '" placeholder="' + esc(c.car_ready) + '">'),
+          field(n + ": Abfahrt am Wochenende", '<input class="sw-input" data-cfg="car' + i + '_ready_we" value="' + esc(c["car" + i + "_ready_we"] || "") + '" placeholder="' + esc(c.car_ready_we || own) + '">'),
+          nf("car" + i + "_min_soc", n + ": Mindestladestand (%)", 5, "", fnum(c.autarkie_min_soc)));
+      }).join("") + '<p class="sw-muted">Leer = wie oben. Vor einer langen Fahrt: Taste „Morgen voll“ in der Übersicht oder auf der App-Seite. Sie lädt das Auto einmalig bis zur nächsten Abfahrt auf 100 %, danach gilt wieder diese Einstellung.</p></div>'));
     ladenSec.appendChild(el(card("Mindestlaufzeiten", '<p class="sw-muted">So viele Stunden bleibt ein Gerät mindestens eingeplant, wenn es einmal gestartet ist. Schont Wärmepumpe und Ladetechnik.</p>'
       + grid(nf("lauf_auto_h", "Autos (h)", 1), nf("lauf_ww_h", "Warmwasser (h)", 1, "Höchstens so lange, wie der Speicher Wärme aufnehmen kann."), nf("lauf_heiz_h", "Heizung vorheizen (h)", 1), nf("lauf_geraete_h", "Geräte (h)", 1, "Laufzeit von Waschmaschine, Trockner und Geschirrspüler.")))));
     function num(id) { var x = parseFloat(String(form.querySelector("#" + id).value).replace(",", ".")); return isNaN(x) ? null : x; }
@@ -911,6 +938,16 @@
 
     if (STATE.config.advisor_enabled) {
       var stepRow = function (n, t, x) { return "<li><b>" + t + "</b><br>" + x + "</li>"; };
+      if (STATE.config.peak_enabled) frag.appendChild(el('<div class="sw-card"><h3>Peak Shaving mit dem Speicher</h3>'
+        + "<p>Das Plugin gibt alle 5 Minuten Grenze und Reserve vor. Loxone regelt dazwischen in Sekunden nach. Dafür muss Loxone die Entladeleistung deines Wechselrichters vorgeben können, zum Beispiel über Modbus.</p>"
+        + figs2([["Bezugsgrenze", "ps_grenze_kw"], ["Vorschlag Entladeleistung", "ps_entladen_kw"]])
+        + '<ol class="sw-steps">'
+        + stepRow(1, "Eingänge anlegen", "Vorlage oben neu importieren. Gebraucht werden <code>ps_grenze_kw</code>, <code>ps_modus</code>, <code>ps_reserve_proz</code> und <code>lebenszeichen</code>.")
+        + stepRow(2, "Entladeleistung berechnen", "Baustein <b>Formel</b> mit <code>MAX(0;MIN(I1+I2-I3;I4))</code>. I1 = Netzbezug in kW (Einspeisung negativ), I2 = Entladeleistung des Speichers in kW (Entladen positiv), I3 = <code>ps_grenze_kw</code>, I4 = höchste Entladeleistung.")
+        + stepRow(3, "Bei Reserve verwenden", "Ist <code>ps_modus</code> 1 oder 2, das Ergebnis an den Wechselrichter geben. Bei 0 und 3 darf der Speicher frei entladen.")
+        + stepRow(4, "Autos zuerst drosseln", "<code>lm_max_kw</code> an <b>MaxP</b> des Lastmanagers. So füllt der Speicher nicht die Autos.")
+        + stepRow(5, "Ausfall abfangen", "Bleibt <code>lebenszeichen</code> 20 Minuten gleich, den Wechselrichter wieder selbst regeln lassen.")
+        + '</ol><p class="sw-muted">Ohne Vorgabe der Entladeleistung hilft <code>em_min_soc_proz</code> am Energiemanager: Es hält die Reserve und gibt sie bei einer Spitze frei, reagiert aber nur alle 5 Minuten.</p></div>'));
       frag.appendChild(el('<div class="sw-card"><h3>Wallbox nach Ladeplan steuern</h3>'
         + "<p>So lädt das Auto mit Sonnenstrom und sonst nur in den geplanten günstigen Stunden. Die Schritte gelten für den Loxone-Baustein <b>Wallbox Manager</b>.</p>"
         + figs2([["Leistung laut Plan", "wb_eco_kw"], ["Obergrenze laut Plan", "wb_max_kw"]]) + (val("wb_grund") ? '<p class="sw-muted">Jetzt: ' + esc(val("wb_grund")) + ".</p>" : "")
@@ -920,7 +957,7 @@
         + stepRow(3, "Teures Laden auch im Modus „Priority“ verhindern", "Zweite <b>Formel</b> mit <code>MIN(I1;MAX(I2;I3))</code>. I1 = bisheriger Wert an Pmax (z. B. vom Lastmanager), I2 = Überschuss, I3 = <code>wb_max_kw</code>. Ausgang an <b>Pmax</b>.")
         + stepRow(4, "Taste „Sofort laden“ vorsehen", "Sie schaltet Pmax auf den bisherigen Wert zurück, zum Beispiel wenn das Auto früher weg muss oder ein Gast lädt.")
         + stepRow(5, "Ausfall abfangen", "<code>lebenszeichen</code> ändert sich alle 5 Minuten. Bleibt es 20 Minuten gleich, ebenfalls auf den bisherigen Wert zurückschalten.")
-        + '</ol><p class="sw-muted">Ohne Wallbox Manager kommt das Ergebnis aus Schritt 3 an den Eingang <b>Lm</b> des verwendeten Lademodus am Baustein Wallbox. Fehlen Preise, Messwerte oder ein Ladestand, sperrt das Plugin nichts.</p></div>'));
+        + '</ol>' + "<h4>Taste „Morgen voll“ im Haus</h4><p>Als Befehl bei EIN eines digitalen virtuellen Ausgangs. Das Feld „Befehl bei AUS“ bleibt leer, sonst schaltet das Loslassen gleich wieder aus.</p>" + (STATE.abfahrten || []).map(function (a) { return "<p>" + esc(a.name) + ': <code class="sw-wrap">' + esc(API_BASE + "?key=" + encodeURIComponent(((STATE.config || {}).key) || "") + "&ingest=voll" + a.i + "&value=1") + "</code></p>"; }).join("") + '<p class="sw-muted">Ohne Wallbox Manager kommt das Ergebnis aus Schritt 3 an den Eingang <b>Lm</b> des verwendeten Lademodus am Baustein Wallbox. Fehlen Preise, Messwerte oder ein Ladestand, sperrt das Plugin nichts.</p></div>'));
     }
 
     frag.querySelectorAll("[data-copy]").forEach(function (b) {

@@ -46,6 +46,8 @@ import lastmanager  # noqa: E402
 import loxone  # noqa: E402
 import meter  # noqa: E402
 import page  # noqa: E402
+import peak  # noqa: E402
+import peakmonat  # noqa: E402
 import prices  # noqa: E402
 import projekt  # noqa: E402
 import pv  # noqa: E402
@@ -100,8 +102,11 @@ SETBACK = os.path.join(DATADIR, "absenktest.json")         # blocks of the setba
 HOUSE = os.path.join(DATADIR, "haus.json")                  # hourly temperatures and how fast the house cools down
 METERS = os.path.join(DATADIR, "effizienz.json")            # electricity for hot water and heat of both, per day
 HOUSEHOLD = os.path.join(DATADIR, "haushalt.json")            # washing machine, dryer, dishwasher: kWh per day
+PEAKS = os.path.join(DATADIR, "peak.json")                     # monthly limit of the peak shaving and what was reached
+VERSION_PEAK = 2                                              # a new way of computing the months
 COMPARE = os.path.join(DATADIR, "fahrplan.json")            # the plan of every hour, to compare it with the measurement
 WATER = os.path.join(DATADIR, "warmwasser.json")            # hourly temperature of the hot water
+VOLL = os.path.join(DATADIR, "voll.json")                   # "Morgen voll": when it was pressed, per car
 LIVE_KEEP = os.path.join(DATADIR, "live.json")              # last value of each Loxone input (survives a reboot)
 HISTORY = os.path.join(DATADIR, "history.json")             # hourly consumption/production per day
 PRESENCE = os.path.join(DATADIR, "presence.json")           # hourly presence of persons and cars
@@ -135,6 +140,7 @@ DEFAULTS.update(vehicles.DEFAULTS)
 DEFAULTS.update(advisor.DEFAULTS)
 DEFAULTS.update(lastmanager.DEFAULTS)
 DEFAULTS.update(steuerung.DEFAULTS)
+DEFAULTS.update(peak.DEFAULTS)
 DEFAULTS.update(warmwasser.DEFAULTS)
 DEFAULTS.update(haus.DEFAULTS)
 DEFAULTS.update(absenktest.DEFAULTS)
@@ -259,7 +265,7 @@ def value_defs(cfg):
     if cfg.get("ww_enabled") or cfg.get("heiz_enabled"):
         out += effizienz.VALUES
     if cfg.get("advisor_enabled"):
-        out += advisor.defs(names) + steuerung.VALUES + (kosten.VALUES if cfg.get("price_enabled") and cfg.get("consumption_enabled") else [])
+        out += advisor.defs(names) + steuerung.VALUES + (peak.VALUES + peakmonat.VALUES if cfg.get("peak_enabled") else []) + (kosten.VALUES if cfg.get("price_enabled") and cfg.get("consumption_enabled") else [])
     if cfg.get("recommend_enabled"):
         out += recommend.RECOMMEND_VALUES
     return out + META_VALUES
@@ -401,10 +407,10 @@ def save(text):
         cfg["grid_override"] = clean_grid_override(new["grid_override"])
     if "consumption_enabled" in new:
         cfg["consumption_enabled"] = bool(new["consumption_enabled"])
-    for k in ("recommend_enabled", "advisor_enabled", "solcast_enabled", "grid_snap", "battery_grid_charge", "power_tariff", "spitze_planen", "ww_enabled", "heiz_enabled", "heiz_luft", "heiz_gelernt", "absenktest_enabled"):
+    for k in ("recommend_enabled", "advisor_enabled", "solcast_enabled", "grid_snap", "battery_grid_charge", "power_tariff", "spitze_planen", "peak_enabled", "ww_enabled", "heiz_enabled", "heiz_luft", "heiz_gelernt", "absenktest_enabled"):
         if k in new:
             cfg[k] = bool(new[k])
-    for k, (lo, hi) in dict(advisor.FLOATS, **fahrplan.FLOATS, **lastmanager.FLOATS, **steuerung.FLOATS, **warmwasser.FLOATS, **heizung.FLOATS, **haus.FLOATS, **rechnung.FLOATS, **{f: (0, 200) for f in vehicles.FLOATS}).items():
+    for k, (lo, hi) in dict(advisor.FLOATS, **fahrplan.FLOATS, **lastmanager.FLOATS, **steuerung.FLOATS, **peak.FLOATS, **warmwasser.FLOATS, **heizung.FLOATS, **haus.FLOATS, **rechnung.FLOATS, **{f: (0, 200) for f in vehicles.FLOATS}).items():
         if k in new:
             try:
                 x = float(str(new[k]).replace(",", "."))
@@ -422,6 +428,21 @@ def save(text):
         if prices.parse_hm(new["car_ready"]) is None:
             raise ValueError("Autos fertig bis: Uhrzeit als HH:MM angeben")
         cfg["car_ready"] = str(new["car_ready"]).strip()
+    for k in ("car1_ready", "car2_ready", "car_ready_we", "car1_ready_we", "car2_ready_we"):
+        if k in new:
+            x = str(new[k] or "").strip()
+            if x and prices.parse_hm(x) is None:
+                raise ValueError("%s, Abfahrt%s: Uhrzeit als HH:MM angeben" % (cfg.get(k[:4] + "_name") or "Autos", " am Wochenende" if k.endswith("_we") else ""))
+            cfg[k] = x
+    for i in (1, 2):
+        if "car%d_min_soc" % i in new:
+            try:
+                x = float(str(new["car%d_min_soc" % i] or 0).replace(",", "."))
+            except ValueError:
+                raise ValueError("%s, Mindestladestand: Zahl erwartet" % cfg["car%d_name" % i]) from None
+            if not 0 <= x <= 100:
+                raise ValueError("%s, Mindestladestand: 0 bis 100 %%" % cfg["car%d_name" % i])
+            cfg["car%d_min_soc" % i] = round(x)
     if "betriebsmodus" in new:
         if new["betriebsmodus"] not in ("kosten", "autarkie"):
             raise ValueError("Betriebsmodus: Auswahl ungültig")
@@ -684,6 +705,12 @@ def read_temperatures(cfg, last, hourly, minmax, now, force=False, since=None):
         try:
             store["station"].update(temperature.fetch(number, datetime.date.fromisoformat(since), datetime.date.fromisoformat(first) - datetime.timedelta(days=1)))
             store["ab"] = since
+        except temperature.TemperatureError as e:
+            LOG.warning("%s", e)
+    if number and len(store.get("klima") or {}) < 12 and (force or now - (store.get("klima_tag") or 0) > 86400):       # usual temperatures of every month, once
+        store["klima_tag"] = int(now)
+        try:
+            store["klima"] = peakmonat.climate(temperature.fetch(number, today - datetime.timedelta(days=3 * 365 + 2), today - datetime.timedelta(days=2)))
         except temperature.TemperatureError as e:
             LOG.warning("%s", e)
     if json.dumps(store, sort_keys=True) != before:
@@ -1050,6 +1077,46 @@ def presence_history(days, state, now):
     return out
 
 
+def peak_months(cfg, days, heat_h, temps, curve, offset, ahead, pv48, size, totals, limit, tarife, grid, now):
+    """how low the quarter-hour peak can get this month and the next ones, computed once a day -> rows for the page with "ziel", "eur" """
+    today = datetime.date.fromtimestamp(now)
+    book, store = read_json(PEAKS, {}) or {}, read_json(TEMPERATURES, {}) or {}
+    clima = {k: [x + offset for x in v] for k, v in (store.get("klima") or {}).items()}
+    usable, kw = size * (100 - float(cfg["battery_min_soc"])) / 100, float(cfg["battery_kw"])
+    cfg = dict(cfg, _voll={})                                      # one trip says nothing about the month
+    target = float(cfg.get("recommend_soc_target") or 80)
+    spare = round(sum(float(cfg.get("car%d_kwh" % i) or 0) * max(0.0, target - vehicles.min_soc(cfg, i)) / 100 for i in (1, 2)), 1)
+    bis = [min(peakmonat.ABENDS, *(vehicles.ready_at(cfg, i, free)[0] for i in (1, 2))) for free in (False, True)]
+    sign = [today.isoformat(), VERSION_PEAK, round(usable, 1), kw, cfg["betriebsmodus"], bool(cfg["battery_grid_charge"]), bool(clima), bool(ahead), bool(pv48), bool(curve), len(days) // 5, spare, bis]
+    if book.get("stand") != sign:
+        power = heizbedarf.power({"h": heat_h})
+        book.update(stand=sign, prognose=peakmonat.compute(days, heat_h, temps, curve, clima, ahead, pv48, usable, kw, lastmanager.quarter_factor(days, totals), power, today, limit,
+                                                           cfg["betriebsmodus"] != "autarkie", bool(cfg["battery_grid_charge"]), spare, bis))
+        write_json(PEAKS, book)
+    out = []
+    for i, m in enumerate(book.get("prognose") or []):
+        first = datetime.datetime.strptime(m["monat"] + "-01", "%Y-%m-%d")
+        g = prices.resolve_grid(tarife, cfg, datetime.datetime.fromtimestamp(now) if i == 0 else first)
+        g = g if g and g["leistung_eur_kw"] > 0 else None
+        m = dict(m, ziel=m["kw"], ohne=max(m["ohne"], m["kw"]) if m["grund"].startswith("das Laden") else m["ohne"])
+        done = [t["spitze"][0] for d, t in totals.items() if d[:7] == m["monat"] and t.get("spitze")]
+        if done:
+            m["erreicht"] = max(done)
+            if g and m["erreicht"] > m["ziel"]:                    # already paid for: lower brings nothing this month
+                m["ziel"] = round(m["erreicht"], 1)
+        mwst = float(cfg.get("bezug_mwst_pct") or 0)
+        m["eur"] = round(peak.saving(m["ohne"], m["ziel"], g, mwst), 2)
+        m["eur_andere"] = round(peak.saving(m["ohne"], max(m["andere"], m["ziel"] if done and g else 0), g, mwst), 2)
+        out.append(m)
+    return out
+
+
+def missing_fees(cfg):
+    """the all-in price is too low as long as the supplier's own charges are not entered"""
+    gone = [n for k, n in (("bezug_aufschlag_ct", "Aufschlag"), ("grundgebuehr_eur", "Grundgebühr")) if not float(cfg.get(k) or 0)]
+    return "%s deines Lieferanten: noch nicht eingetragen, siehe Einstellungen, Strompreis." % " und ".join(gone) if gone else ""
+
+
 def planning_price(tarife, cfg, grid, now):
     """Price of the quarter-hour peak for the plans -> (grid prices or None, valid from ("" = already billed)).
     Without a power price on today's bill the next known one keeps the peak small."""
@@ -1069,6 +1136,7 @@ def evaluate(cfg, last, values, now, force=False):
     t0, today = day_start(now), datetime.date.fromtimestamp(now)
     state, days, totals, basis = read_meter(cfg, last, now, read_sources(cfg, now))
     live = live_values(cfg, now)
+    cfg["_voll"] = vehicles.full(read_json(VOLL, {}), cfg, now)
     screed_state = house_state = None
     mvals, held, slow = measured(cfg, live, now)
     values.update(mvals)
@@ -1149,6 +1217,11 @@ def evaluate(cfg, last, values, now, force=False):
     # plan for battery and cars within the power limit
     size, plan, rows = battery_size(cfg, days), {}, []
     lauf, course = kept.setdefault("lauf", {}), []
+    months, shave = [], None
+    if size and cfg.get("consumption_enabled"):
+        local = {d: t for d, t in here.items()}
+        ahead = {d: sum(x) / 2 for d, x in minmax.items() if d >= today.isoformat()}
+        months = peak_months(cfg, days, warm.get("h") or {}, local, curve, offset, ahead, pv_hours, size, totals, limit, tarife, grid, now)
     if cfg.get("advisor_enabled") and series and hours:
         rows = advisor.build_hours([r for r in series if r["ts"] >= t0], pv_plan, hours["base"], t0, now)
         lift = (hours.get("spitzen") or 1.0) * lastmanager.quarter_factor(days, totals)      # mean of the hour -> highest quarter
@@ -1157,9 +1230,11 @@ def evaluate(cfg, last, values, now, force=False):
             rows = advisor.autark(rows)
         month = [t["spitze"][0] for d, t in totals.items() if d[:7] == today.isoformat()[:7] and t.get("spitze")]
         pgrid, pfrom = planning_price(tarife, cfg, grid, now)
+        if cfg.get("peak_enabled") and (cfg.get("peak_kw") or months):
+            shave = {"kw": float(cfg.get("peak_kw") or 0) or months[0]["ziel"], "fest": bool(cfg.get("peak_kw"))}
         peak_ct = (lambda kw: lastmanager.power_cost(kw, pgrid, float(cfg.get("bezug_mwst_pct") or 0)) * 100) if pgrid else 0.0
         avals, tips, plan = advisor.compute(rows, values.get("batterie_soc") if values["daten_ok"] else None, size, cars, names, cfg, now,
-                                            limit, peak_ct, max(month) if month else None, not pfrom, lauf)
+                                            limit, peak_ct, max(month) if month else None, not pfrom, lauf, shave)
         values.update(avals)
         if plan.get("platz"):
             rows = [dict(r, platz=plan["platz"][r["ts"]]) for r in rows]
@@ -1277,7 +1352,8 @@ def evaluate(cfg, last, values, now, force=False):
         if saves:
             wvals["plan_ersparnis_eur"] = round(sum(saves.values()), 2)
         pics["fahrplan"] = fahrplan.overview(rows, plan, planned["zeilen"], lanes, zones, now, limit, saves,
-                                            "Er hält die Viertelstundenspitze klein, bezahlt wird sie bei dir aber noch nicht. Abschalten: Einstellungen, Strompreis, Leistungspreis und Niedertarif." if cfg.get("spitze_planen") and not cfg.get("power_tariff") else "")
+                                            "Er hält die Viertelstundenspitze klein, bezahlt wird sie bei dir aber noch nicht. Abschalten: Einstellungen, Strompreis, Leistungspreis und Niedertarif." if cfg.get("spitze_planen") and not cfg.get("power_tariff") else "",
+                                            12 * (values.get("fixkosten_monat_eur") or 0.0) / 365, missing_fees(cfg))
         pics["fahrplan_detail"] = fahrplan.chart(rows, lanes, plan, zones, now, limits)
         values.update(wvals)
         best = next(r for r in weighed["zeilen"] if r["beste"])
@@ -1295,13 +1371,27 @@ def evaluate(cfg, last, values, now, force=False):
     pics["kosten"] = charts.cost_chart(kosten.days(totals, kept.get("kosten") or {}, today))
     pics["fluss"] = charts.flow_chart(values, cfg)
     if cfg.get("advisor_enabled"):
+        if cfg.get("peak_enabled"):
+            values.update(peak.live(cfg, values, plan, size or 1))
+            if months:
+                m, book = months[0], read_json(PEAKS, {}) or {}
+                before_p = json.dumps(book, sort_keys=True)
+                kept_share = peakmonat.note(book, today, values.get("ps_grenze_kw"), totals)
+                if json.dumps(book, sort_keys=True) != before_p:
+                    write_json(PEAKS, book)
+                values.update(ps_monat_kw=m["ziel"], ps_folgemonat_kw=months[1]["ziel"], ps_ohne_kw=m["ohne"], ps_monat_text=peakmonat.explain(months, cfg["betriebsmodus"]))
+                if kept_share is not None:
+                    values["ps_gehalten_proz"] = kept_share
+                if m.get("eur"):
+                    values["ps_ersparnis_monat_eur"] = m["eur"]
+                pics["peak"] = peakmonat.table(months, values["ps_monat_text"])
         values.update(steuerung.compute(cfg, values, limit, plan, hours, pv_plan, now))
         # a car that is known but does not report its level must not be locked out
         blind = any("auto%d_bedarf_kwh" % i not in values and values.get("auto%d_zuhause" % i) != 0 and (live.get("soc%d" % i) or "auto%d_zuhause" % i in values) for i in (1, 2))
         values.update(steuerung.wallbox(cfg, values, limit, plan, rows, blind, now))
     values.update(speicher.compute(storage(cfg, values, size)))
     if status is not None:
-        status.update(batterie_kwh=size, namen=[names[1], names[2]], solcast=bool(solcast), station=cfg.get("grid_area") in temperature.STATIONS)
+        status.update(batterie_kwh=size, spitzen=months and months[:2], namen=[names[1], names[2]], solcast=bool(solcast), station=cfg.get("grid_area") in temperature.STATIONS)
     called = quellen.namen(cfg)
     pics["ersparnis"] = charts.saving_table(kosten.month(totals, today, {"autos": "Autos", "wwpower": label_ww(cfg), "wp1": called["wp1_name"], "wp2": called["wp2_name"]}))
     return pics, ltips + tips, dict(status or {}, rechnung=bdetails, abwaegung=weighed, planung=planned, vergleich=done, heizkurve={"fehler": warm.get("fehler") or "", "loxone": bool(warm.get("bis")), "estrich": screed_state, "haus": house_state} if heat_on else None, zonen=zones, gesehen=seen, eingaenge=live, ladeplan=sorted(t for t, kw in (plan.get("auto_kw") or {}).items() if kw > 0), quellenfehler=dict((read_json(SOURCES, {}) or {}).get("errors") or {}, **((read_json(BLOCKS, {}) or {}).get("errors") or {})), grenze_loxone=held("limit", 90 * 86400))
@@ -1461,6 +1551,19 @@ def udp_all():
     return {"ok": True, "count": (read_json(UDP_SENT, {}) or {}).get("count") or 0, "port": cfg["udp_port"], "host": udp.target_host(LBHOME, cfg["udp_ms"])}
 
 
+def full_car(car, on):
+    """Button "Morgen voll" on the pages or in Loxone: counts for the next departure of this car, then everything is as before"""
+    if car not in ("1", "2"):
+        raise ValueError("Auto 1 oder 2 erwartet")
+    with Lock():
+        book = read_json(VOLL, {}) or {}
+        book.pop(car, None)
+        if on:
+            book[car] = int(time.time())
+        write_json(VOLL, book)
+    return update()
+
+
 def update(force=False, send=mqtt_send, now=None):
     now = int(now or time.time())
     with Lock():
@@ -1489,7 +1592,7 @@ def update(force=False, send=mqtt_send, now=None):
         udp_publish(cfg, values, now)
         write_json(VALUES, {"ts": now, "values": values, "mqtt_error": err, "consumption": status, "charts": pics, "advice": tips})
         labels = {k: la for k, la, u, n in value_defs(cfg)}
-        write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips, dict(quellen.namen(cfg), ww_name=label_ww(cfg)), status.get("rechnung"), status.get("abwaegung"), status.get("zonen"), status.get("planung"), status.get("vergleich"), speicher.html(storage(cfg, values, status.get("batterie_kwh")))))
+        write_file(PAGE, page.render(values, status["gesehen"], now, "", labels, pics, tips, dict(quellen.namen(cfg), ww_name=label_ww(cfg), **{"car%d_name" % i: n for i, n in car_names(cfg).items()}), status.get("rechnung"), status.get("abwaegung"), status.get("zonen"), status.get("planung"), status.get("vergleich"), speicher.html(storage(cfg, values, status.get("batterie_kwh")))))
     return {"ok": True, "error": last.get("prices_error") or "" if force else ""}
 
 
@@ -1527,6 +1630,7 @@ def state():
             "quellen": [{"key": k, "geraet": d, "label": la, "unit": u, "typ": quellen.typ(cfg, k), "plugin": quellen.STANDARD.get(k) == "stellantis", "nur": k in quellen.NUR_BAUSTEIN, "summe": k not in quellen.EINZELN}
                         for k, d, la, u in quellen.labels(cfg, names)],
             "speicher": speicher.html(storage(cfg, st.get("values") or {}, (st.get("consumption") or {}).get("batterie_kwh"))),
+            "abfahrten": page.departures(st.get("values") or {}, {"car%d_name" % i: n for i, n in names.items()}),
             "kacheln": page.tiles(st.get("values") or {}, dict(quellen.namen(cfg), ww_name=label_ww(cfg))),
             "udp": {"empfohlen": list(udp.RECOMMENDED), "schnell": list(udp.FLOW_KEYS), "ms": {n: m for n, m in udp.miniservers(LBHOME).items() if m["ip"]}, "sent": sent.get("sent") or 0, "error": (sent.get("error") or "") if cfg["udp_enabled"] else ""},
             "ts": st.get("ts") or 0, "now": int(time.time())}
@@ -1584,7 +1688,7 @@ def main():
     args = dict(a[2:].split("=", 1) for a in sys.argv[2:] if a.startswith("--") and "=" in a)
     setup_log()
     try:
-        if action in ("cron", "refresh", "sample", "live") and upgrading(time.time()):
+        if action in ("cron", "refresh", "sample", "live", "voll") and upgrading(time.time()):
             r = {"ok": False, "error": "Das Plugin wird gerade aktualisiert"}
         elif action in ("cron", "refresh"):
             r = update(force=action == "refresh")
@@ -1592,6 +1696,8 @@ def main():
             with Lock():
                 save(sys.stdin.buffer.read().decode("utf-8"))
             r = {"ok": True}
+        elif action == "voll":
+            r = full_car(args.get("car", ""), args.get("ein") == "1")
         elif action == "state":
             r = state()
         elif action == "live":

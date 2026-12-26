@@ -36,6 +36,8 @@ import loxone  # noqa: E402
 import suche  # noqa: E402
 import meter  # noqa: E402
 import page  # noqa: E402
+import peak  # noqa: E402
+import peakmonat  # noqa: E402
 import prices  # noqa: E402
 import projekt  # noqa: E402
 import pv  # noqa: E402
@@ -1025,7 +1027,7 @@ def test_save_state_template():
     raw = json.load(open(solarweb.CONFIG, encoding="utf-8"))
     check(raw["schema"] == 3 and raw["quellen"] == {"pv": {"typ": "aus"}} and not [k for k in raw if k.startswith("_") or k in ("user", "password", "pv_id")], "config file is clean")
     check(solarweb.save("{}")["key"] == cfg["key"], "key kept")
-    for bad in ({"topic": "a b"}, {"battery_kw": "x"}, {"battery_min_soc": 99}, {"car_ready": "25:00"}, {"ww_min": 60, "ww_max": 55}, {"betriebsmodus": "x"}, {"anbieter": "gibtsnicht"}, {"rechnung_monat_start": 13}, {"autarkie_min_soc": 101}, {"limit_kw": -1}, {"grid_area": "gibtsnicht"}, {"quellen": {"pv": {"typ": "x"}}}):
+    for bad in ({"topic": "a b"}, {"battery_kw": "x"}, {"battery_min_soc": 99}, {"car_ready": "25:00"}, {"ww_min": 60, "ww_max": 55}, {"betriebsmodus": "x"}, {"anbieter": "gibtsnicht"}, {"rechnung_monat_start": 13}, {"autarkie_min_soc": 101}, {"car1_min_soc": 101}, {"car2_ready": "7 Uhr"}, {"car_ready_we": "9 Uhr"}, {"car1_ready_we": "25:00"}, {"limit_kw": -1}, {"grid_area": "gibtsnicht"}, {"quellen": {"pv": {"typ": "x"}}}):
         try:
             solarweb.save(json.dumps(bad))
             check(False, "save should reject %s" % bad)
@@ -1092,7 +1094,7 @@ def test_everything_together():
             check(solarweb.update(send=lambda m: "", now=now - 3600 + i + 60)["ok"], "update %d" % i)
         solarweb.update(send=lambda m: "", now=now)
         check(sum(1 for c in net.calls if c < now - 390 * 86400) == 1 and len(net.calls) == 14, "price history and the last 13 months loaded once: %d" % len(net.calls))
-        check(len(net.temp) == 1 and net.temp[0][0] == 56, "temperatures loaded once, station of the grid area")
+        check(len(net.temp) == 2 and {x[0] for x in net.temp} == {56} and (net.temp[1][2] - net.temp[1][1]).days > 1000, "temperatures and the usual ones of three years loaded once, station of the grid area")
         st = solarweb.state()
         v = st["values"]
         check(v["daten_ok"] == 1 and v["pv_w"] == 1000 and v["batterie_w"] == 500 and v["batterie_soc"] == 60, "live values")
@@ -1851,6 +1853,160 @@ def test_first_things_first():
     check(h.index("ZU TEUER") < h.index("Energiefluss") < h.index("Stromkosten</h2>") < h.index("TIPP") and h.index("TIPP") < h.index("LANGSAM") and h.count("ZU TEUER") == 1, "urgent warnings on top, once")
     check("A&lt;b&gt;" in h and "0,50 €" in h and charts.saving_table(None) == "", "saving table")
     check('data-at="' in charts.bill_chart([{"monat": "2026-%02d" % m, "name": "M", "summe": 50.0, "erloes": 1.0, "gemessen": 0} for m in (1, 2, 3)], "2026-02"), "bill starts at this month")
+
+
+def test_peak():
+    n, day = D(2026, 12, 16, 0).timestamp(), date(2026, 12, 16)
+    cfg = dict(advisor.DEFAULTS, **peak.DEFAULTS)
+    check(abs(peak.saving(8, 5, {"leistung_eur_kw": 2}, 20) - 7.2) < 1e-6 and peak.saving(4, 5, {"leistung_eur_kw": 2}, 20) == 0 and peak.saving(8, 5, None, 20) == 0, "saving of the power price")
+    seen = peak.house({"2026-12-10": {"load": [1.0] * 10 + [5.0, 12.0, 6.0] + [1.0] * 8 + [4.0, 1.0, 1.0], "n": 288}}, day)[0]
+    check(max(seen[:20]) <= 2.0 and seen[21] == 4.0, "charging without a meter is left out, also its first and last hour: %s" % seen)
+    # flat price: normal operation would empty the battery before the peak
+    def rows(top=6.0, price=30):
+        r = _hours([price] * 15)
+        for h in r:
+            h["spitze"] = h["load"]
+        r[12].update(load=4.0, spitze=top)
+        return r
+    base = advisor.compute(rows(), 40, 12.5, {}, {}, cfg, n)
+    v, tips, p = advisor.compute(rows(), 40, 12.5, {}, {}, cfg, n, shave={"kw": 3.0, "fest": True})
+    check(base[0]["speicher_modus"] == 0 and "ps" not in base[2], "without peak shaving nothing changes")
+    ps = p["ps"]
+    check(abs(ps["bedarf"] - 1.0) < 1e-6 and ps["fehlt"] < 0.01 and abs(ps["reserve"] - 1.0) < 1e-6 and ps["kw"] == 3.0, "energy kept for the peak: %s" % ps)
+    check(p["last_kw"][rows()[12]["ts"]] == 3.0 and base[2]["last_kw"][rows()[12]["ts"]] == 6.0, "peak in the plan cut")
+    check(v["speicher_vorteil_ct"] < 50, "penalty is not shown as money: %s" % v["speicher_vorteil_ct"])
+    check(any(t["art"] == "peak" and "mit Speicher höchstens 3,0 kW" in t["text"] for t in tips), "tip: %s" % tips)
+    # empty battery: charged before, or honest when that is not allowed
+    p = advisor.compute(rows(), 20, 12.5, {}, {}, cfg, n, shave={"kw": 3.0, "fest": True})[2]
+    check(p["ps"]["fehlt"] < 0.01 and max(p["last_kw"].values()) <= 3.0 + 1e-6, "charged in time and below the limit: %s" % p["last_kw"])
+    v, tips, p = advisor.compute(rows(), 20, 12.5, {}, {}, dict(cfg, battery_grid_charge=False), n, shave={"kw": 3.0, "fest": True})
+    check(p["ps"]["fehlt"] > 0.9 and p["last_kw"][rows()[12]["ts"]] == 6.0 and any("fehlen" in t["text"] for t in tips), "not covered -> the peak stays: %s" % p["ps"])
+    check("ps" not in advisor.compute(rows(), None, 12.5, {}, {}, cfg, n, shave={"kw": 3.0, "fest": True})[2], "no level -> no peak shaving")
+    p = advisor.compute(rows(9.0), 60, 12.5, {}, {}, cfg, n, shave={"kw": 3.0, "fest": True})[2]
+    check(p["last_kw"][rows()[12]["ts"]] == 4.0, "more than the battery can deliver: %s" % p["last_kw"])
+    # cars keep below a fixed limit
+    p = advisor.compute(rows(), 60, 12.5, {"auto1_bedarf_kwh": 6.0}, {1: "A"}, cfg, n, shave={"kw": 3.0, "fest": True})[2]
+    check(max(p["auto_kw"].values()) <= 2.0 + 1e-6 and max(p["last_kw"].values()) <= 3.0 + 1e-6, "cars below the limit: %s" % p["auto_kw"])
+    # the limit of the month: cars wait when they have enough and the peak costs money
+    want = lambda soc, billed, cfg_n=n, **more: advisor.compute(rows(), 60, 12.5, {"auto1_bedarf_kwh": 30.0, "soc_auto1_proz": soc}, {1: "A"}, dict(cfg, **more), cfg_n, 11, 500.0, None, billed, shave={"kw": 3.0, "fest": False})  # noqa: E731
+    v, tips, p = want(60, True)
+    check(max(p["last_kw"].values()) <= 3.0 + 1e-6 and p["ps"]["kw"] == 3.0 and any("nächsten Nächten" in t["text"] for t in tips), "charged over several nights: %s" % p["auto_kw"])
+    check(want(20, True, car1_min_soc=70)[2]["ps"]["kw"] > 3.5 and want(60, False)[2]["ps"]["kw"] > 3.5, "empty car or no power price: the car comes first")
+    check("statt 3,0 kW, damit die Autos" in peak.live(cfg, {}, {"ps": want(20, False)[2]["ps"]}, 12.5)["ps_text"], "explained")
+    # every car its own minimum level and departure
+    a, b, c = want(60, True)[0], want(60, True, car1_min_soc=75)[0], want(60, True, car1_min_soc=100)[0]
+    check(a["auto1_abfahrt_proz"] < 74 and b["auto1_abfahrt_proz"] >= 75 and c["auto1_abfahrt_proz"] == 80, "minimum level is reached by the departure: %s %s %s" % (a["auto1_abfahrt_proz"], b["auto1_abfahrt_proz"], c["auto1_abfahrt_proz"]))
+    late = want(60, True, car1_ready="11:00")
+    check(late[0]["auto1_abfahrt"] == "11:00" and late[0]["auto1_abfahrt_proz"] > a["auto1_abfahrt_proz"] and a["auto1_abfahrt"] == "07:00", "later departure, more hours: %s" % late[0]["auto1_abfahrt_proz"])
+    two = advisor.compute(rows(), None, None, {"auto1_bedarf_kwh": 10.0, "auto2_bedarf_kwh": 10.0}, {1: "A", 2: "B"}, dict(cfg, car1_ready="03:00", car2_ready="09:00", car_kw=3), n)[2]
+    check(max(two["auto_h"][1]) < n + 3 * 3600 and two["fertig"][2] - two["fertig"][1] == 6 * 3600, "two departures: %s" % two["auto_h"])
+    # weekend, public holidays and "Morgen voll"
+    at = lambda *x: D(*x).timestamp()  # noqa: E731
+    we = {"car_ready": "07:00", "car_ready_we": "09:30", "car2_ready": "06:00", "car2_ready_we": "11:00"}
+    dep = lambda i, *x, **k: D.fromtimestamp(vehicles.departure(dict(we, **k), i, at(*x))).strftime("%d %H:%M")  # noqa: E731
+    check([dep(1, 2027, 1, 15, 5, 0), dep(1, 2027, 1, 15, 20, 0), dep(2, 2027, 1, 15, 20, 0), dep(1, 2027, 1, 17, 20, 0), dep(2, 2027, 1, 17, 20, 0)] == ["15 07:00", "16 09:30", "16 11:00", "18 07:00", "18 06:00"], "own times at the weekend")
+    check(dep(1, 2027, 1, 5, 20, 0) == "06 09:30" and dep(1, 2027, 1, 15, 20, 0, car_ready_we="") == "16 07:00" and dep(2, 2027, 1, 15, 20, 0, car2_ready_we="") == "16 09:30", "public holiday, empty = as on workdays")
+    press = {"1": at(2027, 1, 14, 20, 0)}
+    check(vehicles.full(press, we, at(2027, 1, 15, 6, 30)) == {1: at(2027, 1, 15, 7, 0)} and vehicles.full(press, we, at(2027, 1, 15, 7, 1)) == {} and vehicles.full(None, we, n) == {}, "counts for one departure, also in its last hour")
+    on = dict(cfg, _voll={1: n + 9 * 3600})
+    v = vehicles.compute({"soc1": {"v": 60, "ts": n}}, {}, on, n)[0]
+    check(v["auto1_ziel_proz"] == 100 and v["auto1_voll"] == 1 and vehicles.min_soc(on, 1) == 100 and vehicles.departure(on, 1, n + 8.5 * 3600) == n + 9 * 3600, "full means 100 percent: %s" % v)
+    check(vehicles.compute({"soc1": {"v": 60, "ts": n}, "ziel1": {"v": 80, "ts": n}}, {}, on, n)[0]["auto1_ziel_proz"] == 80, "the limit set in the car stays")
+    text = page.departures(dict(v, auto1_ziel_proz=80), {"car1_name": "A<b>"})[0]["text"]
+    check("auf 80 % geladen. Mehr" in text and "A&lt;b&gt;" in page.recommend_card(dict(v, laden_empfehlung=0), {"car1_name": "A<b>"}) and 'aria-pressed="true"' in page.recommend_card(dict(v, laden_empfehlung=0)), "button and hint: " + text)
+    fix = {"recommend_enabled": True, "recommend_price_mode": "fix", "recommend_price_ct": 5}
+    vals = {"gesamt_ct": 20.0, "soc_auto1_proz": 60, "auto1_ziel_proz": 100, "auto1_laden_jetzt": 1}
+    check(recommend.compute(vals, fix)["laden_jetzt"] == 0 and recommend.compute(vals, dict(fix, _voll={1: 1}))["laden_jetzt"] == 1 and recommend.compute(vals, dict(fix, _voll={1: 1}, betriebsmodus="autarkie"))["laden_jetzt"] == 1, "full car follows its plan")
+    p = advisor.plan_car(rows(), 4.0, 3.0, n + 7 * 3600, 9.0, {n: 2.0}, own={n: 2.0})[0]
+    check(p[n] <= 1.0 + 1e-6, "never more than the wallbox can: %s" % p)
+    check(vehicles.min_soc({"autarkie_min_soc": 40, "car2_min_soc": 60}, 1) == 40 and vehicles.min_soc({"autarkie_min_soc": 40, "car2_min_soc": 60}, 2) == 60, "common value unless set")
+    # live
+    plan = lambda **k: {"ps": dict({"kw": 3.0, "fest": True, "bedarf": 1.0, "reserve": 1.0, "text": "", "teuer": "", "teuer_jetzt": False}, **k)}  # noqa: E731
+    now = {"daten_ok": 1, "batterie_soc": 60, "bezug_w": 4000, "einspeisung_w": 0, "batterie_w": -1000, "speicher_modus": 0}
+    q = plan()
+    v = peak.live(cfg, now, q, 12.5)
+    check((v["ps_modus"], v["ps_entladen_kw"], v["ps_reserve_proz"]) == (2, 2.0, 28), "peak now, own delivery counted: %s" % v)
+    e = steuerung.compute(cfg, dict(now, **v), 11, dict(q, modus=1, ziel_soc=60), None, None, T0)
+    check(e["em_min_soc_proz"] == 20 and "Leistungsspitze" in e["em_grund"], "peak releases the battery: %s" % e)
+    v = peak.live(cfg, dict(now, autos_kw=4.5), plan(), 12.5)
+    check(v["ps_entladen_kw"] == 0.5 and "Autos drosseln" in v["ps_text"], "battery does not fill the cars: %s" % v)
+    low, q = dict(now, bezug_w=1000, batterie_w=0, batterie_soc=27), plan()
+    v = peak.live(cfg, low, q, 12.5)
+    e = steuerung.compute(cfg, dict(low, **v), 11, dict(q, modus=0), None, None, T0)
+    check((v["ps_modus"], v["ps_entladen_kw"], e["em_min_soc_proz"]) == (1, 0, 27), "reserve held, never charged for it: %s %s" % (v, e))
+    v = peak.live(cfg, dict(now, bezug_w=1500, batterie_w=0), plan(teuer_jetzt=True, reserve=0.0), 12.5)
+    check((v["ps_modus"], v["ps_entladen_kw"]) == (3, 1.5), "dear hour: %s" % v)
+    v = peak.live(cfg, dict(now, batterie_soc=20, batterie_w=0), plan(), 12.5)
+    check(v["ps_modus"] != 2 and "4,0 kW über der Grenze von 3,0 kW, der Speicher ist leer" in v["ps_text"], "empty battery cannot help: %s" % v)
+    check(peak.live(cfg, dict(now, daten_ok=0), plan(), 12.5)["ps_entladen_kw"] == 0 and "ps_grenze_kw" not in peak.live(cfg, now, {}, 12.5), "stale data or no plan")
+    defs = {d[0] for d in peak.VALUES}
+    check(set(v) <= defs and "Peak Shaving" in page.storage_card(dict(v, ps_ersparnis_monat_eur=4.2)), "values are defined and shown")
+
+
+def test_peak_month():
+    day = date(2026, 12, 16)
+    quiet = lambda top=1.0, heat=0.0, sun=0.0, car=0.0: {"rest": [1.0] * 18 + [top] + [1.0] * 5, "heiz": [heat / 24] * 24, "pv": [0.0] * 10 + [sun / 4] * 4 + [0.0] * 10, "auto": car, "art": "ein Tag wie der x", "temp": 0.0}  # noqa: E731
+    low = lambda days, usable=10, kw=5, **k: round(peakmonat.lowest(days, usable, kw, 1.0, **k)[0], 1)  # noqa: E731
+    check(low([quiet(6.0)] * 5) < 2.0, "charged from the grid below the limit: %s" % low([quiet(6.0)] * 5))
+    check(low([quiet(6.0)] * 5, kw=2) == 4.0, "power of the battery")
+    check(low([quiet(6.0)] * 5, usable=1) == 5.0, "size of the battery: %s" % low([quiet(6.0)] * 5, usable=1))
+    check(low([quiet(2.0)] * 20 + [quiet(9.0)]) == 4.0, "one day decides the month")
+    # mode of operation: only sunshine
+    check(low([quiet(6.0)] * 5, grid=False) > 5.5 and low([quiet(6.0, sun=60.0)] * 5, grid=False) < 3.0, "self-sufficiency depends on the sun: %s" % low([quiet(6.0)] * 5, grid=False))
+    check(low([quiet(6.0, heat=48.0)] * 5) > low([quiet(6.0)] * 5) + 1.5, "heating raises the limit")
+    check(low([quiet(6.0, car=30.0)] * 5, cars=True) > low([quiet(6.0)] * 5, cars=True) + 0.5, "cars need power at night")
+    check(low([quiet(1.0, heat=0)] * 3 + [dict(quiet(1.0), heiz=[0.0] * 18 + [4.0] + [0.0] * 5)] * 3, usable=0.5, shift=True) < 4.0, "short pause of the heating")
+    check(abs(sum(peakmonat.heat_day([1.0, 0.0] * 12, 30, 2.0)) - 30) < 1e-6 and max(peakmonat.heat_day([1.0, 0.0] * 12, 30, 2.0)) <= 2 and sum(peakmonat.heat_day([1.0, 0.0] * 12, 6, 2.0)) == 6, "heating profile")
+    check(1.0 < peakmonat.sun(date(2026, 1, 25)) / peakmonat.sun(date(2026, 12, 21)) < 1.5 and peakmonat.sun(date(2026, 6, 21)) > 3 * peakmonat.sun(date(2026, 12, 21)), "sun")
+    heavy = [quiet(1.0, car=40.0 if i % 4 == 0 else 0.0) for i in range(12)]
+    check(low(heavy, cars=True, window=1) > low(heavy, cars=True, window=4) + 1 and low(heavy, cars=True, window=2, bis=5) > low(heavy, cars=True, window=2, bis=9), "waiting cars and a late departure lower the peak")
+    check(low([dict(d, frei=True) for d in heavy], cars=True, window=2, bis=(5, 9)) == low(heavy, cars=True, window=2, bis=9) and low(heavy, cars=True, window=2, bis=(5, 9)) == low(heavy, cars=True, window=2, bis=5), "own hours on free days")
+    c = peakmonat.climate({"%d-01-%02d" % (y, d): float(d % 10) - (y - 2024) for y in (2024, 2025) for d in range(1, 32)})
+    check(c["01"][1] == -0.5, "usual coldest day: %s" % c)
+    # whole computation
+    days = {"2026-12-%02d" % i: {"load": [1.5] * 17 + [6.0, 12.0] + [1.5] * 5, "pv": [0.0] * 24, "n": 288, "geraete": {"autos": {"n": 288, "h": [0.0] * 18 + [10.5] + [0.0] * 5}}} for i in range(1, 16)}
+    heat = {d: [0.5] * 24 for d in days}
+    curve, temps = {"k": 1.0, "g": 15.0, "b": 0.0}, {d: 3.0 for d in days}
+    clima = {"12": [3.0, -2.0], "01": [-2.0, -12.0], "02": [8.0, 3.0]}
+    args = (days, heat, temps, curve, clima, {}, None, 10, 5, 1.0, 3.0, day)
+    r = peakmonat.compute(*args)
+    check([x["monat"] for x in r] == ["2026-12", "2027-01", "2027-02"] and r[1]["kw"] > r[0]["kw"] > r[2]["kw"], "every month its own limit, higher when cold: %s" % r)
+    check(r[1]["andere"] > r[1]["kw"] and peakmonat.compute(*args, grid=False)[1]["kw"] == r[1]["andere"], "both modes compared: %s" % r[1])
+    check(peakmonat.compute({}, heat, temps, curve, clima, {}, None, 10, 5, 1.0, 3.0, day) == [] and peakmonat.compute(*args[:7], 0, *args[8:]) == [], "learning or no battery")
+    ahead = {"2026-12-%02d" % i: -20.0 for i in range(16, 20)}
+    f = peakmonat.compute(*args[:5], ahead, *args[6:])
+    check(f[0]["kw"] > r[0]["kw"] and f[0]["haus"] > r[0]["haus"] and f[0]["temp"] == -20 and f[1]["kw"] == r[1]["kw"], "cold forecast counts for this month: %s" % f[0])
+    check(peakmonat.compute(*args[:5], {}, [5.0] * 48, *args[7:]) != [], "forecast of the sun without temperatures")
+    m = [dict(x, ziel=x["kw"], eur=2.5, eur_andere=1.0) for x in r]
+    t = peakmonat.explain(m, "kosten")
+    check("Jänner 2027" in t and "Max. Autarkie" in t and "kostet 1,50 €" in t, "explained: %s" % t)
+    check("nächste Monat" in peakmonat.explain([dict(m[0], ziel=9.0)] + m[1:], "kosten"), "peak already reached")
+    check(peakmonat.table(m, "<x>").count("<tr>") == 4 and "&lt;x&gt;" in peakmonat.table(m, "<x>"), "table")
+    book, tot = {}, {}
+    for i in range(1, 6):
+        tot["2026-12-%02d" % i] = {"spitze": [4.0 if i < 4 else 7.0, "18:00"]}
+        share = peakmonat.note(book, date(2026, 12, i), 4.0, tot)
+    check(share == 75 and book["monate"] == {"2026-12": 4.0}, "kept on 3 of 4 days: %s" % share)
+    # self-sufficiency keeps what the next peak needs
+    h = [dict(x, muss=2.0 if i == 10 else 0.0) for i, x in enumerate(_hours([30] * 12))]
+    a, b = advisor.normal_run(h, 5, 10, 5), advisor.normal_run(h, 5, 10, 5, True)
+    check(a[10]["discharge"] == 0 and b[10]["discharge"] == 1.0 and b[4]["discharge"] == 0, "reserve kept: %s" % [x["discharge"] for x in b])
+
+
+def test_all_in():
+    rows = [{"ts": T0 + 3600 * i, "bezug": x, "netz": 8.148, "abgaben": 0.864, "lieferung": 5.0} for i, x in enumerate((21.62, 20.0))]
+    check(prices.parts(rows[:1]) == "Energie 12,6 + Netz 8,1 + Abgaben 0,9 ct" and prices.parts([{"bezug": 3}]) == "" and prices.parts([]) == "", "parts add up: %s" % prices.parts(rows[:1]))
+    hs = [dict(h, netz=8.148, abgaben=0.864) for h in _hours([21.62] * 24)]
+    lanes = [{"name": "Auto", "art": 3, "h": {hs[1]["ts"]: (4.0, 1)}, "pegel": [], "info": "", "kurz": ""}]
+    h = fahrplan.overview(hs, {"zeiten": []}, [], lanes, None, hs[0]["ts"], fixed=0.5)
+    check("Jetzt 21,6 ct = Energie 12,6 + Netz 8,1 + Abgaben 0,9." in h and "21,6 ct all-in\nEnergie 12,6" in h and "ohne Grundgebühr" not in h, "all-in named: %s" % h[-1500:])
+    cost, fix, both = (float(re.search(n + r"</b><small>[^<]*</small></div><div>(?:<b>)?([\d,]+) €", h).group(1).replace(",", ".")) for n in ("Netzbezug gesamt", "Grundgebühren", "Kosten all-in"))
+    check(fix == 0.5 and abs(cost + fix - both) < 0.001, "basic charges for 24 hours: %s" % [cost, fix, both])
+    check(solarweb.missing_fees({"bezug_aufschlag_ct": 0.0}).startswith("Aufschlag und Grundgebühr") and solarweb.missing_fees({"bezug_aufschlag_ct": 1.5, "grundgebuehr_eur": 2}) == "", "missing charges are named")
+    check("LÜCKE" in fahrplan.overview(hs, {"zeiten": []}, [], lanes, None, hs[0]["ts"], gap="LÜCKE"), "and shown")
+    check(re.search(r"LÜCKE</p><p[^>]*>Stunde antippen[^<]*Rot gestrichelt", fahrplan.overview(hs, {"zeiten": []}, [], lanes, None, hs[0]["ts"], 8.0, gap="LÜCKE")), "legend stays together")
+    h = fahrplan.overview(_hours([20] * 24), {"zeiten": []}, [], lanes, None, T0)
+    check("ohne Netzgebühren" in h and "all-in" not in h.lower(), "without grid prices nothing is called all-in")
 
 
 def test_hints():

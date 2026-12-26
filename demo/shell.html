@@ -48,6 +48,7 @@ const API_BASE="http://192.168.1.20/plugins/strommanager/api.php";
     devices:b=>({ok:true,ts:b.scan?Date.now()/1000:0,geraete:b.scan?DEMO.devices:[]}),
     udp_check:b=>{const r=copy(DEMO.udp);r.port=b.port||null;r.conflicts=r.known.filter(k=>k.port==b.port);return r},
     save:b=>{for(const k in b.config)if(k!=="quellen"&&k in state.config)state.config[k]=typeof state.config[k]==="number"?Number(String(b.config[k]).replace(",","."))||0:b.config[k];return{ok:true}},
+    voll:b=>{const a=(state.abfahrten||[]).find(x=>x.i===b.car);if(!a)return no;if(b.ein)a.alt=a.alt||a.text;a.voll=b.ein;a.text=b.ein?"Wird bis "+a.wann+" voll geladen.":a.alt||a.text;return{ok:true}},
     log:()=>({ok:true,log:"Demo"})};
   window.fetch=async(u,o)=>{const b=JSON.parse(o.body),d=copy((act[b.action]||(()=>no))(b));await new Promise(r=>setTimeout(r,b.scan?1200:60));return{ok:true,json:async()=>d}};
   document.addEventListener("click",e=>{const a=e.target.closest('a[href^="ajax.php"],a[href^="http://192.168."]');if(!a)return;e.preventDefault();

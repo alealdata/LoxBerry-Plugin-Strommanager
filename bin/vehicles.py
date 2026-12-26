@@ -3,15 +3,61 @@
 Auto 1 kommt aus Loxone (api.php?ingest=soc1 / home1), Auto 2 aus dem Plugin "Stellantis" (Elektroauto mit Batteriewert),
 ersatzweise ebenfalls aus Loxone (soc2 / home2). Hier wird nur gelesen, nie geschaltet.
 """
+import datetime
 import json
 import os
 
+import anwesenheit
 import quellen
 
 MAX_AGE = 7 * 86400            # Loxone sends on change only: a parked car keeps its value for days
-DEFAULTS = {"car1_name": "Auto 1", "car1_kwh": 77.0, "car2_name": "Auto 2", "car2_kwh": 50.0}
+DEFAULTS = {"car1_name": "Auto 1", "car1_kwh": 77.0, "car2_name": "Auto 2", "car2_kwh": 50.0,
+            "car1_min_soc": 0.0, "car2_min_soc": 0.0, "car1_ready": "", "car2_ready": "",      # 0 and "" = as set for both cars
+            "car_ready_we": "", "car1_ready_we": "", "car2_ready_we": ""}                             # weekend and public holidays, "" = as on workdays
+TAGE = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 FLOATS = ("car1_kwh", "car2_kwh")
 LADEWIRKUNGSGRAD = 0.9
+
+
+
+def min_soc(cfg, i):
+    """up to this level the car is charged by its departure in any case, above it may wait"""
+    return 100.0 if i in cfg.get("_voll", {}) else float(cfg.get("car%d_min_soc" % i) or cfg.get("autarkie_min_soc", 40))
+
+
+def ready_at(cfg, i, free=False):
+    """(hour, minute) of the departure on a workday or a free day"""
+    keys = (["car%d_ready_we" % i, "car_ready_we"] if free else []) + ["car%d_ready" % i, "car_ready"]
+    try:
+        hh, mm = (int(x) for x in str(next((cfg[k] for k in keys if cfg.get(k)), "07:00")).split(":"))
+    except ValueError:
+        hh, mm = 7, 0
+    return hh, mm
+
+
+def departure(cfg, i, now):
+    """next time the car has to be ready (timestamp), at least an hour ahead; "Morgen voll" keeps the time it was pressed for"""
+    if cfg.get("_voll", {}).get(i, 0) > now:
+        return cfg["_voll"][i]
+    for n in range(3):
+        day = datetime.datetime.fromtimestamp(now) + datetime.timedelta(days=n)
+        hh, mm = ready_at(cfg, i, anwesenheit.frei(day.date()))
+        t = day.replace(hour=hh, minute=mm, second=0, microsecond=0).timestamp()
+        if t > now + 3600:
+            break
+    return t
+
+
+def full(pressed, cfg, now):
+    """"Morgen voll": {"1": time pressed} -> {car: departure it is meant for}, over after that departure"""
+    out = {}
+    for i in (1, 2):
+        ts = _num(pressed.get(str(i))) if isinstance(pressed, dict) else None
+        if ts and ts <= now + 60:
+            t = departure(dict(cfg, _voll={}), i, ts)
+            if t > now:
+                out[i] = t
+    return out
 
 
 def defs(names):
@@ -19,7 +65,8 @@ def defs(names):
     for i in (1, 2):
         n = names.get(i) or "Auto %d" % i
         out += [("soc_auto%d_proz" % i, n + " Ladestand", "%", True), ("auto%d_akku_kwh" % i, n + " Akkugröße", "kWh", True), ("auto%d_zuhause" % i, n + " zuhause (1/0)", "", True),
-                ("auto%d_ziel_proz" % i, n + " Ladeziel", "%", True), ("auto%d_bedarf_kwh" % i, n + " Ladebedarf bis Ziel", "kWh", True)]
+                ("auto%d_ziel_proz" % i, n + " Ladeziel", "%", True), ("auto%d_bedarf_kwh" % i, n + " Ladebedarf bis Ziel", "kWh", True),
+                ("auto%d_abfahrt" % i, n + " Abfahrt um", "", False), ("auto%d_abfahrt_tag" % i, n + " Abfahrt am (Wochentag)", "", False), ("auto%d_voll" % i, n + " Morgen voll (1/0)", "", True)]
     return out + [("auto2_reichweite_km", (names.get(2) or "Auto 2") + " Reichweite", "km", True),
                   ("auto2_laedt", (names.get(2) or "Auto 2") + " lädt (1/0)", "", True)]
 
@@ -96,7 +143,9 @@ def compute(live, stell, cfg, now):
             continue
         v["soc_auto%d_proz" % i] = round(c["soc"], 1)
         own = held(live, "ziel%d" % i, now, 3 * 86400)                 # the car's own target, 0 = unknown
-        target = float(own if own is not None and own >= 20 else cfg.get("recommend_soc_target") or 80)
+        target = float(own if own is not None and own >= 20 else 100 if i in cfg.get("_voll", {}) else cfg.get("recommend_soc_target") or 80)
+        leave = datetime.datetime.fromtimestamp(departure(cfg, i, now))
+        v.update({"auto%d_abfahrt" % i: leave.strftime("%H:%M"), "auto%d_abfahrt_tag" % i: TAGE[leave.weekday()], "auto%d_voll" % i: int(i in cfg.get("_voll", {}))})
         v["auto%d_ziel_proz" % i] = round(target)
         kwh = c.get("kwh") or cfg.get("car%d_kwh" % i) or 0
         if kwh:

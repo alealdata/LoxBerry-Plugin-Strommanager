@@ -25,9 +25,17 @@ if (!isset($_GET['key']) || !is_string($_GET['key']) || !hash_equals($key, $_GET
 //   api.php?key=<key>&ingest=load&value=2.34     (gesamte Hauslast in kW)
 //   api.php?key=<key>&ingest=persons&value=2     (Anzahl Personen, optional)
 //   api.php?key=<key>&ingest=soc1&value=71       (Ladestand Auto 1 in %; soc2 = Auto 2)
+//   api.php?key=<key>&ingest=voll1&value=1       (Taste „Morgen voll“ für Auto 1, 0 = wieder aus; voll2 = Auto 2)
 //   api.php?key=<key>&ingest=home1&value=1       (Auto 1 zuhause; home2 = Auto 2)
 if (isset($_GET['ingest'])) {
     $metric = (string)$_GET['ingest'];
+    if ($metric === 'voll1' || $metric === 'voll2') {        // computes the plan again in the background
+        shell_exec('PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 LBHOMEDIR=' . escapeshellarg(LBHOMEDIR) . ' timeout 120 python3 ' . escapeshellarg(LBPBINDIR . '/solarweb.py')
+            . ' voll --car=' . substr($metric, 4) . ' --ein=' . (isset($_GET['value']) && (float)$_GET['value'] > 0 ? 1 : 0) . ' > /dev/null 2>&1 &');
+        header('Content-Type: text/plain; charset=utf-8');
+        echo "ok\n";
+        exit;
+    }
     if (!in_array($metric, array('grid', 'limit', 'load', 'pv', 'soc', 'ww', 'wwpower', 'wp1', 'wp2', 'heizvl', 'heizrl', 'raum', 'soc1', 'soc2', 'ziel1', 'ziel2', 'home1', 'home2', 'autos', 'waschen', 'presence', 'persons'), true)) sw_deny(400, 'Unbekannte Groesse');
     $raw = isset($_GET['value']) ? str_replace(',', '.', (string)$_GET['value']) : '';
     if (!is_numeric($raw)) sw_deny(400, 'Zahl erwartet');

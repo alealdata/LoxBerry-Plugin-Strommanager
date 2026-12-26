@@ -111,7 +111,7 @@ def build(hours, plan, values, cfg, names, battery, ready_ts, water, now, wash=N
                     x = min(max(target, soc), x + run[h["ts"]] * h["part"] / need * (target - soc))
                 lv.append((h["ts"] + 3600, x))
         away = values.get("auto%d_zuhause" % i) == 0
-        lanes.append({"name": name, "art": 2 + i, "kurz": "" if soc is None else "%d %%" % round(soc) + (" → %d %%" % round(lv[-1][1]) if run else ""), "h": {ts: (kw, kind(ts)) for ts, kw in run.items() if ts in by}, "frist": ready_ts if run else None,
+        lanes.append({"name": name, "art": 2 + i, "kurz": "" if soc is None else "%d %%" % round(soc) + (" → %d %%" % round(lv[-1][1]) if run else ""), "h": {ts: (kw, kind(ts)) for ts, kw in run.items() if ts in by}, "frist": (ready_ts.get(i) if isinstance(ready_ts, dict) else ready_ts) if run else None,
                       "pegel": [(ts, y / 100.0, "%d %%" % round(y)) for ts, y in lv] if soc is not None else [],
                       "info": ("" if soc is None else "%d %% → %d %%" % (round(soc), round(lv[-1][1])) if run else "%d %%" % round(soc)) + (", unterwegs" if away else "")})
     if water:
@@ -189,12 +189,15 @@ def _axis(t0, t1):
     return [ts for ts in range(first, int(t1) + 1, 3600) if datetime.datetime.fromtimestamp(ts).hour % step == 0]
 
 
-def overview(hours, plan, rows, lanes, zones, now, limit=None, saves=None, dear=""):
+def overview(hours, plan, rows, lanes, zones, now, limit=None, saves=None, dear="", fixed=0.0, gap=""):
     """HTML: one picture for all devices. Blocks stacked per hour (height = kW), above them the PV curve, behind them the cheap hours; below it the list with times and prices. Fits a phone without scrolling.
-    limit = highest power allowed from the grid, kW; saves = {device: € against starting it at once}; dear = why the timetable may cost more than that"""
+    limit = highest power allowed from the grid, kW; saves = {device: € against starting it at once}; dear = why the timetable may cost more than that; fixed = basic charges, € per day; gap = what is still missing in the price"""
     if len(hours) < 3 or not lanes:
         return ""
     import kosten                                                        # kosten imports this module
+    import advisor
+    import prices
+    allin = all("netz" in h for h in hours)
     t0, t1 = max(now, hours[0]["ts"]), hours[-1]["ts"] + 3600
     pos = lambda ts: 100.0 * (min(t1, max(t0, ts)) - t0) / (t1 - t0)  # noqa: E731
     wide = lambda a, b: "left:%.2f%%;width:%.2f%%" % (pos(a), max(0.0, pos(b) - pos(a)))  # noqa: E731
@@ -204,7 +207,7 @@ def overview(hours, plan, rows, lanes, zones, now, limit=None, saves=None, dear=
     shown = [z for z in (zones or {}).get("heute", []) + (zones or {}).get("morgen", []) if z["bis"] > t0 and z["von"] < t1]
     if shown:
         out.append('<div class="tl-t tl-z">%s</div>' % "".join('<i class="p%d" style="%s">%s</i>' % (
-            z["stufe"], wide(z["von"], z["bis"]), "%s ct" % _de(z["ct"], 0) if pos(z["bis"]) - pos(z["von"]) > 11 else "") for z in shown))
+            z["stufe"], wide(z["von"], z["bis"]), "" if pos(z["bis"]) - pos(z["von"]) < 5.5 else _de(z["ct"], 0) + (" ct" if pos(z["bis"]) - pos(z["von"]) > 11 else "")) for z in shown))
     else:
         out.append('<div class="tl-e"></div>')                           # room for the unit of the axis
     # the picture
@@ -249,7 +252,8 @@ def overview(hours, plan, rows, lanes, zones, now, limit=None, saves=None, dear=
     measured = any(la.get("sonst") is not None for la in lanes if la.get("art") == 6)
     for h in hours:
         m = money[h["ts"]]
-        tip = ["%s, %s ct" % (datetime.datetime.fromtimestamp(h["ts"]).strftime("%d.%m. %H:00"), _de(h.get("echt", (h["bezug"],))[0])),
+        r = advisor.real(h)
+        tip = ["%s, %s ct%s" % (datetime.datetime.fromtimestamp(h["ts"]).strftime("%d.%m. %H:00"), _de(r["bezug"]), " all-in" if allin else "")] + ([prices.parts([r])] if allin else []) + [
                "Netzbezug %s kWh kostet %s €" % (_de(m["bezug"]), _de(m["kosten"], 2)) if m["bezug"] > 0.05 else "kein Netzbezug, kostet nichts"]
         if m["lieferung"] > 0.05:
             tip.append("Einspeisung %s kWh bringt %s €" % (_de(m["lieferung"]), _de(m["erloes"], 2)))
@@ -270,7 +274,13 @@ def overview(hours, plan, rows, lanes, zones, now, limit=None, saves=None, dear=
             out.append('<span%s style="left:%.2f%%">%s</span>' % (' class="r"' if p > 94 else "", p, "24:00" if p > 94 and not d.hour else d.strftime("%H:00")))
         if not d.hour and p <= 94:
             out.append('<span class="%s" style="left:%.2f%%"><b>morgen</b></span>' % ("d" if p >= 20 else "l d", p if p >= 20 else max(14.0, p)))
-    out.append('</div></div><p class="tl-n">Stunde antippen zeigt ihre Werte. Höhe = Leistung.%s%s%s%s</p><div class="tl-l">' % (" Was unter der grünen Linie liegt, deckt die Sonne." if most > 0.05 else "", " Schraffiert: versorgt der Speicher." if gives else "", " Grün hinterlegt: günstige Zeiten." if any(z["stufe"] <= 2 for z in shown) else "", " Senkrecht gestrichelt: Abfahrt." if any(la.get("frist") for la in lanes) else ""))
+    if allin:
+        now_ = advisor.real(hours[0])
+        note = "Strompreis all-in, mit Netz, Abgaben und USt. Jetzt %s ct = %s." % (_de(now_["bezug"]), prices.parts([now_]).replace(" ct", ""))
+    else:
+        note = "Strompreis ohne Netzgebühren und Abgaben. Netzgebiet wählen: Einstellungen, Strompreis."
+    out.append('</div></div><p class="tl-n"><b>' + note + '</b>' + (" " + escape(gap) if allin and gap else "") + '</p>')
+    out.append('<p class="tl-n">Stunde antippen zeigt ihre Werte. Höhe = Leistung.%s%s%s%s</p><div class="tl-l">' % (" Was unter der grünen Linie liegt, deckt die Sonne." if most > 0.05 else "", " Schraffiert: versorgt der Speicher." if gives else "", " Grün hinterlegt: günstige Zeiten." if any(z["stufe"] <= 2 for z in shown) else "", " Senkrecht gestrichelt: Abfahrt." if any(la.get("frist") for la in lanes) else ""))
     if limit:
         out[-1] = out[-1].replace("</p>", (" Rot gestrichelt: Leistungsgrenze für den Netzbezug%s." % ("; mit Sonne oder Speicher dürfen die Blöcke darüber liegen" if most > 0.05 or gives else "") if drawn else " Die Leistungsgrenze von %s kW liegt weit über dem Plan." % _de(limit, 0)) + "</p>", 1)
 
@@ -311,9 +321,13 @@ def overview(hours, plan, rows, lanes, zones, now, limit=None, saves=None, dear=
     out.append(row(0, "übriges Haus", "laut Verbrauchsprognose", price(0), "%s kWh" % _de(amount(0))))
     buy, cost, sell, gain = (kosten.total(money, k) for k in ("bezug", "kosten", "lieferung", "erloes"))
     out.append(row("g", "Netzbezug gesamt", "im Schnitt %s ct je kWh" % _de(100 * cost / buy) if buy > 0.05 else "nicht nötig", "<b>%s €</b>" % _de(cost, 2), "%s kWh" % _de(buy)))
+    if fixed > 0:
+        share = fixed * (t1 - t0) / 86400
+        out.append(row("g", "Grundgebühren", "anteilig für %d Stunden, auch ohne Verbrauch" % round((t1 - t0) / 3600), "%s €" % _de(share, 2)))
+        out.append(row("g", "Kosten all-in", "Netzbezug und Grundgebühren, inkl. USt", "<b>%s €</b>" % _de(round(cost, 2) + round(share, 2), 2)))
     if sell > 0.05:
         out.append(row("s", "Einspeisung", "Erlös, geht von den Kosten ab", "%s €" % _de(gain, 2), "%s kWh" % _de(sell)))
-    out.append('</div><p class="tl-n">Kosten = Netzbezug zum Preis der jeweiligen Stunde, ohne Grundgebühr. %sLaufen mehrere Geräte zugleich, teilen sie sich den Netzbezug.%s</p>' % ("Was die Sonne oder der Speicher deckt, kostet hier nichts. " if most > 0.05 else "",
+    out.append('</div><p class="tl-n">Kosten je Gerät = Netzbezug zum %s der jeweiligen Stunde%s. %sLaufen mehrere Geräte zugleich, teilen sie sich den Netzbezug.%s</p>' % ("All-in-Preis" if allin else "Preis", "" if fixed > 0 else ", ohne Grundgebühr", "Was die Sonne oder der Speicher deckt, kostet hier nichts. " if most > 0.05 else "",
                                                                                                     " „Spart“ vergleicht mit sofortigem Einschalten, beim Warmwasser mit den üblichen Heizzeiten." if any(x >= 0.05 for x in (saves or {}).values()) else ""))
     total = sum((saves or {}).values())
     if total <= -0.05 and dear:

@@ -6,6 +6,7 @@ Uhrzeiten. Die Empfehlung einer Zone fasst die Stundenpläne von Speicher, Autos
 import datetime
 
 import advisor
+import prices
 
 N = 4
 MIN_H = 2                          # shortest zone of the automatic mode
@@ -90,7 +91,7 @@ def day(series, start, cfg, pv, load, t0, actions, now):
                 over += max(0.0, pv[h] - load[h])
         zones.append({"nr": i, "von": part[0]["ts"], "bis": part[-1]["ts"] + 3600, "zeit": "%s–%s" % (_hm(part[0]["ts"]), _hm(part[-1]["ts"] + 3600, True)),
                       "stunden": len(part), "ct": round(sum(r["bezug"] for r in part) / len(part), 1), "lieferung": round(sum(r["lieferung"] for r in part) / len(part), 1),
-                      "ueberschuss": round(over, 1), "rows": part})
+                      "ueberschuss": round(over, 1), "teile": prices.parts(part), "rows": part})
     for stufe, z in enumerate(sorted(zones, key=lambda z: (z["ct"], z["nr"])), 1):
         z["stufe"], z["text"] = stufe, STUFEN[stufe]
     flat = max(z["ct"] for z in zones) - min(z["ct"] for z in zones) < FLACH_CT

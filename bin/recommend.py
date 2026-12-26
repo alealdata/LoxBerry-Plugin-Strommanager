@@ -10,6 +10,7 @@ ein einfaches Signal fürs Lastmanagement ableiten:
 
 Die Schwellen sind einstellbar. Reine Logik, kein I/O.
 """
+import vehicles
 
 # key, label, unit, is a number?
 RECOMMEND_VALUES = [
@@ -49,16 +50,18 @@ def compute(values, cfg):
         price = g("boerse_ct")
     spare_w = surplus_w(values)
     socs = [g(k) for k in ("soc_auto1_proz", "soc_auto2_proz") if g(k) is not None]
-    home = [(g(k), g("auto%d_ziel_proz" % i) or cfg.get("recommend_soc_target", 80.0)) for i, k in ((1, "soc_auto1_proz"), (2, "soc_auto2_proz")) if g(k) is not None and g("auto%d_zuhause" % i) != 0]
-    need = (not socs) or any(s < ziel for s, ziel in home)        # kein SOC bekannt -> Bedarf annehmen
+    home = [(g(k), g("auto%d_ziel_proz" % i) or cfg.get("recommend_soc_target", 80.0), vehicles.min_soc(cfg, i)) for i, k in ((1, "soc_auto1_proz"), (2, "soc_auto2_proz")) if g(k) is not None and g("auto%d_zuhause" % i) != 0]
+    need = (not socs) or any(s < ziel for s, ziel, _ in home)        # kein SOC bekannt -> Bedarf annehmen
     pv_ok = spare_w is not None and spare_w >= cfg.get("recommend_pv_surplus_w", 1400.0)
     cheap = price is not None and price <= cfg.get("recommend_price_ct", 20.0)
     plan = [g("auto%d_laden_jetzt" % i) for i in (1, 2) if g("auto%d_laden_jetzt" % i) is not None]
     if plan and cfg.get("recommend_price_mode") != "fix":                                                  # der Ladeplan kennt die Preise der nächsten Stunden
         cheap = any(plan)
+    voll = [i for i in cfg.get("_voll", {}) if g("auto%d_laden_jetzt" % i) and g("auto%d_zuhause" % i) != 0]      # "Morgen voll" follows its plan, whatever the fixed price says
+    cheap = cheap or bool(voll)
     autark = cfg.get("betriebsmodus") == "autarkie"
     if autark:                                                # Netzstrom nur bis zum Mindestladestand, zu den Stunden des Ladeplans
-        low = any(s < cfg.get("autarkie_min_soc", 40.0) for s, _ in home)
+        low = any(s < least for s, _, least in home)
         cheap = low and (any(plan) if plan else True)
 
     # feeding in now and charging in a cheap hour can bring more than the own surplus
@@ -75,7 +78,7 @@ def compute(values, cfg):
     elif cheap and g("last_stufe") == 2:
         level, quelle, grund = 0, "", "warten – Bezugsgrenze erreicht"
     elif cheap and autark:
-        level, quelle, grund = 1, "Netz", "unter dem Mindestladestand"
+        level, quelle, grund = 1, "Netz", "voll bis zur Abfahrt gewünscht" if voll else "unter dem Mindestladestand"
     elif autark:
         level, quelle, grund = 0, "", "warten auf Sonnenstrom"
     elif cheap:

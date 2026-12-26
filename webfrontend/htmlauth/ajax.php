@@ -40,6 +40,9 @@ case 'update_tarife':
 case 'structure':
     out(sw_run('structure', empty($in['refresh']) ? array() : array('refresh' => 1), null, 60));
 
+case 'voll':
+    out(sw_run('voll', array('car' => isset($in['car']) ? (int)$in['car'] : 0, 'ein' => empty($in['ein']) ? 0 : 1), null, 90));
+
 case 'hints':
     out(sw_run('hints', array(), null, 60));
 

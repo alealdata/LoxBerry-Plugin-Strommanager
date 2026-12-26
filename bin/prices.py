@@ -264,7 +264,7 @@ def gesamt_price(spot_ct, m, grid):
 
 
 def series(rows, cfg, tarife, start, feed=None):
-    """Hourly prices from `start` on: [{"ts", "boerse", "bezug", "lieferung"}]; bezug includes grid and levies when configured."""
+    """Hourly prices from `start` on: [{"ts", "boerse", "bezug", "lieferung"}]; bezug includes grid and levies when configured, then "netz" and "abgaben" tell their part of it (ct with VAT)."""
     out, feed = [], feed or einspeisung.Feed(cfg, einspeisung.merged(tarife, None))
     for r in rows or []:
         if r["start"] < start:
@@ -274,7 +274,19 @@ def series(rows, cfg, tarife, start, feed=None):
         grid = resolve_grid(tarife, cfg, dt)
         out.append({"ts": r["start"], "boerse": r["ct"], "lieferung": feed.price(r["ct"], m, dt),
                     "bezug": gesamt_price(r["ct"], m, grid) if grid else bezug_price(r["ct"], m)})
+        if grid:
+            fac = 1 + m["bezug_mwst_pct"] / 100.0
+            net = grid["netznutzung_ct"] + grid["netzverlust_ct"]
+            out[-1].update(netz=net * fac, abgaben=(sum(grid[k] for k in GRID_CT_FIELDS) - net) * fac)
     return out
+
+
+def parts(rows, key="bezug"):
+    """what the mean all-in price of these hours is made of: "Energie 12,6 + Netz 8,1 + Abgaben 0,9 ct"; "" without grid prices. The parts add up to the price shown."""
+    if not rows or any("netz" not in r for r in rows):
+        return ""
+    whole, net, levy = (round(sum(r[k] for r in rows) / len(rows), 1) for k in (key, "netz", "abgaben"))
+    return ("Energie %.1f + Netz %.1f + Abgaben %.1f ct" % (round(whole - net - levy, 1), net, levy)).replace(".", ",").replace("-", "−")
 
 
 def bezug_price(spot_ct, m):

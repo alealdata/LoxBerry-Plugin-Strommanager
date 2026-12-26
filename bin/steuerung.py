@@ -52,6 +52,15 @@ def compute(cfg, values, limit, plan, hours, pv_hours, now):
             why.append("Speicher halten" if mode == 1 else "Speicher bis %d %% laden" % v["em_min_soc_proz"])
             if mode == 2 and plan.get("speicher_kw"):
                 v["em_max_speicher_kw"] = round(min(v["em_max_speicher_kw"], plan["speicher_kw"]), 1)
+        ps = plan.get("ps") or {}
+        if ps.get("modus") == 2:                                 # cover the peak now, whatever the battery was kept for
+            v["em_min_soc_proz"] = round(float(cfg.get("battery_min_soc", 20)))
+            why = [x for x in why if not x.startswith("Speicher")] + ["Speicher deckt eine Leistungsspitze"]
+        elif ps.get("reserve", 0) >= 0.3 and values.get("batterie_soc") is not None:
+            keep = min(int(values["batterie_soc"]), int(values.get("ps_reserve_proz") or 0))       # hold only, never charge for it
+            if keep > v["em_min_soc_proz"]:
+                v["em_min_soc_proz"] = keep
+                why.append("Reserve für Leistungsspitzen")
         water = float(cfg.get("ww_kw") or 0) if values.get("ww_heizen_jetzt") else 0.0
         if cfg.get("betriebsmodus") == "autarkie" and values.get("ww_temp", 0) >= float(cfg.get("ww_min") or 0):
             water = 0.0                                      # heat with sunshine only, unless the water gets too cold
@@ -68,7 +77,7 @@ def compute(cfg, values, limit, plan, hours, pv_hours, now):
         top, why = limit, "maximale Bezugsleistung"
         cap = plan.get("cap") if plan else None
         if cap is not None and cap < top - 0.05:
-            top, why = cap, "Leistungspreis: höhere Spitze lohnt sich nicht"
+            top, why = cap, "Peak Shaving: eingestellte Grenze" if (plan.get("ps") or {}).get("fest") else "Leistungspreis: höhere Spitze lohnt sich nicht"
         low = float(cfg.get("limit_expensive_kw") or 0)
         if fresh and low and low < top and values.get("boerse_guenstig") == 0 and not (plan or {}).get("netz_kw") and not values.get("ww_heizen_jetzt"):
             top, why = low, "teure Stunde"

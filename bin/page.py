@@ -6,6 +6,7 @@ from html import escape
 import charts
 import absenkung
 import fahrplan
+import peak
 import speicher
 
 WD = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
@@ -66,6 +67,8 @@ footer{color:var(--muted);font-size:13px;margin:16px 4px}
 .export{color:var(--export)}.import{color:var(--import)}
 @media(max-width:520px){li{grid-template-columns:52px 34px 38px 1fr 38px;padding:8px}li .t{display:none}.xl{font-size:30px}}
 .tip.bad{border-color:var(--import)}
+.vl{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px}.vl b,.vl small{display:block}.vl b{font-weight:600}.vl small{font-size:14px;color:var(--muted)}
+.vl button{flex:none;min-height:44px;padding:0 18px;border:0;border-radius:22px;background:var(--surface-2);color:var(--ink,#fff);font:inherit;font-weight:600;cursor:pointer}.vl button[aria-pressed=true]{background:var(--export);color:#000}.vl button:disabled{opacity:.6}
 .sv{width:100%;border-collapse:collapse;margin-top:16px;font-size:15px}.sv th{font-weight:400;font-size:14px;color:var(--muted)}.sv th,.sv td{padding:8px 0 8px 12px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.sv th:first-child,.sv td:first-child{padding-left:0;text-align:left;white-space:normal}.sv small{display:block;font-size:14px;color:var(--muted)}.sv .ok{color:var(--export)}.svn{font-size:14px;color:var(--muted);margin:8px 0 12px}.hot .tip{margin:0 0 10px}
 """ + charts.CSS + charts.FLOW_CSS + fahrplan.CSS + speicher.CSS + absenkung.CSS
 
@@ -92,6 +95,9 @@ if(n){D.querySelector('main').replaceWith(D.adoptNode(n));TS=d.ts;show(cur)}done
 D.addEventListener('click',function(e){var h=e.target.closest('.hit');if(h){var g=h.closest('.tl-g,.ch'),i=g.nextElementSibling,on=h.classList.contains('on');if(i&&i.className==='tl-i')i.remove();
 g.querySelectorAll('.hit.on').forEach(function(x){x.classList.remove('on')});if(!on){var t=h.querySelector('title');h.classList.add('on');i=D.createElement('div');i.className='tl-i';i.setAttribute('role','status');
 (t?t.textContent:h.title).split('\\n').forEach(function(z,n){i.appendChild(D.createElement(n?'span':'b')).textContent=z});g.after(i)}return}
+var f=e.target.closest('[data-voll]');if(f){var an=f.getAttribute('aria-pressed')!=='true',tx=f.parentNode.querySelector('small');f.disabled=true;
+fetch(url('&ingest=voll'+f.dataset.voll+'&value='+(an?1:0)),{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;f.setAttribute('aria-pressed',an);tx.textContent=(an?'Eingeschaltet':'Ausgeschaltet')+'. Der Plan folgt in wenigen Sekunden.';clearTimeout(T);T=setTimeout(poll,4000)})
+.catch(function(){tx.textContent='Nicht übernommen – bitte noch einmal versuchen.'}).then(function(){f.disabled=false;f.blur()});return}
 var b=e.target.closest('[data-go]');if(b){show(b.dataset.go,true);b.blur()}});
 D.addEventListener('visibilitychange',poll);addEventListener('hashchange',function(){show(location.hash.slice(1))});show(location.hash.slice(1));poll()})();
 """
@@ -168,7 +174,7 @@ def cost_card(v, pic="", saved=""):
 
 def charts_card(pics, keys):
     out = ""
-    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("prognose", "pch", "Verbrauch: Prognose und Wirklichkeit"), ("haus", "pch", "Haus ohne Heizung: die nächsten Stunden"), ("absenkung", "", "Heizung absenken oder durchheizen?"), ("heizung", "pch", "Heizung: Strombedarf nach Außentemperatur"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
+    for key, cls, head in (("peak", "", "Peak Shaving: Ziel je Monat"), ("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("prognose", "pch", "Verbrauch: Prognose und Wirklichkeit"), ("haus", "pch", "Haus ohne Heizung: die nächsten Stunden"), ("absenkung", "", "Heizung absenken oder durchheizen?"), ("heizung", "pch", "Heizung: Strombedarf nach Außentemperatur"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
         if key in keys and pics.get(key):
             out += '<section class="card flow %s"><h2>%s</h2>%s</section>' % (cls, head, pics[key])
     return out
@@ -202,7 +208,7 @@ def zones_card(days):
         for z in days[name]:
             if z["aktionen"] != ["vorbei"]:
                 out.append('<div class="tip" style="border-color:%s"><b>%s%s · %s</b><span class="lab">%s: %s</span></div>'
-                           % (color[z["stufe"]], z["zeit"], " (jetzt)" if z["jetzt"] else "", num(z["ct"], 1, "ct"), escape(z["text"]), escape(", ".join(z["aktionen"]))))
+                           % (color[z["stufe"]], z["zeit"], " (jetzt)" if z["jetzt"] else "", num(z["ct"], 1, "ct") + (" all-in" if z.get("teile") else ""), escape(z["text"]), escape(", ".join(z["aktionen"])) + ("<br>" + escape(z["teile"]) if z.get("teile") else "")))
     return '<section class="card flow"><h2>Preiszonen</h2>%s</section>' % "".join(out)
 
 
@@ -262,6 +268,12 @@ def storage_card(v, names=None):
             facts.append(("Spitze im Monat", num(g("spitze_monat_kw"), 1, "kW")))
         note = {0: "Genug Leistung frei.", 1: "Bezugsgrenze fast erreicht.", 2: "Bezugsgrenze wird überschritten."}.get(g("last_stufe"), "Keine Bezugsgrenze eingestellt.")
         out += card("Lastmanager", facts, exp / limit * 100 if limit else None, note)
+    if g("ps_grenze_kw") is not None:
+        facts = [("spart im Monat", num(g("ps_ersparnis_monat_eur"), 2, "€"))] if g("ps_ersparnis_monat_eur") else []
+        facts += [("Bezugsgrenze", num(g("ps_grenze_kw"), 1, "kW")), ("Reserve", num(g("ps_reserve_kwh"), 1, "kWh"))]
+        if g("ps_modus") in (2, 3):
+            facts.append(("Speicher liefert", num(g("ps_entladen_kw"), 1, "kW")))
+        out += card("Peak Shaving: " + peak.MODES.get(g("ps_modus"), ""), facts, None, g("ps_text") or "")
     if g("ww_temp") is not None:
         facts = [("Temperatur", num(g("ww_temp"), 1, "°C")), ("nutzbar", num(g("ww_waerme_kwh"), 1, "kWh")), ("reicht noch", num(g("ww_reicht_h"), 0, "h"))]
         if g("ww_cop_7t") is not None:
@@ -361,7 +373,25 @@ def consumption_card(v, labels=None):
             % ("".join(main), ('<div class="dev">%s</div>' % tag) if tag else "", factsHtml, note))
 
 
-def recommend_card(v):
+def departures(v, names):
+    """[{"i", "name", "voll", "text"}] of the cars with a known battery level"""
+    out = []
+    for i in (1, 2):
+        g = lambda k: v.get("auto%d_%s" % (i, k))  # noqa: E731, B023
+        if g("abfahrt") is None:
+            continue
+        when, level, goal = "%s %s" % (g("abfahrt_tag") or "", g("abfahrt")), g("abfahrt_proz"), g("ziel_proz") or 100
+        if g("voll"):
+            text = "Wird bis %s voll geladen." % when if goal >= 100 else "Wird bis %s auf %d %% geladen. Mehr lässt das Ladelimit im Auto nicht zu." % (when, goal)
+            if level is not None and level < goal - 1:
+                text += " Laut Plan reicht es für %d %%." % level
+        else:
+            text = "Abfahrt %s, %s" % (when, "dann rund %d %%" % level if level is not None else "Ladestand jetzt %d %%" % round(v.get("soc_auto%d_proz" % i) or 0))
+        out.append({"i": i, "name": (names or {}).get("car%d_name" % i) or "Auto %d" % i, "voll": int(bool(g("voll"))), "wann": when, "text": text})
+    return out
+
+
+def recommend_card(v, names=None):
     g = v.get
     if g("laden_empfehlung") is None:
         return ""
@@ -378,9 +408,11 @@ def recommend_card(v):
     if quelle:
         main.append('<div><div class="lab">Quelle</div><div class="fig">%s</div></div>' % escape(str(quelle)))
     grund = ('<p class="lab">%s</p>' % escape(str(g("laden_grund")))) if g("laden_grund") else ""
-    return ('<section class="card flow"><h2>Ladeempfehlung Auto</h2><div class="two">%s</div>%s'
+    rows = "".join('<div class="vl"><span><b>%s</b><small>%s</small></span><button type="button" data-voll="%d" aria-pressed="%s">Morgen voll</button></div>'
+                   % (escape(c["name"]), escape(c["text"]), c["i"], "true" if c["voll"] else "false") for c in departures(v, names))
+    return ('<section class="card flow"><h2>Ladeempfehlung Auto</h2><div class="two">%s</div>%s%s'
             '</section>'
-            % ("".join(main), grund))
+            % ("".join(main), grund, rows))
 
 
 def _svg(d):
@@ -438,7 +470,7 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=N
     pane("haus", urgent(tips), '<div class="live full" id="live">%s</div>' % live_part(v, pics.get("fluss"), names), cost_card(v, pics.get("kosten") or "", pics.get("ersparnis") or ""), '<section class="card full"><h2>Speicher</h2><div id="speicher">%s</div></section>' % stores if stores else "", advice_card(tips))
     pane("fahrplan", plan_card(planned, weigh, pics.get("fahrplan") or ""), zones_card(zones), weigh_card(weigh, v), compare_card(compared, pics.get("vergleich"), v))
     pane("preise", price_card(v), bill_card(bill), charts_card(pics, ("preis", "preis_tage", "rechnung")))
-    pane("geraete", recommend_card(v), storage_card(v, names), charts_card(pics, ("haus", "absenkung", "heizung", "spitzen")))
+    pane("geraete", recommend_card(v, names), storage_card(v, names), charts_card(pics, ("peak", "haus", "absenkung", "heizung", "spitzen")))
     out.append('<div class="pane" data-pane="energie">' + consumption_card(v, labels) + stats_card(v) + charts_card(pics, ("energie", "prognose")))
     if g("wetter_text") is not None:
         facts = [("Wind", num(g("wind"), 1, "m/s")), ("Niederschlag", num(g("niederschlag"), 1, "mm")), ("Einstrahlung", num(g("einstrahlung"), 0, "W/m²")),
