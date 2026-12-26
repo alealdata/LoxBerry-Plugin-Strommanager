@@ -84,7 +84,10 @@ var ok=!d.fehler&&d.values.daten_ok;function done(){chip(ok,ok?'live, '+new Date
 if(d.ts<=TS)return done();
 return fetch(url(''),{cache:'no-store'}).then(function(r){return r.ok?r.text():''}).then(function(t){var n=new DOMParser().parseFromString(t,'text/html').querySelector('main');
 if(n){D.querySelector('main').replaceWith(D.adoptNode(n));TS=d.ts;show(cur)}done()})}).catch(function(){chip(false,'keine Verbindung')}).then(next)}
-D.addEventListener('click',function(e){var b=e.target.closest('[data-go]');if(b){show(b.dataset.go,true);b.blur()}});
+D.addEventListener('click',function(e){var h=e.target.closest('.hit');if(h){var g=h.closest('.tl-g,.ch'),i=g.nextElementSibling,on=h.classList.contains('on');if(i&&i.className==='tl-i')i.remove();
+g.querySelectorAll('.hit.on').forEach(function(x){x.classList.remove('on')});if(!on){var t=h.querySelector('title');h.classList.add('on');i=D.createElement('div');i.className='tl-i';i.setAttribute('role','status');
+(t?t.textContent:h.title).split('\\n').forEach(function(z,n){i.appendChild(D.createElement(n?'span':'b')).textContent=z});g.after(i)}return}
+var b=e.target.closest('[data-go]');if(b){show(b.dataset.go,true);b.blur()}});
 D.addEventListener('visibilitychange',poll);addEventListener('hashchange',function(){show(location.hash.slice(1))});show(location.hash.slice(1));poll()})();
 """
 
@@ -133,7 +136,7 @@ def advice_card(tips):
 
 def charts_card(pics, keys):
     out = ""
-    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("haus", "pch", "Haus ohne Heizung: die nächsten Stunden"), ("absenkung", "", "Heizung absenken oder durchheizen?"), ("heizung", "pch", "Heizung: Strombedarf nach Außentemperatur"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
+    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("prognose", "pch", "Verbrauch: Prognose und Wirklichkeit"), ("haus", "pch", "Haus ohne Heizung: die nächsten Stunden"), ("absenkung", "", "Heizung absenken oder durchheizen?"), ("heizung", "pch", "Heizung: Strombedarf nach Außentemperatur"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
         if key in keys and pics.get(key):
             out += '<section class="card flow %s"><h2>%s</h2>%s</section>' % (cls, head, pics[key])
     return out
@@ -404,7 +407,7 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=N
     pane("fahrplan", plan_card(planned, weigh, pics.get("fahrplan") or ""), zones_card(zones), weigh_card(weigh, v), compare_card(compared, pics.get("vergleich"), v))
     pane("preise", price_card(v), bill_card(bill), charts_card(pics, ("preis", "preis_tage", "rechnung")))
     pane("geraete", recommend_card(v), storage_card(v, names), charts_card(pics, ("haus", "absenkung", "heizung", "spitzen")))
-    out.append('<div class="pane" data-pane="energie">' + consumption_card(v, labels) + stats_card(v) + charts_card(pics, ("energie",)))
+    out.append('<div class="pane" data-pane="energie">' + consumption_card(v, labels) + stats_card(v) + charts_card(pics, ("energie", "prognose")))
     if g("wetter_text") is not None:
         facts = [("Wind", num(g("wind"), 1, "m/s")), ("Niederschlag", num(g("niederschlag"), 1, "mm")), ("Einstrahlung", num(g("einstrahlung"), 0, "W/m²")),
                  ("Sonnenaufgang", g("sonnenaufgang") or "–"), ("Sonnenuntergang", g("sonnenuntergang") or "–")]

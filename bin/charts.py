@@ -209,6 +209,30 @@ def bill_chart(rows):
             '<span>€ je Monat, blass = geschätzt</span></div>%s</svg></div>' % "".join(o))
 
 
+def review_chart(rows):
+    """[(date, forecast, real, stored?)] -> consumption per day, forecast in grey next to the measured one; pale = worked out afterwards"""
+    top = max(x for _, f, real, _ in rows for x in (f, real)) * 1.05
+    s = next((x for x in (1, 2, 5, 10, 20, 50, 100) if top / x <= 5), 200)
+    pw = (W - L - R) / float(len(rows))
+
+    def y(v):
+        return T + (1 - v / top) * (H - T - B)
+    o = ['<svg viewBox="0 0 %d %d" role="img" aria-label="Verbrauch je Tag, Prognose und Messung">' % (W, H)]
+    for k in range(int(top / s) + 1):
+        o.append('<path class="%s" d="M%d %.1fH%d"/><text x="%d" y="%.1f" text-anchor="end">%s</text>' % ("g" if k else "z", L, y(k * s), W - R, L - 6, y(k * s) + 4, _de(k * s, 0)))
+    for i, (day, f, real, kept) in enumerate(rows):
+        x, w, d = L + i * pw, min(30.0, (pw - 10) / 2), datetime.date(*map(int, day.split("-")))
+        mid, name = x + pw / 2, "%s %d.%d." % (("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")[d.weekday()], d.day, d.month)
+        o.append('<rect%s x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" style="fill:#808086;stroke:none"/>' % ("" if kept else ' class="est"', mid - w - 1, y(f), w, y(0) - y(f)))
+        o.append('<rect class="ba" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2"/>' % (mid + 1, y(real), w, y(0) - y(real)))
+        o.append('<text x="%.1f" y="%d" text-anchor="middle">%s</text>' % (mid, H - 8, name))
+        diff = real - f
+        o.append('<rect class="hit" x="%.1f" y="%d" width="%.1f" height="%d"><title>%s\nPrognose %s kWh%s\ngemessen %s kWh\n%s</title></rect>'
+                 % (x, T, pw, H - T - B, name, _de(f), "" if kept else " (nachgerechnet)", _de(real), "genau getroffen" if abs(diff) < 0.05 else "%s kWh %s als erwartet" % (_de(abs(diff)), "mehr" if diff > 0 else "weniger")))
+    return ('<div class="ch"><div class="chl"><span><i style="background:#808086"></i>Prognose vom Morgen</span><span><i style="background:var(--ch-a)"></i>gemessen</span><span>kWh je Tag%s</span></div>%s</svg></div>'
+            % ("" if all(r[3] for r in rows) else ", blass = nachgerechnet, weil für den Tag keine Prognose gespeichert ist", "".join(o)))
+
+
 def peaks_chart(peaks, limit, today, now):
     """highest quarter hour per day, last 30 days, with the power limit"""
     by = {d: kw for d, kw, _ in peaks}

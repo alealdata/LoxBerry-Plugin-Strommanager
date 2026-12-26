@@ -246,9 +246,9 @@ def without_heating(days, heat):
     return out if len(out) >= max(LEARN_ENOUGH, 0.8 * len(days)) else None
 
 
-def backtest(days, stored, temps=None, rest=None, soll=None):
-    """Yesterday-type forecast against reality -> (hit %, mean deviation kWh). Stored morning forecasts win over recomputed ones."""
-    errs, absd = [], []
+def review(days, stored, temps=None, rest=None, soll=None):
+    """[(date, forecast, real, stored?)] of the last two weeks. Stored morning forecasts win over recomputed ones."""
+    out = []
     for i in range(max(LEARN_ENOUGH, len(days) - BACKTEST_TAGE), len(days)):
         real = sum(days[i][1]) + sum(days[i][2])
         f = stored.get(days[i][0])
@@ -262,11 +262,15 @@ def backtest(days, stored, temps=None, rest=None, soll=None):
             if f is None:
                 continue
         if real > 0:
-            errs.append(abs(f - real) / real)
-            absd.append(abs(f - real))
-    if not errs:
+            out.append((days[i][0], round(f, 2), round(real, 2), days[i][0] in stored))
+    return out
+
+
+def backtest(rows):
+    """review() -> (hit %, mean deviation kWh)"""
+    if not rows:
         return None, None
-    return max(0.0, 100 - 100 * sum(errs) / len(errs)), sum(absd) / len(absd)
+    return max(0.0, 100 - 100 * sum(abs(f - real) / real for _, f, real, _ in rows) / len(rows)), sum(abs(f - real) for _, f, real, _ in rows) / len(rows)
 
 
 def compute(history, presence, stored, live, cars, now, temps=None, limit=None, pv_hours=None, heat=None, water=None):
@@ -340,7 +344,8 @@ def compute(history, presence, stored, live, cars, now, temps=None, limit=None, 
         v["verbrauch_je_grad_kwh"] = round(model["heiz"][0] * TEMP_DAEMPFUNG, 2)
     elif bare:
         v["verbrauch_je_grad_kwh"] = round(heat["k"], 2)
-    hit, dev = backtest(days, stored, temps, bare, (heat or {}).get("soll"))
+    rows = review(days, stored, temps, bare, (heat or {}).get("soll"))
+    hit, dev = backtest(rows)
     if hit is not None:
         v["verbrauch_prognose_treffer"], v["verbrauch_prognose_abw_kwh"] = round(hit), round(dev, 1)
     if days[-1][0] == yesterday:
@@ -351,4 +356,4 @@ def compute(history, presence, stored, live, cars, now, temps=None, limit=None, 
     for k in sorted(stored)[:-60]:
         stored.pop(k)
     status["treffer"] = v.get("verbrauch_prognose_treffer")
-    return v, {"load": past + [now_part + rest[0]] + rest[1:] + morgen, "base": base0 + base1, "spitzen": model["spitzen"], "heizung": heat["kommt"] if bare else None}, status
+    return v, {"load": past + [now_part + rest[0]] + rest[1:] + morgen, "base": base0 + base1, "spitzen": model["spitzen"], "heizung": heat["kommt"] if bare else None, "rueckblick": rows}, status

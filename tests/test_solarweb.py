@@ -620,12 +620,25 @@ def test_day_kinds():
     check(v["anwesend_gilt_h"] == 48 and abs(sum(g["base"]) - sum(h["base"]) - 4.8) < 0.5, "journey: less hot water in the forecast")
 
 
+def test_review():
+    days = [("2026-12-%02d" % d, [1.0] * 24, [0.0] * 24) for d in range(1, 11)]
+    rows = consumption.review(days, {"2026-12-10": 30.0})
+    check(rows[-1] == ("2026-12-10", 30.0, 24.0, True) and not rows[0][3] and abs(rows[0][1] - 24) < 0.1, "stored forecasts first, others worked out afterwards: %s" % rows)
+    hit, dev = consumption.backtest(rows[-1:])
+    check(hit == 75 and dev == 6 and consumption.backtest([]) == (None, None), "hit rate from the same rows")
+    svg = charts.review_chart(rows)
+    import xml.dom.minidom
+    xml.dom.minidom.parseString(svg)
+    check(svg.count('class="hit"') == len(rows) and "Do 10.12.\nPrognose 30,0 kWh\ngemessen 24,0 kWh\n6,0 kWh weniger als erwartet" in svg and "genau getroffen" in svg and "blass" in svg, "one entry per day: %s" % svg[-600:])
+    check("blass" not in charts.review_chart(rows[-1:] * 2), "no hint about worked out days when all are stored")
+
+
 def test_time_axis():
     hour = lambda ts: datetime.fromtimestamp(ts).hour  # noqa: E731
     t0 = datetime(2026, 12, 9, 12, 40).timestamp()
-    for span, step in ((3, 1), (11.3, 2), (20, 3), (29, 4), (40, 6)):
+    for span, step in ((3, 1), (11.3, 2), (19, 3), (25, 4), (29, 6)):
         ax = fahrplan._axis(t0, t0 + span * 3600)
-        check(ax and len(ax) <= 8 and all(hour(a) % step == 0 for a in ax) and all(b - a == step * 3600 for a, b in zip(ax, ax[1:])), "hours at the axis for %s h: %s" % (span, [hour(a) for a in ax]))
+        check(ax and len(ax) <= 7 and all(hour(a) % step == 0 for a in ax) and all(b - a == step * 3600 for a, b in zip(ax, ax[1:])), "hours at the axis for %s h: %s" % (span, [hour(a) for a in ax]))
     lanes = [{"name": "B", "h": {}, "pegel": [], "info": "", "kurz": "70 %"}]
     for start in ((12, 40), (19, 10), (22, 50)):
         now = datetime(2026, 12, 9, *start).timestamp()
@@ -634,7 +647,7 @@ def test_time_axis():
             h["ts"] = first + i * 3600
         html = fahrplan.overview(hs, {"zeiten": []}, [], lanes, None, now)
         at = [float(x) for x in re.findall(r'<span(?: class="r")? style="left:([\d.]+)%">', html)]
-        check("<b>%02d:%02d</b>" % start in html and html.count("<b>morgen</b>") >= 1 and len(at) >= 4 and at[0] >= 18 and all(b - a > (19 if b > 94 else 11) for a, b in zip(at, at[1:])), "labels keep their distance: %s %s" % (start, at))
+        check("<b>%02d:%02d</b>" % start in html and html.count("<b>morgen</b>") >= 1 and len(at) >= 3 and at[0] >= 20 and all(b - a > (20 if b > 94 else 15) for a, b in zip(at, at[1:])), "labels keep their distance: %s %s" % (start, at))
 
 
 def test_storage_room():

@@ -1137,6 +1137,8 @@ def evaluate(cfg, last, values, now, force=False):
         pv_hours = done[:h] + pv_hours[h:]
     if pv_hours or hours:
         pics["energie"] = charts.energy_chart(t0, pv_hours, hours and hours["load"], now)
+    if hours and len(hours.get("rueckblick") or []) > 1:
+        pics["prognose"] = charts.review_chart(hours["rueckblick"])
     # plan for battery and cars within the power limit
     size, plan, rows = battery_size(cfg, days), {}, []
     lauf, course = kept.setdefault("lauf", {}), []

@@ -37,7 +37,11 @@ CSS += ('.tl-p{position:relative;height:250px;margin:2px 0 4px;border-radius:5px
 CSS += ('.tl-p .d{background:repeating-linear-gradient(135deg,#9887ef 0 3px,rgba(20,20,22,.55) 3px 8px);border-top:2px solid #9887ef;opacity:.9}.tl-l .tl-r>.c5d{background:repeati'
         'ng-linear-gradient(135deg,#9887ef 0 3px,#2c2c2e 3px 6px)}'
         '.tl-ax{height:34px;line-height:17px;margin-top:3px;font-variant-numeric:tabular-nums}.tl-ax span.l{transform:none}.tl-ax span.r{transform:translateX(-100%)}.tl-ax b{color:var(--ink,#fff);font-weight:600}'
-        '.tl-ax .d{top:17px}.tl-p .h{top:0;bottom:0;width:1px;background:#fff;opacity:.22}')
+        '.tl-ax .d{top:17px}.tl-p .h{top:0;bottom:0;width:1px;background:#fff;opacity:.22}'
+        '.tl-g{position:relative;padding-left:26px}.tl-y{position:absolute;left:0;bottom:38px;width:22px;height:250px;font-size:12px;line-height:14px;text-align:right;color:var(--'
+        'ch-ink);font-variant-numeric:tabular-nums}.tl-y b{position:absolute;right:0;font-weight:400;transform:translateY(50%)}.tl-y b:first-child{top:0;transform:none}.hit{cursor'
+        ':pointer}.tl-p .hit.on{background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 2px #fff}.ch .hit.on{fill:var(--ch-ink);fill-opacity:.25}.tl-i{display:flex;flex-wrap:wrap;'
+        'gap:2px 18px;margin:8px 0;padding:10px 14px;border-radius:10px;background:var(--surface-2,#2c2c2e);font-size:14px;line-height:1.45}.tl-i b{flex:1 1 100%;font-weight:600}')
 WASCH_H = range(8, 22)            # hours in which washing is assumed to happen without a plan
 GERAETE_KW = 1.0                 # washing machine etc. are not measured: assumed only for drawing
 
@@ -169,8 +173,8 @@ def _scale(top):
 
 
 def _axis(t0, t1):
-    """labelled hours between two times: every 1 to 6 hours, never more than seven, so that a phone has room for all of them"""
-    step = next((s for s in (1, 2, 3, 4) if (t1 - t0) / 3600.0 / s <= 7.5), 6)
+    """labelled hours between two times: every 1 to 6 hours, never more than six, so that a phone has room for all of them"""
+    step = next((s for s in (1, 2, 3, 4) if (t1 - t0) / 3600.0 / s <= 6.5), 6)
     first = int(t0 // 3600 + 1) * 3600
     return [ts for ts in range(first, int(t1) + 1, 3600) if datetime.datetime.fromtimestamp(ts).hour % step == 0]
 
@@ -184,7 +188,7 @@ def overview(hours, plan, rows, lanes, zones, now):
     wide = lambda a, b: "left:%.2f%%;width:%.2f%%" % (pos(a), max(0.0, pos(b) - pos(a)))  # noqa: E731
     info = {la["name"]: la for la in lanes}
     ticks = _axis(t0, t1)
-    out = ['<div class="tl">']
+    out = ['<div class="tl"><div class="tl-g">']
     shown = [z for z in (zones or {}).get("heute", []) + (zones or {}).get("morgen", []) if z["bis"] > t0 and z["von"] < t1]
     if shown:
         out.append('<div class="tl-t tl-z">%s</div>' % "".join('<i class="p%d" style="%s">%s</i>' % (
@@ -198,7 +202,7 @@ def overview(hours, plan, rows, lanes, zones, now):
     pct = lambda kw: 100.0 * kw / top  # noqa: E731
     out.append('<div class="tl-p" role="img" aria-label="%s">' % escape("Energiefahrplan, höchste Leistung %s kW: %s" % (_de(max(high.values())), ", ".join(n for _, n, _ in stack))))
     out += ['<i class="q q%d" style="%s"></i>' % (z["stufe"], wide(z["von"], z["bis"])) for z in shown if z["stufe"] <= 2]
-    lines = [step * i for i in range(1, int(top / step) + 1) if pct(step * i) < 93]
+    lines = [step * i for i in range(1, int(top / step) + 1) if pct(step * i) < 91]
     out += ['<i class="y" style="bottom:%.2f%%"></i>' % pct(kw) for kw in lines]
     foot, by_pv = dict.fromkeys(high, 0.0), {h["ts"]: h["pv"] for h in hours}
     for art, name, kws in stack:
@@ -221,27 +225,27 @@ def overview(hours, plan, rows, lanes, zones, now):
     if most > 0.05:
         pts = " ".join("%.2f,%.2f %.2f,%.2f" % (pos(h["ts"]), 100 - pct(h["pv"]), pos(h["ts"] + 3600), 100 - pct(h["pv"])) for h in hours)
         out.append('<svg viewBox="0 0 100 100" preserveAspectRatio="none"><polyline class="o" vector-effect="non-scaling-stroke" points="%s"/><polyline class="v" vector-effect="non-scaling-stroke" points="%s"/></svg>' % (pts, pts))
-    out += ['<b class="yl" style="bottom:%.2f%%">%s kW</b>' % (pct(kw), _de(kw, 0 if step >= 1 else 1)) for kw in lines]
     for due in sorted({la["frist"] for la in lanes if la.get("frist") and t0 < la["frist"] < t1}):
         out.append('<i class="f" style="left:%.2f%%"></i>' % pos(due))
     measured = any(la.get("sonst") is not None for la in lanes)
     for h in hours:
         tip = ["%s, %s ct" % (datetime.datetime.fromtimestamp(h["ts"]).strftime("%d.%m. %H:00"), _de(h.get("echt", (h["bezug"],))[0]))]
         if most > 0.05:
-            tip.append("Sonne %s kW" % _de(h["pv"]))
-        tip += ["%s %s kW%s" % (n, _de(kw[h["ts"]]), " (angenommen)" if a == 6 and not measured else "") for a, n, kw in reversed(stack) if h["ts"] in kw]
+            tip.append("Sonne: %s kW" % _de(h["pv"]))
+        tip += ["%s: %s kW%s" % (n, _de(kw[h["ts"]]), " (angenommen)" if a == 6 and not measured else "") for a, n, kw in reversed(stack) if h["ts"] in kw]
         tip += ["%s liefert %s kW" % (la["name"], _de(gives[h["ts"]])) for la in lanes if la.get("art") == 5 and gives.get(h["ts"])]
         out.append('<i class="hit" style="%s" title="%s"></i>' % (wide(h["ts"], h["ts"] + 3600), escape("\n".join(tip))))
-    out.append('</div><div class="tl-ax" aria-hidden="true"><span class="l" style="left:0%%"><b>%s</b></span><span class="l d" style="left:0%%"><b>jetzt</b></span>' % datetime.datetime.fromtimestamp(t0).strftime("%H:%M"))
+    out.append('</div><div class="tl-y" aria-hidden="true"><b>kW</b>%s</div>' % "".join('<b style="bottom:%.2f%%">%s</b>' % (pct(kw), _de(kw, 0 if step >= 1 or not kw else 1)) for kw in [0] + lines))
+    out.append('<div class="tl-ax" aria-hidden="true"><span class="l" style="left:0%%"><b>%s</b></span><span class="l d" style="left:0%%"><b>jetzt</b></span>' % datetime.datetime.fromtimestamp(t0).strftime("%H:%M"))
     for i, ts in enumerate(ticks):
         d, p = datetime.datetime.fromtimestamp(ts), pos(ts)
-        if p > 94 and i and p - pos(ticks[i - 1]) < 19:                  # no room for the last one at the edge
+        if p > 94 and i and p - pos(ticks[i - 1]) < 20:                  # no room for the last one at the edge
             continue
-        if p >= 18:                                                      # left of it stands the current time
+        if p >= 20:                                                      # left of it stands the current time
             out.append('<span%s style="left:%.2f%%">%s</span>' % (' class="r"' if p > 94 else "", p, "24:00" if p > 94 and not d.hour else d.strftime("%H:00")))
         if not d.hour and p <= 94:
-            out.append('<span class="%s" style="left:%.2f%%"><b>morgen</b></span>' % ("d" if p >= 18 else "l d", p if p >= 18 else max(12.0, p)))
-    out.append('</div><p class="tl-n">Höhe = Leistung.%s%s%s%s</p><div class="tl-l">' % (" Was unter der grünen Linie liegt, deckt die Sonne." if most > 0.05 else "", " Schraffiert: versorgt der Speicher." if gives else "", " Grün hinterlegt: günstige Zeiten." if any(z["stufe"] <= 2 for z in shown) else "", " Gestrichelt: Abfahrt." if any(la.get("frist") for la in lanes) else ""))
+            out.append('<span class="%s" style="left:%.2f%%"><b>morgen</b></span>' % ("d" if p >= 20 else "l d", p if p >= 20 else max(14.0, p)))
+    out.append('</div></div><p class="tl-n">Stunde antippen zeigt ihre Werte. Höhe = Leistung.%s%s%s%s</p><div class="tl-l">' % (" Was unter der grünen Linie liegt, deckt die Sonne." if most > 0.05 else "", " Schraffiert: versorgt der Speicher." if gives else "", " Grün hinterlegt: günstige Zeiten." if any(z["stufe"] <= 2 for z in shown) else "", " Gestrichelt: Abfahrt." if any(la.get("frist") for la in lanes) else ""))
 
     # the list: what is planned, in the order it starts
     def row(art, name, small, right="", below=""):

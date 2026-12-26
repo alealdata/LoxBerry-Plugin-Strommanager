@@ -44,6 +44,18 @@
     }).catch(function () { LIVE(null); }).then(watch);
   }
   document.addEventListener("visibilitychange", tick);
+  document.addEventListener("click", function (e) {            // tap an hour or a day in a chart: its values below the chart, the same in bin/page.py
+    var h = e.target.closest(".hit"), g = h && h.closest(".tl-g,.ch"), i = g && g.nextElementSibling, on = h && h.classList.contains("on");
+    if (!g) return;
+    if (i && i.className === "tl-i") i.remove();
+    g.querySelectorAll(".hit.on").forEach(function (x) { x.classList.remove("on"); });
+    if (on) return;
+    var t = h.querySelector("title");
+    h.classList.add("on");
+    i = document.createElement("div"); i.className = "tl-i"; i.setAttribute("role", "status");
+    (t ? t.textContent : h.title).split("\n").forEach(function (z, n) { i.appendChild(document.createElement(n ? "span" : "b")).textContent = z; });
+    g.after(i);
+  });
 
   function ago(ts, now) {
     if (!ts) return "noch nie";
@@ -288,7 +300,8 @@
       if (val("verbrauch_verschoben_kwh")) notes.push("Wegen der Bezugsgrenze werden " + fnum(val("verbrauch_verschoben_kwh"), 1) + " kWh Autoladen auf spätere Stunden verteilt.");
       add("energie", card("PV und Verbrauch", figs(fig("PV heute", "pv_prognose_heute_kwh", 1, "kWh", "sw-pv"), fig("PV morgen", "pv_prognose_morgen_kwh", 1, "kWh", "sw-pv"),
           fig("Verbrauch heute", "verbrauch_prognose_heute_kwh", 1, "kWh"), fig("Verbrauch morgen", "verbrauch_prognose_morgen_kwh", 1, "kWh"), fig("Bilanz morgen", "bilanz_morgen_kwh", 1, "kWh"))
-        + (ch.energie ? '<h4>Heute und morgen</h4><div class="sw-ech">' + ch.energie + "</div>" : "") + '<p class="sw-muted">' + notes.map(esc).join("<br>") + "</p>"));
+        + (ch.energie ? '<h4>Heute und morgen</h4><div class="sw-ech">' + ch.energie + "</div>" : "")
+        + (ch.prognose ? '<h4>Verbrauch: Prognose und Wirklichkeit</h4><div class="sw-pch">' + ch.prognose + "</div>" : "") + '<p class="sw-muted">' + notes.map(esc).join("<br>") + "</p>"));
     }
 
     var names = cs.namen || [cfg.car1_name, cfg.car2_name], cars = "";
