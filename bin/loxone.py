@@ -99,7 +99,7 @@ def record(ms, uuid, month):
 
 
 def parse_structure(raw, nr):
-    """-> [{"ms","u","n","t","r","k","e","s","z"}]: number, uuid, name, type, room, category, unit, direction, recorded counter"""
+    """-> [{"ms","u","n","t","r","k","e","s","z","a"}]: number, uuid, name, type, room, category, unit, direction, recorded counter, analog values recorded?"""
     try:
         d = json.loads(raw)
         rooms, cats, controls = d.get("rooms") or {}, d.get("cats") or {}, d["controls"]
@@ -111,7 +111,7 @@ def parse_structure(raw, nr):
             fmt = str(det.get("actualFormat") or det.get("format") or "")
             out.append({"ms": str(nr), "u": uid, "n": str(c.get("name") or ""), "t": str(c.get("type") or ""), "r": (rooms.get(c.get("room")) or {}).get("name") or "",
                         "k": (cats.get(c.get("cat")) or {}).get("name") or "", "e": re.sub(r"%[-+0-9.]*[a-z]", "", fmt).replace("%%", "%").strip()[:10],
-                        "s": str(det.get("type") or ""), "z": _counter(c)})
+                        "s": str(det.get("type") or ""), "z": _counter(c), "a": bool((c.get("statistic") or {}).get("outputs"))})
         return sorted(out, key=lambda c: (c["r"].lower(), c["n"].lower()))
     except (ValueError, KeyError, AttributeError, TypeError):
         raise LoxoneError("Die Struktur des Miniservers ist nicht lesbar") from None
@@ -180,6 +180,18 @@ def read(servers, jobs, getter=outputs):
         except LoxoneError as e:
             errors[key] = str(e)
     return values, errors, bool(denied)
+
+
+def climate(controls, parts):
+    """blocks with recorded temperatures: (inside, outside), each a control or None. parts = source of the room temperature"""
+    rec = [c for c in controls if c.get("a")]
+    name = lambda c: (c["r"] + " " + c["n"]).lower()  # noqa: E731
+    chosen = [c for c in controls if any(c["ms"] == str(p["ms"]) and c["u"] == p["uuid"] for p in parts)]
+    rooms = [c for c in rec if c["t"] in ("IRoomControllerV2", "IRoomController")]
+    inside = [c for c in chosen if c in rec] or [c for c in rooms if any(w in name(c) for w in ("zentral", "haus"))] or [c for c in rooms if c["r"] in [x["r"] for x in chosen]]
+    out = [c for c in rec if c["t"] == "InfoOnlyAnalog" and c["e"].startswith("°") and any(w in name(c) for w in ("außen", "aussen", "nordwand")) and not any(w in name(c) for w in ("dach", "24h", "vorlauf", "süd"))]
+    out.sort(key=lambda c: "nord" not in name(c))                # the north wall gets no sun
+    return inside[0] if inside else None, out[0] if out else None
 
 
 def suggest(controls, cfg):

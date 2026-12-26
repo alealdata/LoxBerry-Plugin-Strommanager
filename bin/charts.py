@@ -8,7 +8,7 @@ import quellen
 W, H, L, R, T, B = 720, 240, 40, 12, 12, 28
 CSS = (".ch{overflow-x:auto}.ch svg{display:block;width:100%;min-width:600px;height:auto;stroke:none;font:11px system-ui,sans-serif}.ch text{fill:var(--ch-ink);stroke:none}"
        ".ch .g{stroke:var(--ch-grid);stroke-width:1;fill:none}.ch .z{stroke:var(--ch-ink);stroke-width:1;fill:none}.ch .l{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:butt}"
-       ".ch .f{fill:var(--ch-a);fill-opacity:.18;stroke:none}.ch .a{stroke:var(--ch-a)}.ch .b{stroke:var(--ch-b)}.ch .now{stroke:var(--ch-ink);stroke-width:1;stroke-dasharray:3 3}.ch .hit{fill:transparent;stroke:none}"
+       ".ch .f{fill:var(--ch-a);fill-opacity:.18;stroke:none}.ch .a{stroke:var(--ch-a)}.ch .b{stroke:var(--ch-b)}.ch .c{stroke:#9887ef}.ch .now{stroke:var(--ch-ink);stroke-width:1;stroke-dasharray:3 3}.ch .hit{fill:transparent;stroke:none}"
        ".ch .hit:hover{fill:var(--ch-ink);fill-opacity:.12}.chl{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;margin:0 0 6px}"
        ".ch .ba{fill:var(--ch-a);stroke:none}.ch .bb{fill:var(--ch-b);stroke:none}.ch .est{fill-opacity:.45}"
        ".chl i{display:inline-block;width:16px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}")
@@ -143,6 +143,37 @@ def price_days_chart(series, total, now):
         days.setdefault(datetime.date.fromtimestamp(r["ts"]), []).append(r)
     rows = [(rs[0]["ts"], sum(r["bezug"] for r in rs) / len(rs), sum(r["lieferung"] for r in rs) / len(rs)) for _, rs in sorted(days.items()) if len(rs) >= 23]
     return chart("Strompreis, Tagesmittel", rows, "Bezug gesamt" if total else "Bezug (Energie)", "Lieferung", "ct/kWh", now, True)
+
+
+def house_chart(line, start):
+    """temperature of the house without heating, below it the outside temperature; both °C but too far apart for one scale"""
+    inside, outside = line["innen"], line["aussen"]
+    n = len(inside) - 1
+    x = lambda i: L + i / float(n) * (W - L - R)  # noqa: E731
+    o = []
+
+    def panel(values, y0, y1, cls, extra=()):
+        lo, hi = min(list(values) + list(extra)), max(list(values) + list(extra))
+        s = next((q for q in (0.5, 1, 2, 5, 10) if (hi - lo) / q <= 4), 20)
+        lo, hi = s * math.floor(lo / s), s * math.ceil(hi / s)
+        hi = hi if hi > lo else lo + s
+        y = lambda v: y0 + (hi - v) / float(hi - lo) * (y1 - y0)  # noqa: E731
+        for i in range(int(round((hi - lo) / s)) + 1):
+            v = lo + i * s
+            o.append('<path class="g" d="M%d %.1fH%d"/><text x="%d" y="%.1f" text-anchor="end">%s</text>' % (L, y(v), W - R, L - 6, y(v) + 4, _de(v, 1 if s < 1 else 0)))
+        o.append('<path class="l %s" d="M%s"/>' % (cls, "L".join("%.1f %.1f" % (x(i), y(v)) for i, v in enumerate(values))))
+        return y
+    y = panel(inside, 14, 128, "a", (line["min"],))
+    o.append('<path class="now" d="M%d %.1fH%d"/>' % (L, y(line["min"]), W - R))
+    panel(outside + outside[-1:], 158, 232, "c")
+    for i in range(n + 1):
+        t = datetime.datetime.fromtimestamp(start + i * 3600)
+        if t.hour % 6 == 0:
+            o.append('<text x="%.1f" y="252" text-anchor="middle">%s</text>' % (min(max(x(i), L + 14), W - R - 14), t.strftime("%H:00") if t.hour else ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")[t.weekday()]))
+        if i < n:
+            o.append('<rect class="hit" x="%.1f" y="10" width="%.1f" height="226"><title>%s: Haus %s °C, außen %s °C</title></rect>' % (x(i), x(1) - x(0), t.strftime("%d.%m. %H:00"), _de(inside[i], 1), _de(outside[i], 1)))
+    return ('<div class="ch"><div class="chl"><span><i style="background:var(--ch-a)"></i>Haus ohne Heizung</span><span><i style="background:#9887ef"></i>außen</span><span>gestrichelt: mindestens %s °C</span></div>'
+            '<svg viewBox="0 0 %d 258" role="img" aria-label="Temperatur im Haus ohne Heizung und Außentemperatur">%s</svg></div>' % (_de(line["min"], 1), W, "".join(o)))
 
 
 def energy_chart(start, pv, load, now):

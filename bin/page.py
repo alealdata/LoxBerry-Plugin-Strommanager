@@ -4,6 +4,7 @@ import re
 from html import escape
 
 import charts
+import absenkung
 import fahrplan
 import speicher
 
@@ -65,7 +66,7 @@ footer{color:var(--muted);font-size:13px;margin:16px 4px}
 .export{color:var(--export)}.import{color:var(--import)}
 @media(max-width:520px){li{grid-template-columns:52px 34px 38px 1fr 38px;padding:8px}li .t{display:none}.xl{font-size:30px}}
 .tip.bad{border-color:var(--import)}
-""" + charts.CSS + charts.FLOW_CSS + fahrplan.CSS + speicher.CSS
+""" + charts.CSS + charts.FLOW_CSS + fahrplan.CSS + speicher.CSS + absenkung.CSS
 
 
 # parts at the bottom like in the Loxone app; energy flow and tiles every 10 s, the rest as soon as it was computed again. Without JavaScript everything stands one below the other.
@@ -132,7 +133,7 @@ def advice_card(tips):
 
 def charts_card(pics, keys):
     out = ""
-    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("heizung", "pch", "Heizung: Strombedarf nach Außentemperatur"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
+    for key, cls, head in (("preis", "pch", "Strompreis: gestern bis morgen"), ("preis_tage", "pch", "Strompreis: letzte 30 Tage"), ("energie", "ech", "PV und Verbrauch: heute und morgen"), ("haus", "pch", "Haus ohne Heizung: die nächsten Stunden"), ("absenkung", "", "Heizung absenken oder durchheizen?"), ("heizung", "pch", "Heizung: Strombedarf nach Außentemperatur"), ("rechnung", "pch", "Stromrechnung je Monat"), ("spitzen", "pch", "Bezugsspitzen der letzten Tage")):
         if key in keys and pics.get(key):
             out += '<section class="card flow %s"><h2>%s</h2>%s</section>' % (cls, head, pics[key])
     return out
@@ -402,7 +403,7 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=N
     pane("haus", '<div class="live full" id="live">%s</div>' % live_part(v, pics.get("fluss"), names), '<section class="card full"><h2>Speicher</h2><div id="speicher">%s</div></section>' % stores if stores else "", advice_card(tips))
     pane("fahrplan", plan_card(planned, weigh, pics.get("fahrplan") or ""), zones_card(zones), weigh_card(weigh, v), compare_card(compared, pics.get("vergleich"), v))
     pane("preise", price_card(v), bill_card(bill), charts_card(pics, ("preis", "preis_tage", "rechnung")))
-    pane("geraete", recommend_card(v), storage_card(v, names), charts_card(pics, ("heizung", "spitzen")))
+    pane("geraete", recommend_card(v), storage_card(v, names), charts_card(pics, ("haus", "absenkung", "heizung", "spitzen")))
     out.append('<div class="pane" data-pane="energie">' + consumption_card(v, labels) + stats_card(v) + charts_card(pics, ("energie",)))
     if g("wetter_text") is not None:
         facts = [("Wind", num(g("wind"), 1, "m/s")), ("Niederschlag", num(g("niederschlag"), 1, "mm")), ("Einstrahlung", num(g("einstrahlung"), 0, "W/m²")),

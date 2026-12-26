@@ -24,6 +24,8 @@ import effizienz  # noqa: E402
 import einspeisung  # noqa: E402
 import estrich  # noqa: E402
 import fahrplan  # noqa: E402
+import absenkung  # noqa: E402
+import haus  # noqa: E402
 import heizbedarf  # noqa: E402
 import heizung  # noqa: E402
 import lastmanager  # noqa: E402
@@ -1772,6 +1774,83 @@ def test_app_page():
     panes = re.findall(r'data-pane="(\w+)">', h)
     check(panes == [p[0] for p in page.PANES] and all(h.count('data-go="%s"' % p) >= 1 for p in panes) and h.count("PREISBILD") == 1, "five parts, each with its button: %s" % panes)
     check(set(re.findall(r'data-go="(\w+)"', h)) <= set(panes) and h.count("<div") == h.count("</div>") and "<noscript><meta" in h, "every tile leads somewhere, everything is closed: %d %d" % (h.count("<div"), h.count("</div>")))
+
+
+def test_house():
+    import math
+    import random
+    rnd, tau, curve = random.Random(4), 200.0, {"k": 1.2, "g": 18.0, "b": 0.0}
+    room, out, strom, pv, t, q = {}, {}, {}, {}, 22.0, 0.6
+    for i in range(36):
+        d = (date(2026, 11, 10) + timedelta(days=i)).isoformat()
+        for h in range(24):
+            a = 4 + 4 * math.sin(i / 3.0) + 2 * math.sin((h - 9) / 24.0 * 2 * math.pi)
+            sun = max(0.0, 2 * math.sin((h - 7) / 10.0 * math.pi)) * (i % 3) if 7 <= h <= 17 else 0.0
+            e = max(0.0, 0.05 * (18.0 + (22.0 - t) * 3 - a) + rnd.choice((-0.5, 0.0, 0.5)))
+            for book, x in ((room, round(t, 1)), (out, a), (strom, e), (pv, sun)):
+                book.setdefault(d, []).append(x)
+            q += (e - q) / 4
+            t += (q / 0.05 - (18.0 + t - 22.0 - a)) / tau + 0.02 * sun
+    m = haus.learn(room, out, strom, pv, curve)
+    check(m and 150 < m["tau"] < 260 and 0.012 < m["pv"] < 0.028 and m["fehler"] < 0.3, "learned: %s" % m)
+    check(haus.learn(room, out, strom, pv, None) is None and haus.learn({d: room[d] for d in list(room)[:8]}, out, strom, pv, curve) is None, "without a line or with a week only")
+    mixed = {d: rnd.sample([20.0 + h / 6 for h in range(24)], 24) for d in room}
+    check(haus.learn(mixed, out, strom, pv, curve) is None, "no connection: nothing is claimed")
+    m = {"tau": 200.0, "pv": 0.02, "rest": 0.0, "ref": 22.0, "fehler": 0.3, "n": 200}
+    line = haus.course(m, curve, 22.0, [3.0] * 48, [0.0] * 48)
+    check(line[0] > 21.97 and 20.4 < line[23] < 20.9 and line[47] < line[23], "cools down, slower at first: %s" % line[::12])
+    cold, sun = haus.course(m, curve, 22.0, [3.0 - h / 4.0 for h in range(48)], [0.0] * 48), haus.course(m, curve, 22.0, [3.0] * 48, [1.0] * 48)
+    check(cold[23] < line[23] < sun[23], "colder outside: faster, sun: slower")
+    now, c = int(datetime(2026, 12, 26, 12).timestamp()), dict(solarweb.DEFAULTS, raum_min=21.0)
+    v, tips, pic = haus.compute(c, m, curve, 22.0, None, [3.0] * 48, [], [6.0] * 24, now)
+    check(v["aussen_trend_24h"] == -3.0 and v["haus_haelt_h"] == next(i for i, x in enumerate(line) if x < 21) and v["haus_haelt_bis"].startswith("morgen 0") and "3,0 °C kälter" in tips[0]["text"] and "kühler" in tips[0]["text"], "until when: %s %s" % (v, tips))
+    check(haus.compute(c, m, curve, 20.0, None, [3.0] * 48, [], [6.0] * 24, now)[0]["haus_haelt_h"] == 0 and haus.compute(c, m, curve, 25.0, None, [17.0] * 48, [], [], now)[0]["haus_haelt_bis"] == "länger als 48 h", "already below, long enough")
+    check(haus.compute(c, m, curve, 22.0, None, [20.0] * 48, [], [], now)[1] == [] and haus.compute(c, None, curve, 22.0, None, [3.0] * 48, [], [6.0] * 24, now)[0] == {"aussen_trend_24h": -3.0}, "warm days without a message, nothing learned yet")
+    svg = charts.house_chart(pic, now)
+    check(svg.count('class="l ') == 2 and "nan" not in svg and svg.count("<rect") == 48, "chart")
+    b = lambda u, n, t, r, e="°", a=True: {"ms": "1", "u": u, "n": n, "t": t, "r": r, "k": "", "e": e, "s": "", "z": None, "a": a}  # noqa: E731
+    ctl = [b("1", "Bad", "IRoomControllerV2", "Bad"), b("2", "Zentral", "IRoomControllerV2", "Zentral"), b("3", "Temperatur", "InfoOnlyAnalog", "Wohnzimmer", a=False), b("4", "Temperatur Dach", "InfoOnlyAnalog", "Außenbereich"), b("5", "Temperatur Nordwand", "InfoOnlyAnalog", "Außenbereich")]
+    got = loxone.climate(ctl, [{"ms": "1", "uuid": "3"}])
+    check([x["u"] for x in got] == ["2", "5"] and loxone.climate(ctl[:1], []) == (None, None), "blocks with a record")
+    check(haus.shift({"2026-12-25": [5.0] * 24}, {"2026-12-25": [4.0] * 24}) == 1.0 and haus.last_day({"2026-12-25": [1.0] * 24, "2026-12-26": [2.0] * 24}, now) == [1.0] * 12 + [2.0] * 12, "forecast and record")
+
+
+def test_setback():
+    m, curve = {"tau": 200.0, "pv": 0.02, "rest": 0.0, "ref": 22.0, "fehler": 0.3, "n": 200}, {"k": 1.2, "g": 18.0, "b": 0.0}
+    flat = [(4.0, 0.0, None)] * 100
+    r = absenkung.compare(m, curve, flat, 8, 12, 0.0, False)
+    check(abs(r["k"] - 0.55) < 0.02 and 0.1 < r["kwh"] < 0.5 and abs(r["basis"] - 5.6) < 0.01 and r["satt"], "without a worse efficiency a pause always saves the lost heat: %s" % r)
+    w = absenkung.compare(m, curve, flat, 8, 12, 0.4, False)
+    check(w["kwh"] < 0 < r["kwh"], "with a much warmer flow it needs more: %s" % w)
+    check(not absenkung.compare(m, curve, flat, 8, 3, 0.1, False, cap=1.0)["satt"], "heat pump too weak to be warm again in time")
+    cold = [(0.0, 0.0, None)] * 8 + [(8.0, 0.0, None)] * 24
+    check(absenkung.compare(m, curve, cold, 8, 12, 0.1, True)["kwh"] > absenkung.compare(m, curve, cold, 8, 12, 0.1, False)["kwh"], "air heat pump: warming up in the milder day helps")
+    check(absenkung._span(-0.9, -0.01) == "0,0 bis 0,9 kWh mehr Strom" and "zwischen 2,0 kWh mehr und 1,0" in absenkung._span(-2.0, 1.0) and absenkung._span(0.2, 1.0) == "0,2 bis 1,0 kWh weniger Strom", "wording")
+    long = absenkung.best(m, curve, flat * 5, 240, (0.1, 0.4), False, 3.0)
+    check(long and absenkung.verdict(long) == 1 and long["again"] >= 48, "ten days away saves: %s" % long)
+    check(absenkung.best(m, curve, flat, 7, (0.1, 0.4), False, None, 17)["again"] <= 17, "warm before the next night")
+    check(absenkung.verdict({"kwh": (0.5, 1.0), "basis": 10.0}) == 1 and absenkung.verdict({"kwh": (-1.0, -0.5), "basis": 10.0}) == -1 and absenkung.verdict({"kwh": (-1.0, 1.0), "basis": 10.0}) == 0, "certain only if both ends agree")
+    now, c = int(datetime(2026, 12, 26, 12).timestamp()), dict(solarweb.DEFAULTS, heiz_luft=True)
+    row = {"bezug": 20.0, "lieferung": 5.0, "pv": 0.0, "load": 0.0}
+    v, items, note = absenkung.compute(c, m, curve, [4.0] * 48, [], {now + i * 3600: row for i in range(48)}, {}, 3.0, now)
+    check(set(v) == {x[0] for x in absenkung.VALUES} and len(items) == 3 and "22 bis 5" in items[0]["name"] and "Spanne" in note, "card: %s %s" % (v, items))
+    h = absenkung.html(items, v["absenkung_text"], note)
+    check(h.count('class="ab-r') == 3 and h.count("<div") == h.count("</div>") and absenkung.CSS in open(os.path.join(ROOT, "webfrontend", "htmlauth", "ui.css"), encoding="utf-8").read(), "same look in plugin and app page")
+    check(absenkung.compute(c, m, curve, [17.0] * 48, [], {}, {}, 3.0, now)[0] == {} and absenkung.compute(c, None, curve, [4.0] * 48, [], {}, {}, 3.0, now) == ({}, [], ""), "mild weather or nothing learned")
+    book = {}
+    for i in range(80):
+        absenkung.remember(book, 2.0, 26.0, 22.0)
+        absenkung.remember(book, 0.0, 26.0, 22.0)
+    check(len(book["vorlauf"]) == 80 and abs(absenkung.slope(book, 0.05)[0] - 0.1) < 1e-9 and absenkung.slope({}, 0.05) == absenkung.VORLAUF, "flow temperature learned while heating")
+    room, out, strom = {}, {}, {}
+    for i in range(40):
+        d = (date(2026, 11, 1) + timedelta(days=i)).isoformat()
+        long = i % 3 == 0
+        room[d], out[d] = [22.0] * 24, [4.0 + i % 2] * 24
+        strom[d] = [0.6] * 24 if not long else [0.6] * 12 + [0.0] * 8 + [0.6] * 4
+    e = absenkung.experience(room, out, strom, m, curve)
+    check(e["n"] >= 8 and e["proz"] < -10 and abs(e["proz"]) > 2 * e["genau"], "measured days: %s" % e)
+    check("weniger Strom" in absenkung.compute(c, m, curve, [4.0] * 48, [], {}, {"erfahrung": e}, 3.0, now)[2] and "nicht eindeutig" in absenkung.compute(c, m, curve, [4.0] * 48, [], {}, {"erfahrung": {"n": 9, "proz": -5.0, "genau": 6.0}}, 3.0, now)[2], "only a clear result is told")
 
 
 def test_tank_efficiency():
