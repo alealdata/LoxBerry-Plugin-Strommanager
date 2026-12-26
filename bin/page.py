@@ -66,6 +66,7 @@ footer{color:var(--muted);font-size:13px;margin:16px 4px}
 .export{color:var(--export)}.import{color:var(--import)}
 @media(max-width:520px){li{grid-template-columns:52px 34px 38px 1fr 38px;padding:8px}li .t{display:none}.xl{font-size:30px}}
 .tip.bad{border-color:var(--import)}
+.sv{width:100%;border-collapse:collapse;margin-top:16px;font-size:15px}.sv th{font-weight:400;font-size:14px;color:var(--muted)}.sv th,.sv td{padding:8px 0 8px 12px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.sv th:first-child,.sv td:first-child{padding-left:0;text-align:left;white-space:normal}.sv small{display:block;font-size:14px;color:var(--muted)}.sv .ok{color:var(--export)}.svn{font-size:14px;color:var(--muted);margin:8px 0 12px}.hot .tip{margin:0 0 10px}
 """ + charts.CSS + charts.FLOW_CSS + fahrplan.CSS + speicher.CSS + absenkung.CSS
 
 
@@ -73,7 +74,11 @@ footer{color:var(--muted);font-size:13px;margin:16px 4px}
 SCRIPT = """
 (function(){var D=document,H=D.documentElement,T=0,cur;H.className='js';
 function show(k,top){if(!D.querySelector('[data-pane="'+k+'"]'))k='haus';cur=k;D.querySelectorAll('.pane').forEach(function(p){p.classList.toggle('on',p.dataset.pane===k)});
-D.querySelectorAll('.nav button').forEach(function(b){b.setAttribute('aria-current',b.dataset.go===k)});if(top){history.replaceState(null,'','#'+k);scrollTo(0,0)}}
+D.querySelectorAll('.nav button').forEach(function(b){b.setAttribute('aria-current',b.dataset.go===k)});if(top){history.replaceState(null,'','#'+k);scrollTo(0,0)}place()}
+function place(){D.querySelectorAll('.ch').forEach(function(c){var s=c.querySelector('svg'),n=c.querySelector('path.now'),w=c.scrollWidth-c.clientWidth,m=n&&/^M([\\d.]+) [\\d.]+V/.exec(n.getAttribute('d')),k,a;
+if(!s||w<=0||!c.clientWidth||c.dataset.p)return;c.dataset.p=1;k=s.viewBox.baseVal.width/c.scrollWidth;a=[].filter.call(s.querySelectorAll('text[text-anchor=end]'),function(t){return+t.getAttribute('x')<60});
+a.forEach(function(t){t.classList.add('ax');s.appendChild(t)});c.addEventListener('scroll',function(){a.forEach(function(t){t.setAttribute('transform','translate('+c.scrollLeft*k+')')})});
+c.scrollLeft=m?m[1]/k-c.clientWidth/4:c.dataset.at?c.dataset.at/k-c.clientWidth/3:c.classList.contains('end')?w:0})}
 function url(x){return location.pathname+location.search+x}
 function chip(on,t){var c=D.querySelector('.lv');c.className='lv'+(on?' on':'');c.textContent=t}
 function part(h,i){var l=D.getElementById(i);if(h&&l&&l.innerHTML!==h&&!l.contains(D.activeElement))l.innerHTML=h}
@@ -106,6 +111,9 @@ def num(v, digits=0, unit=""):
 
 
 def headline(v):
+    eur, eur2 = v.get("kosten_erwartet_heute_eur"), v.get("kosten_erwartet_morgen_eur")
+    if eur is not None:
+        return "Strom heute rund %s" % num(eur, 2, "€") + (", morgen %s" % num(eur2, 2, "€") if eur2 is not None else "")
     h, m = v.get("pv_prognose_heute_kwh"), v.get("pv_prognose_morgen_kwh")
     s = "Strom im Haus" if v.get("wetter_text") is None else "%s, %s" % (v["wetter_text"], num(v.get("temperatur"), 0, "°C"))
     if h is not None and m is not None and max(h, m) > 0:
@@ -127,11 +135,35 @@ def energy_card(v, flow):
             % (flow, "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % (a, escape(b)) for a, b in facts)))
 
 
+def _tips(tips):
+    return "".join('<div class="tip%s"><b>%s</b><span class="lab">%s</span></div>' % (" bad" if t.get("art") == "warnung" else " on" if t.get("aktiv") else "", escape(t["titel"]), escape(t["text"])) for t in tips)
+
+
+def urgent(tips):
+    """what costs money right now stands above everything else"""
+    hot = [t for t in tips or [] if t.get("art") == "warnung" and not t.get("ruhig")]
+    return '<div class="hot full">%s</div>' % _tips(hot) if hot else ""
+
+
 def advice_card(tips):
+    tips = [t for t in tips or [] if t.get("art") != "warnung" or t.get("ruhig")]
     if not tips:
         return ""
     return ('<section class="card flow full"><h2>Was jetzt tun?</h2><div class="tips">%s</div></section>'
-            % "".join('<div class="tip%s"><b>%s</b><span class="lab">%s</span></div>' % (" bad" if t.get("art") == "warnung" else " on" if t.get("aktiv") else "", escape(t["titel"]), escape(t["text"])) for t in tips))
+            % _tips(tips))
+
+
+def cost_card(v, pic="", saved=""):
+    """was der Strom kostet"""
+    g = v.get
+    main = [(a, num(g(k), 2, "€"), c) for a, k, c in (("heute erwartet", "kosten_erwartet_heute_eur", "xl"), ("heute bisher", "kosten_heute_eur", "fig"), ("morgen erwartet", "kosten_erwartet_morgen_eur", "fig")) if g(k) is not None]
+    if not main:
+        return ""
+    facts = [(a, num(g(k), 2, "€")) for a, k in (("dieser Monat " + ("seit " + g("kosten_monat_seit") if g("kosten_monat_seit") else "bisher"), "kosten_monat_eur"), ("heute gespart", "ersparnis_heute_eur"), ("Einspeiseerlös heute", "erloes_heute"), ("Einspeiseerlös Monat", "erloes_monat_eur")) if g(k)]
+    return ('<section class="card flow full"><h2>Stromkosten</h2><div class="facts" style="margin-top:0">%s</div>%s%s%s<p class="lab">Netzbezug zum Preis jeder Stunde, ohne Grundgebühr.%s</p></section>'
+            % ("".join('<div><div class="lab">%s</div><div class="%s">%s</div></div>' % (a, c, x) for a, x, c in main),
+               '<div class="facts">%s</div>' % "".join('<div><div class="lab">%s</div><div class="fig">%s</div></div>' % f for f in facts) if facts else "", pic, saved,
+               "" if g("kosten_erwartet_morgen_eur") is not None or g("kosten_erwartet_heute_eur") is None else " Für morgen fehlen noch die Preise."))
 
 
 def charts_card(pics, keys):
@@ -403,7 +435,7 @@ def render(v, fetched, now, error="", labels=None, pics=None, tips=None, names=N
 
     def pane(key, *parts):
         out.append('<div class="pane" data-pane="%s">%s</div>' % (key, "".join(parts)))
-    pane("haus", '<div class="live full" id="live">%s</div>' % live_part(v, pics.get("fluss"), names), '<section class="card full"><h2>Speicher</h2><div id="speicher">%s</div></section>' % stores if stores else "", advice_card(tips))
+    pane("haus", urgent(tips), '<div class="live full" id="live">%s</div>' % live_part(v, pics.get("fluss"), names), cost_card(v, pics.get("kosten") or "", pics.get("ersparnis") or ""), '<section class="card full"><h2>Speicher</h2><div id="speicher">%s</div></section>' % stores if stores else "", advice_card(tips))
     pane("fahrplan", plan_card(planned, weigh, pics.get("fahrplan") or ""), zones_card(zones), weigh_card(weigh, v), compare_card(compared, pics.get("vergleich"), v))
     pane("preise", price_card(v), bill_card(bill), charts_card(pics, ("preis", "preis_tage", "rechnung")))
     pane("geraete", recommend_card(v), storage_card(v, names), charts_card(pics, ("haus", "absenkung", "heizung", "spitzen")))

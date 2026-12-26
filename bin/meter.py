@@ -173,6 +173,10 @@ def totals(day, date, prices):
             gain += day["lieferung"][h] * p[1] / 100
     if known:
         t["kosten"], t["erloes"] = round(cost, 3), round(gain, 3)
+        import kosten                                                    # kosten is loaded later than this module
+        dev = kosten.measured(day, date, prices)
+        if dev:
+            t["geraete_eur"] = dev
     return t
 
 
@@ -202,6 +206,9 @@ def stats(all_totals, base, today):
         v["kosten_heute_eur"], v["erloes_heute"] = round(t["kosten"], 2), round(t["erloes"], 2)
         v["kosten_monat_eur"] = round(sum(x.get("kosten") or 0 for x in month.values()), 2)
         v["erloes_monat_eur"] = round(sum(x.get("erloes") or 0 for x in month.values()), 2)
+        saved = {d: sum(y["spart"] for y in x["geraete_eur"].values()) for d, x in month.items() if x.get("geraete_eur")}
+        if saved:
+            v["ersparnis_heute_eur"], v["ersparnis_monat_eur"] = round(saved.get(key, 0.0), 2), round(sum(saved.values()), 2)
     return v
 
 

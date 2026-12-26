@@ -93,6 +93,6 @@ def compute(cfg, books, abw, today, names):
             text = "In den letzten 7 Tagen %d %% mehr Strom als bei diesem Wetter üblich. Vorlauftemperatur, Raumsollwerte und Lüften prüfen." % round(abw)
         if text:
             code += bit
-            tips.append({"titel": "%s: läuft ineffizient" % label if got or text.startswith("1 kWh") else "%s: braucht mehr Strom als sonst" % label, "text": text, "aktiv": True, "art": "warnung"})
+            tips.append({"titel": "%s: läuft ineffizient" % label if got or text.startswith("1 kWh") else "%s: braucht mehr Strom als sonst" % label, "text": text, "aktiv": True, "art": "warnung", "ruhig": True})
     v["effizienz_warnung"], v["effizienz_text"] = code, " ".join("%s. %s" % (t["titel"], t["text"]) for t in tips)
     return v, tips

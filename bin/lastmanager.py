@@ -131,7 +131,7 @@ def compute(cfg, limit, state, grid_now, history, totals, hours, pv_hours, car_k
     def kw(x):
         return ("%.1f kW" % x).replace(".", ",").replace("-", "−")
     if limit and q and v["last_stufe"] == 2:
-        tips.append({"titel": "Jetzt Leistung reduzieren", "aktiv": True, "art": "last",
+        tips.append({"titel": "Jetzt Leistung reduzieren", "aktiv": True, "art": "warnung",
                      "text": "Diese Viertelstunde läuft auf %s hinaus, erlaubt sind %s. %s" % (kw(q["erwartet"]), kw(limit), "Rund %s weniger halten die Grenze." % kw(max(0.1, -v["leistung_frei_kw"])) if -v["leistung_frei_kw"] <= max(0.0, grid_now or 0.0)
                                                                                                     else "Sie ist nicht mehr zu halten; weniger Bezug hilft der nächsten Viertelstunde.")})
     elif limit and q and v["last_stufe"] == 1:

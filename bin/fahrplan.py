@@ -25,7 +25,7 @@ CSS += ('.tl{position:relative;margin:4px 0 8px}.tl-ax{position:relative;height:
         'k;font-size:13px;color:var(--ch-ink)}.tl-h div:last-child{text-align:right;white-space:nowrap}.tl-on{color:#5fc043}.tl-n{font-size:13px;color:var(--ch-ink);margin:14px 0 '
         '0}')
 CSS += ('.tl-p{position:relative;height:250px;margin:2px 0 4px;border-radius:5px;background:var(--ch-grid);overflow:hidden}.tl-p>*{position:absolute}.tl-p .q{top:0;bottom:0}.tl-p '
-        '.q1{background:#5fc043;opacity:.2}.tl-p .q2{background:#5fc043;opacity:.09}.tl-p .y{left:0;right:0;height:1px;background:var(--ch-ink);opacity:.35}.tl-p .yl{left:5px;font'
+        '.q1{background:#5fc043;opacity:.2}.tl-p .q2{background:#5fc043;opacity:.09}.tl-p .y{left:0;right:0;height:1px;background:var(--ch-ink);opacity:.55}.tl-p .yl{left:5px;font'
         '-size:12px;line-height:1;color:var(--ch-ink);transform:translateY(4px);text-shadow:0 0 3px #000,0 0 3px #000}.tl-p .n{top:0;bottom:0;width:1px;background:var(--ch-ink);op'
         'acity:.6}.tl-p .b{border:solid var(--card,#1c1c1e);border-width:1px 1px 0 0;border-radius:3px 3px 0 0;min-width:2px;color:#000;font-size:12px;font-style:normal;font-weigh'
         't:600;line-height:1.2;text-align:center;overflow:hidden;white-space:nowrap}.tl-p .f{top:0;bottom:0;border-left:2px dashed #fff}.tl-p svg{inset:0;width:100%;height:100%;fi'
@@ -38,8 +38,11 @@ CSS += ('.tl-p .d{background:repeating-linear-gradient(135deg,#9887ef 0 3px,rgba
         'ng-linear-gradient(135deg,#9887ef 0 3px,#2c2c2e 3px 6px)}'
         '.tl-ax{height:34px;line-height:17px;margin-top:3px;font-variant-numeric:tabular-nums}.tl-ax span.l{transform:none}.tl-ax span.r{transform:translateX(-100%)}.tl-ax b{color:var(--ink,#fff);font-weight:600}'
         '.tl-ax .d{top:17px}.tl-p .h{top:0;bottom:0;width:1px;background:#fff;opacity:.22}'
-        '.tl-g{position:relative;padding-left:26px}.tl-y{position:absolute;left:0;bottom:38px;width:22px;height:250px;font-size:12px;line-height:14px;text-align:right;color:var(--'
-        'ch-ink);font-variant-numeric:tabular-nums}.tl-y b{position:absolute;right:0;font-weight:400;transform:translateY(50%)}.tl-y b:first-child{top:0;transform:none}.hit{cursor'
+        '.tl-g{position:relative;padding-left:32px}.tl-y{position:absolute;left:0;bottom:41px;width:32px;height:250px;font-size:14px;line-height:16px;text-align:right;color:var(--'
+        'ink,#fff);font-variant-numeric:tabular-nums}.tl-y b{position:absolute;right:8px;font-weight:600;transform:translateY(50%)}.tl-y b:after{content:\'\';position:absolute;rig'
+        'ht:-8px;top:7px;width:5px;height:2px;background:var(--ch-ink)}.tl-y b:first-child{top:-18px;color:var(--ch-ink);font-weight:400;transform:none}.tl-y b:first-child:after{c'
+        'ontent:none}.tl-p .g{left:0;right:0;border-top:2px dashed #ff6b5e}.tl-p .gt{right:6px;font-size:13px;font-style:normal;font-weight:600;line-height:18px;padding:0 6px;bord'
+        'er-radius:4px;background:rgba(0,0,0,.75);color:#ff8a80}.tl-e{height:16px}.hit{cursor'
         ':pointer}.tl-p .hit.on{background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 2px #fff}.ch .hit.on{fill:var(--ch-ink);fill-opacity:.25}.tl-i{display:flex;flex-wrap:wrap;'
         'gap:2px 18px;margin:8px 0;padding:10px 14px;border-radius:10px;background:var(--surface-2,#2c2c2e);font-size:14px;line-height:1.45}.tl-i b{flex:1 1 100%;font-weight:600}')
 WASCH_H = range(8, 22)            # hours in which washing is assumed to happen without a plan
@@ -80,9 +83,10 @@ def _de(x, d=1):
     return ("%.*f" % (d, x)).replace(".", ",").replace("-", "−")
 
 
-def build(hours, plan, values, cfg, names, battery, ready_ts, water, now, wash=None):
+def build(hours, plan, values, cfg, names, battery, ready_ts, water, now, wash=None, tank=None):
     """-> lanes for the chart: [{"name", "info", "h": {hour start: (kW or None, kind)}, "pegel": [(ts, share 0..1, text)], "frist"}]
-    kind 1 = grid, 2 = own sunshine, 3 = battery supplies the house. water = [(ts, °C)], wash = usual kWh per day of washing machine, dryer and dishwasher"""
+    kind 1 = grid, 2 = own sunshine, 3 = battery supplies the house. water = [(ts, °C)], wash = usual kWh per day of washing machine, dryer and dishwasher,
+    tank = usual kWh of the hot water per hour of the day: part of the forecast of the house and taken out there"""
     by = {h["ts"]: h for h in hours}
     lanes = []
 
@@ -114,7 +118,7 @@ def build(hours, plan, values, cfg, names, battery, ready_ts, water, now, wash=N
         lo, hi = float(cfg["ww_min"]), float(cfg["ww_max"])
         run = (times.get("Warmwasser heizen") or ("", []))[1]
         low = min(t for _, t in water)
-        lanes.append({"name": "Warmwasser", "art": 2, "kurz": "jetzt %s °C" % _de(water[0][1], 0), "h": {ts: (float(cfg["ww_kw"]), kind(ts)) for ts in run if ts in by}, "pegel": [(ts, (t - lo) / max(1.0, hi - lo), "%s °C" % _de(t, 0)) for ts, t in water],
+        lanes.append({"name": "Warmwasser", "art": 2, "sonst": {ts: tank[datetime.datetime.fromtimestamp(ts).hour] for ts in by} if tank else {}, "kurz": "jetzt %s °C" % _de(water[0][1], 0), "h": {ts: (float(cfg["ww_kw"]), kind(ts)) for ts in run if ts in by}, "pegel": [(ts, (t - lo) / max(1.0, hi - lo), "%s °C" % _de(t, 0)) for ts, t in water],
                       "info": "%s °C, tiefster Wert %s °C (Mindestwert %s °C)" % (_de(water[0][1], 0), _de(low, 0), _de(lo, 0))})
     warm = plan.get("heizung") or {}
     if sum((warm.get("h") or {}).values()) > 0.1:
@@ -167,9 +171,15 @@ def layers(hours, lanes):
     return [(0, "übriges Haus", {ts: x for ts, x in house.items() if x > 0.02})] + out
 
 
+def supply(hours, lanes, stack):
+    """{hour: kW} the battery gives to the house: at most what the sun leaves open"""
+    need = {h["ts"]: max(0.0, sum(kw.get(h["ts"], 0.0) for _, _, kw in stack) - h["pv"]) for h in hours}
+    return {ts: min(kw, need[ts]) for la in lanes for ts, (kw, kind) in la["h"].items() if kind == 3 and kw and ts in need}
+
+
 def _scale(top):
     """distance of the lines, kW"""
-    return next((s for s in (0.5, 1, 2, 5, 10, 20) if top / s <= 4.5), 50)
+    return next((s for s in (0.5, 1, 2, 5, 10, 20) if top / s <= 6.5), 50)
 
 
 def _axis(t0, t1):
@@ -179,10 +189,12 @@ def _axis(t0, t1):
     return [ts for ts in range(first, int(t1) + 1, 3600) if datetime.datetime.fromtimestamp(ts).hour % step == 0]
 
 
-def overview(hours, plan, rows, lanes, zones, now):
-    """HTML: one picture for all devices. Blocks stacked per hour (height = kW), above them the PV curve, behind them the cheap hours; below it the list with times and prices. Fits a phone without scrolling."""
+def overview(hours, plan, rows, lanes, zones, now, limit=None, saves=None, dear=""):
+    """HTML: one picture for all devices. Blocks stacked per hour (height = kW), above them the PV curve, behind them the cheap hours; below it the list with times and prices. Fits a phone without scrolling.
+    limit = highest power allowed from the grid, kW; saves = {device: € against starting it at once}; dear = why the timetable may cost more than that"""
     if len(hours) < 3 or not lanes:
         return ""
+    import kosten                                                        # kosten imports this module
     t0, t1 = max(now, hours[0]["ts"]), hours[-1]["ts"] + 3600
     pos = lambda ts: 100.0 * (min(t1, max(t0, ts)) - t0) / (t1 - t0)  # noqa: E731
     wide = lambda a, b: "left:%.2f%%;width:%.2f%%" % (pos(a), max(0.0, pos(b) - pos(a)))  # noqa: E731
@@ -193,16 +205,21 @@ def overview(hours, plan, rows, lanes, zones, now):
     if shown:
         out.append('<div class="tl-t tl-z">%s</div>' % "".join('<i class="p%d" style="%s">%s</i>' % (
             z["stufe"], wide(z["von"], z["bis"]), "%s ct" % _de(z["ct"], 0) if pos(z["bis"]) - pos(z["von"]) > 11 else "") for z in shown))
+    else:
+        out.append('<div class="tl-e"></div>')                           # room for the unit of the axis
     # the picture
     stack = layers(hours, lanes)
     high = {h["ts"]: sum(kw.get(h["ts"], 0.0) for _, _, kw in stack) for h in hours}
     most = max(h["pv"] for h in hours)
     top = max(1.0, most, max(high.values())) * 1.08
+    drawn = bool(limit) and limit <= 4 * top                             # a limit far above would leave nothing of the blocks
+    if drawn:
+        top = max(top, limit * 1.1)
     step = _scale(top)
     pct = lambda kw: 100.0 * kw / top  # noqa: E731
     out.append('<div class="tl-p" role="img" aria-label="%s">' % escape("Energiefahrplan, höchste Leistung %s kW: %s" % (_de(max(high.values())), ", ".join(n for _, n, _ in stack))))
     out += ['<i class="q q%d" style="%s"></i>' % (z["stufe"], wide(z["von"], z["bis"])) for z in shown if z["stufe"] <= 2]
-    lines = [step * i for i in range(1, int(top / step) + 1) if pct(step * i) < 91]
+    lines = [step * i for i in range(1, int(top / step) + 1) if pct(step * i) < 98]
     out += ['<i class="y" style="bottom:%.2f%%"></i>' % pct(kw) for kw in lines]
     foot, by_pv = dict.fromkeys(high, 0.0), {h["ts"]: h["pv"] for h in hours}
     for art, name, kws in stack:
@@ -217,22 +234,30 @@ def overview(hours, plan, rows, lanes, zones, now):
                 i = j
         for ts, kw in kws.items():
             foot[ts] += kw
-    gives = {ts: min(kw, max(0.0, high[ts] - pv)) for h in hours for ts, pv in [(h["ts"], h["pv"])] for la in lanes for kw, kind in [la["h"].get(ts) or (0, 0)] if kind == 3 and kw}
+    gives, money = supply(hours, lanes, stack), kosten.per_hour(hours, lanes, stack)
     for ts, kw in gives.items():                                         # what the battery covers, on top of the sun
         if kw > 0.05:
             out.append('<i class="d" style="%s;bottom:%.2f%%;height:%.2f%%"></i>' % (wide(ts, ts + 3600), pct(by_pv[ts]), pct(kw)))
+    if drawn:                                                            # name above the line, below it when there is no room
+        out.append('<i class="g" style="bottom:%.2f%%"></i><i class="gt" style="bottom:%.2f%%">Grenze %s kW</i>' % (pct(limit), pct(limit) + 1.2 if pct(limit) < 90.5 else pct(limit) - 9, _de(limit, 0 if limit == int(limit) else 1)))
     out += ['<i class="%s" style="left:%.2f%%"></i>' % ("h" if datetime.datetime.fromtimestamp(ts).hour else "n", pos(ts)) for ts in ticks if ts < t1]
     if most > 0.05:
         pts = " ".join("%.2f,%.2f %.2f,%.2f" % (pos(h["ts"]), 100 - pct(h["pv"]), pos(h["ts"] + 3600), 100 - pct(h["pv"])) for h in hours)
         out.append('<svg viewBox="0 0 100 100" preserveAspectRatio="none"><polyline class="o" vector-effect="non-scaling-stroke" points="%s"/><polyline class="v" vector-effect="non-scaling-stroke" points="%s"/></svg>' % (pts, pts))
     for due in sorted({la["frist"] for la in lanes if la.get("frist") and t0 < la["frist"] < t1}):
         out.append('<i class="f" style="left:%.2f%%"></i>' % pos(due))
-    measured = any(la.get("sonst") is not None for la in lanes)
+    measured = any(la.get("sonst") is not None for la in lanes if la.get("art") == 6)
     for h in hours:
-        tip = ["%s, %s ct" % (datetime.datetime.fromtimestamp(h["ts"]).strftime("%d.%m. %H:00"), _de(h.get("echt", (h["bezug"],))[0]))]
+        m = money[h["ts"]]
+        tip = ["%s, %s ct" % (datetime.datetime.fromtimestamp(h["ts"]).strftime("%d.%m. %H:00"), _de(h.get("echt", (h["bezug"],))[0])),
+               "Netzbezug %s kWh kostet %s €" % (_de(m["bezug"]), _de(m["kosten"], 2)) if m["bezug"] > 0.05 else "kein Netzbezug, kostet nichts"]
+        if m["lieferung"] > 0.05:
+            tip.append("Einspeisung %s kWh bringt %s €" % (_de(m["lieferung"]), _de(m["erloes"], 2)))
+        kw = max(0.0, high[h["ts"]] - h["pv"] - gives.get(h["ts"], 0.0))
+        tip.append("Zusammen %s kW, aus dem Netz %s kW%s" % (_de(high[h["ts"]]), _de(kw), " von höchstens %s kW" % _de(limit) if limit else ""))
         if most > 0.05:
             tip.append("Sonne: %s kW" % _de(h["pv"]))
-        tip += ["%s: %s kW%s" % (n, _de(kw[h["ts"]]), " (angenommen)" if a == 6 and not measured else "") for a, n, kw in reversed(stack) if h["ts"] in kw]
+        tip += ["%s: %s kW%s%s" % (n, _de(kw[h["ts"]]), " (angenommen)" if a == 6 and not measured else "", ", %s €" % _de(m["teile"][(a, n)], 2) if m["teile"][(a, n)] >= 0.005 else "") for a, n, kw in reversed(stack) if h["ts"] in kw]
         tip += ["%s liefert %s kW" % (la["name"], _de(gives[h["ts"]])) for la in lanes if la.get("art") == 5 and gives.get(h["ts"])]
         out.append('<i class="hit" style="%s" title="%s"></i>' % (wide(h["ts"], h["ts"] + 3600), escape("\n".join(tip))))
     out.append('</div><div class="tl-y" aria-hidden="true"><b>kW</b>%s</div>' % "".join('<b style="bottom:%.2f%%">%s</b>' % (pct(kw), _de(kw, 0 if step >= 1 or not kw else 1)) for kw in [0] + lines))
@@ -245,7 +270,9 @@ def overview(hours, plan, rows, lanes, zones, now):
             out.append('<span%s style="left:%.2f%%">%s</span>' % (' class="r"' if p > 94 else "", p, "24:00" if p > 94 and not d.hour else d.strftime("%H:00")))
         if not d.hour and p <= 94:
             out.append('<span class="%s" style="left:%.2f%%"><b>morgen</b></span>' % ("d" if p >= 20 else "l d", p if p >= 20 else max(14.0, p)))
-    out.append('</div></div><p class="tl-n">Stunde antippen zeigt ihre Werte. Höhe = Leistung.%s%s%s%s</p><div class="tl-l">' % (" Was unter der grünen Linie liegt, deckt die Sonne." if most > 0.05 else "", " Schraffiert: versorgt der Speicher." if gives else "", " Grün hinterlegt: günstige Zeiten." if any(z["stufe"] <= 2 for z in shown) else "", " Gestrichelt: Abfahrt." if any(la.get("frist") for la in lanes) else ""))
+    out.append('</div></div><p class="tl-n">Stunde antippen zeigt ihre Werte. Höhe = Leistung.%s%s%s%s</p><div class="tl-l">' % (" Was unter der grünen Linie liegt, deckt die Sonne." if most > 0.05 else "", " Schraffiert: versorgt der Speicher." if gives else "", " Grün hinterlegt: günstige Zeiten." if any(z["stufe"] <= 2 for z in shown) else "", " Senkrecht gestrichelt: Abfahrt." if any(la.get("frist") for la in lanes) else ""))
+    if limit:
+        out[-1] = out[-1].replace("</p>", (" Rot gestrichelt: Leistungsgrenze für den Netzbezug%s." % ("; mit Sonne oder Speicher dürfen die Blöcke darüber liegen" if most > 0.05 or gives else "") if drawn else " Die Leistungsgrenze von %s kW liegt weit über dem Plan." % _de(limit, 0)) + "</p>", 1)
 
     # the list: what is planned, in the order it starts
     def row(art, name, small, right="", below=""):
@@ -255,6 +282,7 @@ def overview(hours, plan, rows, lanes, zones, now):
         out.append(row("s", "Sonne", "Überschuss " + _once(_spans(spare, now)) if spare else "kein Überschuss, das Haus braucht alles selbst", "%s kWh" % _de(sum(e for _, e in sun(hours, now))), "bis %s kW" % _de(most)))
     part = {h["ts"]: h["part"] for h in hours}
     amount = lambda art: sum(x * part[ts] for a, _, kw in stack if a == art for ts, x in kw.items())  # noqa: E731
+    price = lambda art: "%s €" % _de(sum(x for m in money.values() for (a, _), x in m["teile"].items() if a == art), 2)  # noqa: E731
     used, heat = set(), next((la["name"] for la in lanes if la.get("saeulen")), "Heizung")
     store = lanes[0]["name"] if plan.get("speicher_pegel") else None
     for r in rows:
@@ -263,22 +291,33 @@ def overview(hours, plan, rows, lanes, zones, now):
         la = info.get(dev) or {}
         used.add(dev)
         small = ('<span class="tl-on">läuft jetzt</span> · ' if r["jetzt"] else "") + escape(_once(r["zeit"]).replace("jetzt–", "bis ") + ("" if name == "Vorheizen" or not la.get("kurz") else " · " + la["kurz"]))
+        if (saves or {}).get(dev, 0.0) >= 0.05:
+            small += ' · <span class="tl-on">spart %s €</span>' % _de(saves[dev], 2)
         if name == "Vorheizen" and la.get("saeulen"):                    # the blocks show all of the heating
-            extra = " · davon %s kWh%s" % (_de(r["kwh"]), " zu %s ct" % _de(r["ct"]) if r.get("ct") is not None else "") if r.get("kwh") else ""
-            out.append(row(1, dev, small.replace("</span> · ", "</span> · vorheizen ") if r["jetzt"] else "vorheizen " + small, "%s kWh" % _de(amount(1)), escape(extra[3:])))
+            extra = " (%s kWh%s)" % (_de(r["kwh"]), " zu %s ct" % _de(r["ct"]) if r.get("ct") is not None else "") if r.get("kwh") else ""
+            out.append(row(1, dev, (small.replace("</span> · ", "</span> · vorheizen ") if r["jetzt"] else "vorheizen " + small) + extra, price(1), "%s kWh" % _de(amount(1))))
             continue
         title = name.replace("Speicher", store, 1) if dev == store and store else name
-        out.append(row(la.get("art", 0), title, small, "%s kWh" % _de(r.get("kwh") or amount(6)) if r.get("kwh") or (la.get("sonst") and amount(6) > 0.05) else "", "%s ct" % _de(r["ct"]) if r.get("ct") is not None else ""))
+        kwh = (r.get("kwh") or 0) if dev == store or not la.get("art") else amount(la["art"]) if la["art"] != 6 or la.get("sonst") else 0
+        out.append(row(la.get("art", 0), title, small, price(la["art"]) if kwh > 0.05 and la.get("art") else "", "%s kWh" % _de(kwh) if kwh > 0.05 else ""))
     if store and store not in used and info[store]["h"]:
         charge = any(k != 3 for _, k in info[store]["h"].values())
-        out.append(row(5, store, escape("%s%s" % ("lädt · " if charge else "", info[store]["kurz"])), "%s kWh" % _de(amount(5)) if charge else ""))
+        out.append(row(5, store, escape("%s%s" % ("lädt · " if charge else "", info[store]["kurz"])), price(5) if charge else "", "%s kWh" % _de(amount(5)) if charge else ""))
         used.add(store)
     if sum(kw * part[ts] for ts, kw in gives.items()) > 0.05:
         out.append(row("5d", "%s versorgt das Haus" % store, escape(_once(_spans(sorted(gives), now))), "%s kWh" % _de(sum(kw * part[ts] for ts, kw in gives.items()))))
     if heat in info and info[heat].get("saeulen") and heat not in used:
-        out.append(row(1, heat, "läuft nach Außentemperatur", "%s kWh" % _de(amount(1))))
-    out.append(row(0, "übriges Haus", "laut Verbrauchsprognose", "%s kWh" % _de(amount(0))))
-    out.append("</div>")
+        out.append(row(1, heat, "läuft nach Außentemperatur", price(1), "%s kWh" % _de(amount(1))))
+    out.append(row(0, "übriges Haus", "laut Verbrauchsprognose", price(0), "%s kWh" % _de(amount(0))))
+    buy, cost, sell, gain = (kosten.total(money, k) for k in ("bezug", "kosten", "lieferung", "erloes"))
+    out.append(row("g", "Netzbezug gesamt", "im Schnitt %s ct je kWh" % _de(100 * cost / buy) if buy > 0.05 else "nicht nötig", "<b>%s €</b>" % _de(cost, 2), "%s kWh" % _de(buy)))
+    if sell > 0.05:
+        out.append(row("s", "Einspeisung", "Erlös, geht von den Kosten ab", "%s €" % _de(gain, 2), "%s kWh" % _de(sell)))
+    out.append('</div><p class="tl-n">Kosten = Netzbezug zum Preis der jeweiligen Stunde, ohne Grundgebühr. %sLaufen mehrere Geräte zugleich, teilen sie sich den Netzbezug.%s</p>' % ("Was die Sonne oder der Speicher deckt, kostet hier nichts. " if most > 0.05 else "",
+                                                                                                    " „Spart“ vergleicht mit sofortigem Einschalten, beim Warmwasser mit den üblichen Heizzeiten." if any(x >= 0.05 for x in (saves or {}).values()) else ""))
+    total = sum((saves or {}).values())
+    if total <= -0.05 and dear:
+        out.append('<p class="tl-n"><b>Dieser Plan kostet %s € mehr als sofortiges Einschalten.</b> %s</p>' % (_de(-total, 2), escape(dear)))
     idle = ["%s (%s)" % (la["name"], la["kurz"].split(" → ")[0]) if la.get("kurz") else la["name"] for la in lanes if la["name"] not in used and not la.get("saeulen")]
     if idle:
         out.append('<p class="tl-n">Nichts geplant: %s</p>' % escape(", ".join(idle)))

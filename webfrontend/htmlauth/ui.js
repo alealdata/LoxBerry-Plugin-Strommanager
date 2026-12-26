@@ -80,7 +80,9 @@
       } else if (!val("daten_ok")) {
         cls = "warn"; msg = "<b>Messwerte sind nicht vollständig.</b> Netzleistung und Hausverbrauch müssen mindestens alle 20 Minuten kommen. Zuletzt gesehen " + ago(cs.gesehen, now) + ".";
       } else {
-        cls = ""; msg = "<b>" + (has("wetter_text") ? esc(val("wetter_text")) + ", " + fnum(val("temperatur")) + " °C" : "Messwerte aktuell") + "</b><br>Letzter Messwert " + ago(cs.gesehen, now)
+        var sky = has("wetter_text") ? esc(val("wetter_text")) + ", " + fnum(val("temperatur")) + " °C" : "", eur = has("kosten_erwartet_heute_eur");
+        cls = val("kosten_warnung") ? "warn" : "";
+        msg = "<b>" + (eur ? "Strom heute rund " + fnum(val("kosten_erwartet_heute_eur"), 2) + " €" + (has("kosten_erwartet_morgen_eur") ? ", morgen " + fnum(val("kosten_erwartet_morgen_eur"), 2) + " €" : "") : sky || "Messwerte aktuell") + "</b><br>" + (eur && sky ? sky + " · " : "") + "Letzter Messwert " + ago(cs.gesehen, now)
           + (has("pv_prognose_heute_kwh") ? " · PV-Prognose heute " + fnum(val("pv_prognose_heute_kwh"), 1) + " kWh, morgen " + fnum(val("pv_prognose_morgen_kwh"), 1) + " kWh" : "") + ".";
       }
     }
@@ -95,8 +97,16 @@
       panes[p[0]] = el('<div class="sw-pane"></div>');
     });
     function add(k, node) { panes[k].appendChild(node); }
+    // wide charts on a narrow screen: start at "now" or with the newest days, the same in bin/page.py
+    function place() {
+      root.querySelectorAll(".ch").forEach(function(c){var s=c.querySelector("svg"),n=c.querySelector("path.now"),w=c.scrollWidth-c.clientWidth,m=n&&/^M([\d.]+) [\d.]+V/.exec(n.getAttribute("d")),k,a;
+        if(!s||w<=0||!c.clientWidth||c.dataset.p)return;c.dataset.p=1;k=s.viewBox.baseVal.width/c.scrollWidth;a=[].filter.call(s.querySelectorAll("text[text-anchor=end]"),function(t){return+t.getAttribute("x")<60});
+        a.forEach(function(t){t.classList.add("ax");s.appendChild(t)});c.addEventListener("scroll",function(){a.forEach(function(t){t.setAttribute("transform","translate("+c.scrollLeft*k+")")})});
+        c.scrollLeft=m?m[1]/k-c.clientWidth/4:c.dataset.at?c.dataset.at/k-c.clientWidth/3:c.classList.contains("end")?w:0});
+    }
     function show(k) {
       PANE = k;
+      setTimeout(place, 0);
       Object.keys(panes).forEach(function (x) { panes[x].hidden = x !== k; });
       nav.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-current", b.getAttribute("data-go") === k); });
     }
@@ -118,17 +128,26 @@
 
     var NM = STATE.namen || {}, B = (STATE.consumption || {}).rechnung, autark = cfg.betriebsmodus === "autarkie";
     var adv = STATE.advice || [], ch = STATE.charts || {}, T = STATE.tarife || {};
+    var hot = adv.filter(function (t) { return t.art === "warnung" && !t.ruhig; });          // costs money right now: above everything else
+    adv = adv.filter(function (t) { return t.art !== "warnung" || t.ruhig; });
+    function tip(t) { return '<div class="sw-tip' + (t.art === "warnung" ? " bad" : t.aktiv ? " on" : "") + '"><b>' + esc(t.titel) + "</b>" + esc(t.text) + "</div>"; }
     if (adv.length) {
-      add("haus", el('<div class="sw-card"><div class="sw-rulehead sw-gap"><h3>Was jetzt tun?</h3><span class="sw-chip on">' + (autark ? "Max. Autarkie" : "Kostenoptimiert") + '</span></div><div class="sw-tips">' + adv.map(function (t) {
-        return '<div class="sw-tip' + (t.art === "warnung" ? " bad" : t.aktiv ? " on" : "") + '"><b>' + esc(t.titel) + "</b>" + esc(t.text) + "</div>";
-      }).join("") + '</div><p class="sw-muted">Berechnet aus Strompreis, PV- und Verbrauchsprognose sowie den Speicherständen von Batterie, Warmwasser und Autos. Das Plugin schaltet nichts selbst; Loxone kann die Werte an Energiemanager und Lastmanager übernehmen.</p></div>'));
-    } else if (cfg.advisor_enabled && has("boerse_ct")) {
+      add("haus", el('<div class="sw-card"><div class="sw-rulehead sw-gap"><h3>Was jetzt tun?</h3><span class="sw-chip on">' + (autark ? "Max. Autarkie" : "Kostenoptimiert") + '</span></div><div class="sw-tips">' + adv.map(tip).join("") + '</div><p class="sw-muted">Berechnet aus Strompreis, PV- und Verbrauchsprognose sowie den Speicherständen von Batterie, Warmwasser und Autos. Das Plugin schaltet nichts selbst; Loxone kann die Werte an Energiemanager und Lastmanager übernehmen.</p></div>'));
+    } else if (!hot.length && cfg.advisor_enabled && has("boerse_ct")) {
       add("haus", el('<div class="sw-state warn"><b>Noch keine Empfehlungen.</b> Dafür braucht das Plugin mindestens 3 Tage Verbrauchshistorie; sie entsteht aus dem gemeldeten Hausverbrauch.</div>'));
     }
 
     function fig(label, key, digits, unit, cls) { return has(key) ? '<div class="sw-fig ' + (cls || "") + '"><span class="sw-muted">' + esc(label) + "</span><b>" + fnum(val(key), digits) + " " + esc(unit) + "</b></div>" : ""; }
     function card(title, inner) { return el('<div class="sw-card"><h3>' + title + "</h3>" + inner + "</div>"); }
     function figs() { return '<div class="sw-figs">' + Array.prototype.join.call(arguments, "") + "</div>"; }
+
+    if (has("kosten_heute_eur") || has("kosten_erwartet_heute_eur")) {
+      var costs = card("Stromkosten", figs(fig("Heute erwartet", "kosten_erwartet_heute_eur", 2, "€", "sw-imp"), fig("Heute bisher", "kosten_heute_eur", 2, "€"), fig("Morgen erwartet", "kosten_erwartet_morgen_eur", 2, "€", "sw-imp"),
+          fig("Dieser Monat " + (has("kosten_monat_seit") ? "seit " + val("kosten_monat_seit") : "bisher"), "kosten_monat_eur", 2, "€"), fig("Heute gespart", "ersparnis_heute_eur", 2, "€", "sw-exp"), val("erloes_heute") ? fig("Einspeiseerlös heute", "erloes_heute", 2, "€", "sw-exp") : "", val("erloes_monat_eur") ? fig("Einspeiseerlös Monat", "erloes_monat_eur", 2, "€", "sw-exp") : "")
+        + (ch.kosten ? '<div class="sw-pch sw-gap" style="margin-top:14px">' + ch.kosten + "</div>" : "") + (ch.ersparnis || "")
+        + '<p class="sw-muted">Netzbezug zum Preis jeder Stunde, ohne Grundgebühr.' + (has("kosten_erwartet_heute_eur") && !has("kosten_erwartet_morgen_eur") ? " Für morgen fehlen noch die Preise." : "") + "</p>");
+      panes.haus.insertBefore(costs, panes.haus.firstChild);
+    }
 
     var A = cs.abwaegung, F = STATE.einspeisung || {}, est = val("lieferung_geschaetzt");
     var Z = cs.zonen, zcard;
@@ -181,6 +200,7 @@
       panes.haus.insertBefore(tiles, panes.haus.firstChild); panes.haus.insertBefore(fc, tiles);
       var stores = STATE.speicher ? card("Speicher", '<div class="sw-stores">' + STATE.speicher + "</div>") : null;
       if (stores) panes.haus.insertBefore(stores, tiles.nextSibling);
+      if (costs) panes.haus.insertBefore(costs, tiles.nextSibling);
       LIVE = function (d) {
         var ok = d && !d.fehler && d.values.daten_ok;
         chip.className = "sw-muted sw-livechip" + (ok ? " on" : "");
@@ -334,6 +354,7 @@
         .catch(function (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = "Jetzt aktualisieren"; });
     });
     add("energie", all);
+    if (hot.length) panes.haus.insertBefore(el('<div class="sw-tips sw-hot">' + hot.map(tip).join("") + "</div>"), panes.haus.firstChild);
     wrap.appendChild(nav);
     Object.keys(panes).forEach(function (k) { if (panes[k].firstChild) wrap.appendChild(panes[k]); else { nav.querySelector('[data-go="' + k + '"]').remove(); if (PANE === k) PANE = "haus"; } });
     show(PANE);

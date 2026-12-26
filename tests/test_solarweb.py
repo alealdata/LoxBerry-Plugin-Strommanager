@@ -30,6 +30,7 @@ import absenkung  # noqa: E402
 import haus  # noqa: E402
 import heizbedarf  # noqa: E402
 import heizung  # noqa: E402
+import kosten  # noqa: E402
 import lastmanager  # noqa: E402
 import loxone  # noqa: E402
 import suche  # noqa: E402
@@ -1753,10 +1754,100 @@ def test_overview():
     check(abs(st[0][T0] - 0.6) < 1e-6 and abs(st[0][T0 + 3600] - 0.6) < 1e-6 and st[1][T0 + 3600] == 1.4 and st[6] == {T0: 1.0} and 5 not in st, "usual heating counts once, preheating on top; a discharging battery is no load: %s" % st)
     r = [{"name": "Vorheizen", "zeit": "14:00–15:00", "jetzt": 0, "kwh": 1.0, "ct": 20.0}]
     h2 = fahrplan.overview(hs, {"zeiten": []}, r, warm, None, T0)
-    check("<b>H</b><small>vorheizen 14:00–15:00</small>" in h2 and "1,8 kWh<small>davon 1,0 kWh zu 20,0 ct" in h2, "list and blocks show the same heating: %s" % h2[-900:])
+    check("<b>H</b>" in h2 and "vorheizen 14:00–15:00 (1,0 kWh zu 20,0 ct)" in h2 and "0,14 €<small>1,8 kWh" in h2, "list and blocks show the same heating: %s" % h2[-900:])
     check(fahrplan.CSS.split(".tl-p{")[1] in open(os.path.join(ROOT, "webfrontend", "htmlauth", "ui.css"), encoding="utf-8").read(), "same look in the plugin and in the app page")
     dark = fahrplan.overview(_hours([10] * 20), {"zeiten": []}, [], [{"name": "B", "h": {}, "pegel": [], "info": "", "kurz": "70 %"}], None, T0)
     check("Sonne" not in dark and "Nichts geplant: B (70 %)" in dark, "no sunshine, nothing planned")
+
+
+def test_costs():
+    now = datetime(2026, 12, 9, 22, 30).timestamp()
+    t0 = int(datetime(2026, 12, 9, 22).timestamp())
+    hs = [{"ts": t0 + i * 3600, "part": 0.5 if not i else 1.0, "bezug": 20.0 if i < 14 else 40.0, "lieferung": 5.0, "pv": 6.0 if i == 14 else 0.0, "load": 1.0} for i in range(26)]
+    lanes = [{"name": "Auto", "art": 3, "h": {t0 + 3600: (4.0, 1), t0 + 14 * 3600: (3.0, 2)}, "pegel": [], "info": "", "kurz": ""},
+             {"name": "Warmwasser", "art": 2, "h": {t0 + 3600: (1.0, 1)}, "sonst": {h["ts"]: 0.2 for h in hs}, "pegel": [], "info": "", "kurz": ""},
+             {"name": "Akku", "art": 5, "h": {t0 + 15 * 3600: (3.0, 3)}, "pegel": [], "info": "", "kurz": ""}]
+    b = kosten.per_hour(hs, lanes)
+    check(abs(b[t0]["kosten"] - 0.08) < 1e-9, "running hour counts partly, hot water is not counted twice: %s" % b[t0])
+    m = b[t0 + 3600]
+    check(abs(m["bezug"] - 5.8) < 1e-9 and abs(m["kosten"] - 1.16) < 1e-9 and abs(sum(m["teile"].values()) - m["kosten"]) < 1e-9 and abs(m["teile"][(3, "Auto")] - 0.8) < 1e-9, "devices share the cost: %s" % m)
+    sun = b[t0 + 14 * 3600]
+    check(sun["kosten"] == 0 and abs(sun["lieferung"] - 2.2) < 1e-9 and abs(sun["erloes"] - 0.11) < 1e-9 and b[t0 + 15 * 3600]["kosten"] == 0, "sun and battery cost nothing: %s" % sun)
+    v = kosten.expected(b, {"kosten_heute_eur": 3.0, "erloes_heute": 0.5}, now)
+    check(v["kosten_erwartet_heute_eur"] == round(3.08 + 1.16, 2) and v["erloes_erwartet_heute_eur"] == 0.5 and abs(v["kosten_erwartet_morgen_eur"] - round(12 * 0.16 + 10 * 0.32, 2)) < 0.011, "today and tomorrow: %s" % v)
+    short = kosten.expected({ts: x for ts, x in b.items() if ts < t0 + 9 * 3600}, {}, now)
+    check(short == {}, "no guess without prices or without a measured part: %s" % short)
+    book = {}
+    early = datetime(2026, 12, 10, 0, 5).timestamp()
+    check(not kosten.remember(book, v, now) and kosten.remember(book, v, early) and not kosten.remember(book, v, early) and list(book) == ["2026-12-10"], "one forecast in the morning")
+    old = [dict(h, echt=(h["bezug"], h["lieferung"]), bezug=1000.0) for h in hs]
+    check(abs(kosten.total(kosten.per_hour(old, lanes), "kosten") - kosten.total(b, "kosten")) < 1e-9, "real prices in the mode for self-sufficiency")
+    html = fahrplan.overview(hs, {"zeiten": []}, [{"name": "Auto laden", "zeit": "23:00–00:00", "jetzt": 0, "kwh": 7.0, "ct": 20.0}], lanes, None, now)
+    got = [float(x.replace(",", ".")) for x in re.findall(r"<div>(?:<b>)?([\d,]+) €", html)]
+    check("Netzbezug gesamt" in html and "Einspeisung 2,2 kWh bringt 0,11 €" in html and "Netzbezug 5,8 kWh kostet 1,16 €" in html and "Auto: 4,0 kW, 0,80 €" in html, "costs of an hour: %s" % html[-2500:])
+    check(abs(kosten.total(b, "kosten") - float(re.search(r"<b>([\d,]+) €</b>", html).group(1).replace(",", "."))) < 0.006 and len(got) >= 3, "sum of the list: %s" % got)
+    check('class="g"' not in html and "Grenze" not in html, "no limit set")
+    for lim, line in ((10.0, True), (5.5, True), (60.0, False)):
+        h = fahrplan.overview(hs, {"zeiten": []}, [], lanes, None, now, lim)
+        at = re.search(r'class="g" style="bottom:([\d.]+)%', h)
+        ax = [(float(a), float(b.replace(",", "."))) for a, b in re.findall(r'<b style="bottom:([\d.]+)%">([\d,]+)</b>', h)]
+        check(bool(at) == line and "von höchstens" in h and "Leistungsgrenze" in h and 4 <= len(ax) <= 7, "limit %s: %s" % (lim, ax))
+        check(not line or (abs(float(at.group(1)) / lim - ax[1][0] / ax[1][1]) < 0.02 and float(at.group(1)) < 95), "line fits the axis: %s %s" % (lim, at and at.group(1)))
+        check(max(float(b) + float(k) for b, k in re.findall(r'class="b [^"]*" style="[^"]*bottom:([\d.]+)%;height:([\d.]+)%', h)) <= 100, "blocks stay inside")
+    tot = {"2026-12-0%d" % d: {"kosten": d / 1.0, "erloes": -0.2 if d == 8 else 0.1, "bezug": 5.0 * d, "lieferung": 1.0, "netz_anteil": 0.4 if d == 6 else 1.0} for d in range(5, 10)}
+    rows = kosten.days(tot, {"2026-12-08": {"eur": 7.5, "kwh": None}}, date(2026, 12, 9))
+    check([r["tag"][-1] for r in rows] == ["5", "7", "8"] and rows[-1]["plan"] == 7.5, "complete days only: %s" % rows)
+    check(kosten.since(tot, date(2026, 12, 9)) == "5.12." and kosten.since({"2026-12-01": {"kosten": 1}}, date(2026, 12, 9)) == "" == kosten.since(tot, date(2027, 1, 2)), "counted since")
+    svg = charts.cost_chart(rows)
+    import xml.dom.minidom
+    xml.dom.minidom.parseString(svg)
+    check("8.12.: 8,00 €\nNetzbezug 40,0 kWh, im Schnitt 20,0 ct" in svg and "am Morgen erwartet: 7,50 €" in svg and charts.cost_chart([]) == "" and not re.search(r'height="-', svg), "cost per day: %s" % svg[-900:])
+    page_ = page.cost_card(dict(v, kosten_heute_eur=3.0))
+    check("heute erwartet" in page_ and "4,24" in page_ and page.cost_card({}) == "", "card: %s" % page_)
+    prof = {"2026-12-0%d" % d: [0.1 * d] * 24 for d in range(1, 5)}
+    check(abs(solarweb.usual_water(prof, date(2026, 12, 4))[3] - 0.2) < 1e-9 and solarweb.usual_water({}, date(2026, 12, 4)) is None, "usual hot water")
+
+
+def test_savings():
+    prices_ = {int(datetime(2026, 12, 8, h).timestamp()): (10.0 if h < 12 else 30.0, 5.0) for h in range(24)}
+    load = [1.0] * 24
+    load[2], load[13] = 11.0, 5.0
+    day = {"load": load, "bezug": [x if h != 13 else 0.0 for h, x in enumerate(load)], "lieferung": [0.0] * 24, "netz_n": 288, "n": 288,
+           "geraete": {"autos": {"h": [10.0 if h == 2 else 4.0 if h == 13 else 0.0 for h in range(24)], "n": 288}, "wwpower": {"h": [0.0] * 24, "n": 288}}}
+    m = kosten.measured(day, "2026-12-08", prices_)
+    check(m == {"autos": {"kwh": 14.0, "eur": 1.0, "spart": 1.8}}, "cheap hours and own sunshine save against the mean price: %s" % m)
+    check(kosten.measured(day, "2026-12-08", {}) == {} and kosten.measured(dict(day, netz_n=0), "2026-12-08", prices_) == {}, "no prices or no meter, no claim")
+    t = meter.totals(dict(day, pv=[0.0] * 24), "2026-12-08", prices_)
+    v = meter.stats({"2026-12-08": t, "2026-12-07": dict(t)}, None, date(2026, 12, 8))
+    check(v["ersparnis_heute_eur"] == 1.8 and v["ersparnis_monat_eur"] == 3.6, "sums: %s" % v)
+    mo = kosten.month({"2026-12-08": t, "2026-11-30": t}, date(2026, 12, 9), {"autos": "Autos"})
+    check(mo == {"zeilen": [{"name": "Autos", "kwh": 14.0, "eur": 1.0, "spart": 1.8}], "seit": "8.12."} and kosten.month({}, date(2026, 12, 9), {}) is None, "month: %s" % mo)
+    hs = _hours([40, 40, 40, 10, 10, 10], [0] * 5 + [6])
+    ts = [h["ts"] for h in hs]
+    lanes = [{"name": "Auto", "art": 3, "h": {ts[3]: (10.0, 1), ts[4]: (10.0, 1)}}, {"name": "Warmwasser", "art": 2, "h": {ts[5]: (2.0, 2)}, "sonst": {t: 0.5 for t in ts}}, {"name": "Heizung", "art": 1, "h": {ts[0]: (1.0, 1)}}]
+    s = kosten.against_now(hs, lanes, 10.0)
+    check(s["Auto"] == 6.0 and s["Warmwasser"] == round(2.0 / 6 * (1.2 + 0.2 + 0.05) - 0.1, 2) and "Heizung" not in s, "against starting at once: %s" % s)
+    both = kosten.against_now(hs, [dict(lanes[0], name=n) for n in "AB"], 10.0, 11.0)
+    check(both == {"A": 6.0, "B": 6.0} or both["A"] == 6.0 and both["B"] < 6.0, "two cars share the limit when both start at once: %s" % both)
+    now = datetime(2026, 12, 9, 22, 0).timestamp()
+    bk = {int(now): {"bezug": 1.0, "kosten": 0.2, "erloes": 0, "lieferung": 0, "pv": 0.0, "teile": {}, "kwh": {(0, "Haus"): 1.0, (3, "Auto"): 2.0, (1, "WP"): 0.5}}}
+    val = {"verbrauch_heute_kwh": 40.0, "autos_heute_kwh": 18.0, "wp1_heute_kwh": 10.0, "produktion_heute": 2.0, "bezug_heute_kwh": 39.0, "kosten_erwartet_heute_eur": 8.0}
+    b = kosten.balance(bk, val, now)
+    check(b == {"autos": 20.0, "heiz": 10.5, "haus": 13.0, "pv": 2.0}, "day so far and the rest: %s" % b)
+    first = {"2026-12-09": {"eur": 5.0, "kwh": {"autos": 8.0, "heiz": 10.0, "haus": 14.0, "pv": 6.0}}}
+    v, tip = kosten.warning(first, b, val, bk, now)
+    check(v["kosten_warnung"] == 1 and "8,00 € statt 5,00 €" in tip["text"] and "Autos laden: 12,0 kWh mehr (rund 2,40 €), Sonne: 4,0 kWh weniger (rund 0,80 €)" in tip["text"], "why: %s" % tip)
+    check(kosten.warning(first, b, dict(val, kosten_erwartet_heute_eur=5.9), bk, now)[1] is None and kosten.warning({}, b, val, bk, now)[0]["kosten_warnung"] == 0, "small differences and days without forecast stay quiet")
+    check("nicht eindeutig" in kosten.warning({"2026-12-09": {"eur": 5.0, "kwh": None}}, None, val, bk, now)[1]["text"], "honest without a cause")
+
+
+def test_first_things_first():
+    tips = [{"titel": "TIPP", "text": "x", "aktiv": True}, {"titel": "ZU TEUER", "text": "x", "aktiv": True, "art": "warnung"}, {"titel": "LANGSAM", "text": "x", "aktiv": True, "art": "warnung", "ruhig": True}]
+    h = page.render({"daten_ok": 1, "kosten_erwartet_heute_eur": 7.12, "kosten_erwartet_morgen_eur": 11.7}, AT, AT, tips=tips, pics={"fluss": "<svg></svg>", "ersparnis": charts.saving_table({"seit": "1.12.", "zeilen": [{"name": "A<b>", "kwh": 5.0, "eur": 1.0, "spart": 0.5}]})})
+    check("Strom heute rund 7,12" in h and "morgen 11,70" in h, "costs in the headline")
+    check(h.index("ZU TEUER") < h.index("Energiefluss") < h.index("Stromkosten</h2>") < h.index("TIPP") and h.index("TIPP") < h.index("LANGSAM") and h.count("ZU TEUER") == 1, "urgent warnings on top, once")
+    check("A&lt;b&gt;" in h and "0,50 €" in h and charts.saving_table(None) == "", "saving table")
+    check('data-at="' in charts.bill_chart([{"monat": "2026-%02d" % m, "name": "M", "summe": 50.0, "erloes": 1.0, "gemessen": 0} for m in (1, 2, 3)], "2026-02"), "bill starts at this month")
 
 
 def test_hints():

@@ -40,6 +40,13 @@ Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** 
 - **Namen:** Speicher, Warmwasser, Wärmepumpen und Autos heißen wie ihr Loxone-Baustein, das Gerät aus der Gerätesuche oder das Auto im Stellantis-Plugin. Ein eigener Name geht vor.
 - Leistungen in **kW**; für Watt den Faktor `0,001` eintragen.
 
+## Stromkosten und Ersparnis
+
+- **Erwartete Kosten** für heute und morgen (`kosten_erwartet_…`), bisherige Kosten je Tag und Monat. Netzbezug zum Preis jeder Stunde, ohne Grundgebühr.
+- **Ersparnis je Gerät** (`ersparnis_heute_eur`, `ersparnis_monat_eur`): Autos, Warmwasser und Wärmepumpen gegenüber denselben kWh aus dem Netz zum Durchschnittspreis des Tages. Sonne, Speicher und günstige Stunden zählen mit.
+- **Ersparnis des Fahrplans** (`plan_ersparnis_eur`): gegenüber sofortigem Einschalten, beim Warmwasser gegenüber den üblichen Heizzeiten. Kostet der Plan mehr, weil er die Viertelstundenspitze klein hält, steht das dabei.
+- **Kostenwarnung** (`kosten_warnung`, `kosten_warnung_text`): wenn der Tag mindestens 1 € und 20 % teurer wird als am Morgen erwartet, mit den größten Ursachen.
+
 ## Lastmanager
 
 - Mittelwert der laufenden **Viertelstunde**, erwarteter Endwert und noch freie Leistung (`leistung_…`), Ampel `last_stufe` (0 frei, 1 knapp, 2 über der Grenze).

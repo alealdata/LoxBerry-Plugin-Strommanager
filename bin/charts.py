@@ -9,7 +9,7 @@ W, H, L, R, T, B = 720, 240, 40, 12, 12, 28
 CSS = (".ch{overflow-x:auto}.ch svg{display:block;width:100%;min-width:600px;height:auto;stroke:none;font:11px system-ui,sans-serif}.ch text{fill:var(--ch-ink);stroke:none}"
        ".ch .g{stroke:var(--ch-grid);stroke-width:1;fill:none}.ch .z{stroke:var(--ch-ink);stroke-width:1;fill:none}.ch .l{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:butt}"
        ".ch .f{fill:var(--ch-a);fill-opacity:.18;stroke:none}.ch .a{stroke:var(--ch-a)}.ch .b{stroke:var(--ch-b)}.ch .c{stroke:#9887ef}.ch .now{stroke:var(--ch-ink);stroke-width:1;stroke-dasharray:3 3}.ch .hit{fill:transparent;stroke:none}"
-       ".ch .hit:hover{fill:var(--ch-ink);fill-opacity:.12}.chl{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;margin:0 0 6px}"
+       ".ch .hit:hover{fill:var(--ch-ink);fill-opacity:.12}.chl{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;margin:0 0 6px;position:sticky;left:0;max-width:100%}.ch .ax{paint-order:stroke;stroke:#1c1c1e;stroke-width:5px;stroke-linejoin:round;pointer-events:none}"
        ".ch .ba{fill:var(--ch-a);stroke:none}.ch .bb{fill:var(--ch-b);stroke:none}.ch .est{fill-opacity:.45}"
        ".chl i{display:inline-block;width:16px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}")
 
@@ -182,7 +182,7 @@ def energy_chart(start, pv, load, now):
     return chart("PV und Verbrauch je Stunde", [(start + i * 3600, pv[i], load[i]) for i in range(n)], "PV-Prognose", "Verbrauch", "kWh", now)
 
 
-def bill_chart(rows):
+def bill_chart(rows, month=""):
     """bill and feed-in revenue per month; pale = estimated"""
     if len(rows) < 2:
         return ""
@@ -205,7 +205,8 @@ def bill_chart(rows):
         o.append('<text x="%.1f" y="%d" text-anchor="middle">%s</text>' % (x + pw / 2, H - 8, r["name"]))
         o.append('<rect class="hit" x="%.1f" y="%d" width="%.1f" height="%d"><title>%s %s\nRechnung: %s €\nEinspeisung: %s €\n%s</title></rect>'
                  % (x, T, pw, H - T - B, r["name"], r["monat"][:4], _de(r["summe"], 0), _de(r["erloes"], 0), "geschätzt" if r["gemessen"] == 0 else "%d %% gemessen" % round(100 * r["gemessen"])))
-    return ('<div class="ch"><div class="chl"><span><i style="background:var(--ch-a)"></i>Stromrechnung</span><span><i style="background:var(--ch-b)"></i>Einspeiseerlös</span>'
+    at = next((i for i, r in enumerate(rows) if r["monat"] == month), 0)
+    return ('<div class="ch" data-at="%d">' % (L + at * pw) + '<div class="chl"><span><i style="background:var(--ch-a)"></i>Stromrechnung</span><span><i style="background:var(--ch-b)"></i>Einspeiseerlös</span>'
             '<span>€ je Monat, blass = geschätzt</span></div>%s</svg></div>' % "".join(o))
 
 
@@ -229,8 +230,59 @@ def review_chart(rows):
         diff = real - f
         o.append('<rect class="hit" x="%.1f" y="%d" width="%.1f" height="%d"><title>%s\nPrognose %s kWh%s\ngemessen %s kWh\n%s</title></rect>'
                  % (x, T, pw, H - T - B, name, _de(f), "" if kept else " (nachgerechnet)", _de(real), "genau getroffen" if abs(diff) < 0.05 else "%s kWh %s als erwartet" % (_de(abs(diff)), "mehr" if diff > 0 else "weniger")))
-    return ('<div class="ch"><div class="chl"><span><i style="background:#808086"></i>Prognose vom Morgen</span><span><i style="background:var(--ch-a)"></i>gemessen</span><span>kWh je Tag%s</span></div>%s</svg></div>'
+    return ('<div class="ch end"><div class="chl"><span><i style="background:#808086"></i>Prognose vom Morgen</span><span><i style="background:var(--ch-a)"></i>gemessen</span><span>kWh je Tag%s</span></div>%s</svg></div>'
             % ("" if all(r[3] for r in rows) else ", blass = nachgerechnet, weil für den Tag keine Prognose gespeichert ist", "".join(o)))
+
+
+def newest(svg):
+    """a chart of the past: a narrow screen starts at its end"""
+    return svg.replace('<div class="ch">', '<div class="ch end">', 1) if svg else svg
+
+
+def saving_rows(m):
+    """kosten.month() as table rows"""
+    return "".join("<tr><td>%s<small>%s kWh</small></td><td>%s €</td><td class='%s'>%s €</td></tr>" % (escape(r["name"]), _de(r["kwh"], 1), _de(r["eur"], 2), "ok" if r["spart"] >= 0.005 else "", _de(r["spart"], 2)) for r in m["zeilen"])
+
+
+def saving_table(m):
+    """what the devices cost this month and what they saved"""
+    if not m:
+        return ""
+    return ('<table class="sv"><thead><tr><th>Geräte seit %s</th><th>Kosten</th><th>gespart</th></tr></thead><tbody>%s</tbody></table>'
+            '<p class="svn">Gespart gegenüber denselben kWh aus dem Netz zum Durchschnittspreis des Tages. Sonne, Speicher und günstige Stunden zählen mit.</p>' % (escape(m["seit"]), saving_rows(m)))
+
+
+def cost_chart(rows):
+    """kosten.days() -> what the electricity cost per day, beside it the revenue of the feed-in"""
+    if not rows:
+        return ""
+    lo, hi = min([0.0] + [r["erloes"] for r in rows]), max([0.5] + [x for r in rows for x in (r["kosten"], r["erloes"], r["plan"] or 0.0)])
+    s = next((x for x in (0.5, 1, 2, 5, 10, 20, 50) if (hi - lo) / x <= 5), 100)
+    lo, hi = s * (lo // s), s * -(-hi // s)
+    pw = (W - L - R) / float(max(5, len(rows)))
+
+    def y(v):
+        return T + (hi - v) / (hi - lo) * (H - T - B)
+    o, k = ['<svg viewBox="0 0 %d %d" role="img" aria-label="Stromkosten und Einspeiseerlös je Tag">' % (W, H)], lo
+    while k <= hi + 1e-9:
+        o.append('<path class="%s" d="M%d %.1fH%d"/><text x="%d" y="%.1f" text-anchor="end">%s</text>' % ("z" if abs(k) < 1e-9 else "g", L, y(k), W - R, L - 6, y(k) + 4, _de(k, 1 if s < 1 else 0)))
+        k += s
+    for i, r in enumerate(rows):
+        x, w, d = L + i * pw, min(30.0, (pw - 10) / 2), datetime.date(*map(int, r["tag"].split("-")))
+        mid, name = x + pw / 2, "%s %d.%d." % (("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")[d.weekday()], d.day, d.month)
+        for cls, v, a in (("ba", r["kosten"], mid - w - 1), ("bb", r["erloes"], mid + 1)):
+            up, down = sorted((y(v), y(0)))
+            o.append('<rect class="%s" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2"/>' % (cls, a, up, w, down - up))
+        if r["plan"] is not None:
+            o.append('<path d="M%.1f %.1fH%.1f" style="stroke:var(--ink);stroke-width:2;fill:none"/>' % (mid - w - 4, y(r["plan"]), mid + 2))
+        o.append('<text x="%.1f" y="%d" text-anchor="middle">%s</text>' % (mid, H - 8, name))
+        tip = ["%s: %s €" % (name, _de(r["kosten"], 2)), "Netzbezug %s kWh%s" % (_de(r["bezug"]), ", im Schnitt %s ct" % _de(100 * r["kosten"] / r["bezug"]) if r["bezug"] > 0.05 else ""),
+               "Einspeisung %s kWh, Erlös %s €" % (_de(r["lieferung"]), _de(r["erloes"], 2))]
+        if r["plan"] is not None:
+            tip.append("am Morgen erwartet: %s €" % _de(r["plan"], 2))
+        o.append('<rect class="hit" x="%.1f" y="%d" width="%.1f" height="%d"><title>%s</title></rect>' % (x, T, pw, H - T - B, "\n".join(tip)))
+    return ('<div class="ch end"><div class="chl"><span><i style="background:var(--ch-a)"></i>Stromkosten</span><span><i style="background:var(--ch-b)"></i>Einspeiseerlös</span>%s<span>€ je Tag, ohne Grundgebühr</span></div>%s</svg></div>'
+            % ('<span><i style="background:var(--ink);height:2px"></i>am Morgen erwartet</span>' if any(r["plan"] is not None for r in rows) else "", "".join(o)))
 
 
 def peaks_chart(peaks, limit, today, now):
