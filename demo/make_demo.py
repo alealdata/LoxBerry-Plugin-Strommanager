@@ -151,8 +151,8 @@ BLOCKS = [block("Energiefluss", "EFM", 0), block("Speicher", "Meter", 0, fmt="%.
           block("Raumregler Zentral", "IRoomControllerV2", 3, "c1", **REC), block("Außentemperatur Nord", "InfoOnlyAnalog", 5, "c1", "%.1f°", **REC),
           block("Temperatur Wohnzimmer", "InfoOnlyAnalog", 1, "c1", "%.1f°", **REC), block("Vorlauf Fußbodenheizung", "InfoOnlyAnalog", 0, "c1", "%.1f°"),
           block("Rücklauf Fußbodenheizung", "InfoOnlyAnalog", 0, "c1", "%.1f°"), block("Wallbox-Manager", "WallboxManager", 2, "c2"), block("Anwesenheit Haus", "CentralPresence", 3),
-          block("Kombi Ladestand", "InfoOnlyAnalog", 2, "c2", "%.0f%%"), block("Kombi zuhause", "InfoOnlyDigital", 2, "c2"), block("Kombi Ladeziel", "InfoOnlyAnalog", 2, "c2", "%.0f%%"),
-          block("Stadtflitzer Ladestand", "InfoOnlyAnalog", 2, "c2", "%.0f%%"), block("Stadtflitzer zuhause", "InfoOnlyDigital", 2, "c2"),
+          block("VW ID.4 Ladestand", "InfoOnlyAnalog", 2, "c2", "%.0f%%"), block("VW ID.4 zuhause", "InfoOnlyDigital", 2, "c2"), block("VW ID.4 Ladeziel", "InfoOnlyAnalog", 2, "c2", "%.0f%%"),
+          block("Renault 5 Ladestand", "InfoOnlyAnalog", 2, "c2", "%.0f%%"), block("Renault 5 zuhause", "InfoOnlyDigital", 2, "c2"),
           block("Waschmaschine", "Meter", 4, fmt="%.2f kW", **METER), block("Trockner", "Meter", 4, fmt="%.2f kW", **METER), block("Geschirrspüler", "Meter", 1, fmt="%.2f kW", **METER)]
 STRUCT = json.dumps({"rooms": rooms, "cats": cats, "controls": {UID(n): b for n, b in enumerate(BLOCKS)}})
 JITTER = [0.0]
@@ -185,7 +185,7 @@ def outputs(_ms, uuid):
     r = lambda x, d=2: round(x, d)  # noqa: E731
     simple = {"Warmwasser": r(at(ww_t, v["t"]), 1), "Außentemperatur Nord": r(at(out, v["t"]), 1), "Temperatur Wohnzimmer": r(at(room, v["t"]), 1),
               "Vorlauf Fußbodenheizung": 30.4 if v["wp"] > 0.05 else 24.6, "Rücklauf Fußbodenheizung": 26.1 if v["wp"] > 0.05 else 24.3,
-              "Kombi Ladestand": 48, "Kombi zuhause": 1, "Kombi Ladeziel": 80, "Stadtflitzer Ladestand": 63, "Stadtflitzer zuhause": int(not 8 <= when(v["i"]).hour < 12)}
+              "VW ID.4 Ladestand": 48, "VW ID.4 zuhause": 1, "VW ID.4 Ladeziel": 80, "Renault 5 Ladestand": 63, "Renault 5 zuhause": int(not 8 <= when(v["i"]).hour < 12)}
     if name in simple:
         return [("", float(simple[name]))]
     return {"Energiefluss": [("", r(v["lo"])), ("Gpwr", r(v["g"])), ("Cpwr", r(v["lo"])), ("Ppwr", r(v["p"]))], "Speicher": [("", r(v["s"], 0)), ("Slvl", r(v["s"], 0))],
@@ -236,7 +236,7 @@ S = solarweb
 S.write_json(S.TARIFE_BUNDLED, prices.fetch_tarife(""))
 S.write_json(S.GENERAL_JSON, {"Miniserver": {"1": {"Name": "Miniserver Demo", "Ipaddress": "192.168.1.10", "Port": "80", "Admin_raw": "demo", "Pass_raw": "demo"}}})
 S.save(json.dumps({"price_enabled": True, "bezug_mwst_pct": 20, "bezug_aufschlag_ct": 1.5, "grid_enabled": True, "grid_area": "oberoesterreich", "limit_kw": 11, "battery_kwh": 10, "battery_kw": 5,
-                   "battery_min_soc": 12, "car1_name": "Kombi", "car1_kwh": 77, "car2_name": "Stadtflitzer", "car2_kwh": 42, "car_kw": 5.5, "ww_liter": 300, "ww_kw": 0.62, "ww_cop": 2.6, "ww_min": 45, "ww_max": 55,
+                   "battery_min_soc": 12, "car1_name": "VW ID.4", "car1_kwh": 77, "car2_name": "Renault 5", "car2_kwh": 52, "car_kw": 5.5, "ww_liter": 300, "ww_kw": 0.62, "ww_cop": 2.6, "ww_min": 45, "ww_max": 55,
                    "estrich_m2": 140, "estrich_cm": 6, "heiz_hub_k": 2, "raum_min": 21, "spitze_planen": True, "speicher_name": "Speicher", "mqtt_enabled": False}))
 S.write_json(S.CONFIG, dict(S.read_json(S.CONFIG), key="DEMO"), 0o600)      # a key that nobody takes for a real one
 book = S.structure(True)
