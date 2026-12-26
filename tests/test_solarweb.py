@@ -24,6 +24,8 @@ import effizienz  # noqa: E402
 import einspeisung  # noqa: E402
 import estrich  # noqa: E402
 import fahrplan  # noqa: E402
+import absenktest  # noqa: E402
+import anwesenheit  # noqa: E402
 import absenkung  # noqa: E402
 import haus  # noqa: E402
 import heizbedarf  # noqa: E402
@@ -564,6 +566,99 @@ def test_weather():
     check("temperatur" not in weather.read(d, now + 86400)[0], "old weather is not shown as current")
     c = weather.code_of
     check((c("clear"), c("partlycloudy"), c("cloudy"), c("snow"), c("thunderstorm"), c("fog"), c("")) == (1, 2, 3, 6, 8, 9, 0), "weather codes")
+
+
+def test_presence_and_water():
+    f = anwesenheit.feiertage(2026)
+    check({date(2026, 4, 6), date(2026, 5, 14), date(2026, 5, 25), date(2026, 6, 4), date(2026, 12, 8)} <= f and len(f) == 13, "Austrian holidays 2026: %s" % sorted(f))
+    check(date(2027, 3, 29) in anwesenheit.feiertage(2027) and anwesenheit.frei("2026-12-08") and not anwesenheit.frei("2026-12-09"), "moving holidays, free days")
+    noon = datetime(2026, 12, 9, 12).timestamp()
+    gone = {"2026-12-0%d" % d: {"anwesend": [0] * 24} for d in (7, 8, 9)}
+    check(anwesenheit.dauer({}, True, noon) == 3 and anwesenheit.dauer({}, False, noon) == 3, "short: the present state holds a few hours")
+    check(anwesenheit.dauer(gone, False, noon) == 48, "days away -> two more days")
+    work = {"2026-12-09": {"anwesend": [1] * 6 + [0] * 18}}
+    check(anwesenheit.dauer(work, False, noon) == 3, "at work is no journey")
+    # tank: 0.3 K/h idle, showers at 7 (3 K, on free days 6 K); 0.25 kWh per K, heating at 12
+    temp, strom, day, t = {}, {}, date(2026, 11, 1), 55.0
+    while day < date(2026, 12, 9):
+        k, a, b = day.isoformat(), [], []
+        for h in range(24):
+            a.append(t)
+            fall = 0.3 + ((6 if anwesenheit.frei(day) else 3) if h == 7 else 0)
+            b.append(0.25 * (55 - t + fall) if h == 12 else 0.0)
+            t += b[-1] / 0.25 - fall
+        temp[k], strom[k], day = a, b, day + timedelta(days=1)
+    p = anwesenheit.learn(temp, strom, 0.25, {}, date(2026, 12, 9))
+    check(abs(p["leer"] - 0.3) < 0.01 and 2.5 < sum(p["zapfen"][False]) < 3.9 and 4.8 < sum(p["zapfen"][True]) < 6.5, "use learned per kind of day: %s" % {k: sum(v) for k, v in p["zapfen"].items()})
+    usual, away, many = (anwesenheit.expected(p, date(2026, 12, 9), 0, s, h, r) for s, h, r in ((None, 0, 1), (False, 48, 1), (True, 48, 1.5)))
+    check(all(abs(x - 0.3) < 0.01 for x in away) and sum(many) > sum(usual) > sum(away) and len(usual) == 48, "nobody at home: only the idle loss")
+    check(anwesenheit.learn(temp, strom, None, {}, date(2026, 12, 9)) is None and anwesenheit.learn({}, {}, 0.25, {}, date(2026, 12, 9)) is None, "too little -> nothing")
+    ph = {"2026-12-0%d" % d: {"zahl": [2] * 12 + [4] * 12} for d in (6, 7)}
+    check(anwesenheit.persons(ph) == 3 and ph["2026-12-06"]["viele"] == [0] * 12 + [1] * 12 and anwesenheit.persons({}) is None, "more persons than usual")
+    cfg = dict(warmwasser.DEFAULTS)
+    hrs = _hours([30] * 20, load=0.5)
+    slow, fast = ([dict(h, ww_k=x) for h in hrs] for x in (0.2, 1.0))
+    check(all(abs(warmwasser.lasts(5, k, r) - x) < 0.01 for k, r, x in ((0.5, fast, 5), (0.2, slow, 25), (0.5, hrs, 10))), "how long the water lasts")
+    check(sum(warmwasser.plan(slow, 48, 0.5, cfg)[0].values()) < sum(warmwasser.plan(fast, 48, 0.5, cfg)[0].values()), "less use -> less heating")
+    check(warmwasser.per_degree(dict(cfg, ww_je_grad=0.15)) == 0.15 and warmwasser.per_degree(dict(cfg, ww_je_grad=9)) == warmwasser.per_degree(cfg), "measured warming, implausible value ignored")
+    x = wwtemp.per_degree(temp, strom, date(2026, 12, 9))
+    check(x is None or 0.2 < x < 0.3, "electricity per degree: %s" % x)
+
+
+def test_day_kinds():
+    hist = _history(DAY, 42)
+    for k, d in hist.items():
+        d["load"] = [x * (1.3 if anwesenheit.frei(k) else 1.0) for x in d["load"]]
+    m = consumption.build_model(consumption.usable(hist, DAY.isoformat()))
+    free, work = (next(d for d in (DAY + timedelta(days=i) for i in range(14)) if anwesenheit.frei(d) == f) for f in (True, False))
+    a, b = (sum(consumption.base_hours(m, d.isoformat())) for d in (free, work))
+    check(1.1 < a / b < 1.35, "free days need more: %.2f" % (a / b))
+    ph = {(DAY - timedelta(days=i)).isoformat(): {"anwesend": [0] * 24} for i in range(4)}
+    less = [0.1] * 48
+    v, h, _ = consumption.compute(hist, ph, {}, {"presence": 0.0}, {}, AT, water=less)
+    w, g, _ = consumption.compute(hist, ph, {}, {"presence": 0.0}, {}, AT)
+    check(v["anwesend_gilt_h"] == 48 and abs(sum(g["base"]) - sum(h["base"]) - 4.8) < 0.5, "journey: less hot water in the forecast")
+
+
+def test_setback_trial():
+    model, curve = {"tau": 300.0, "pv": 0.0, "rest": 0.0, "ref": 22.0}, {"k": 24.0, "g": 18.0, "b": 0.0}
+    start = 20000 * 24 + 22
+    hrs = range(start - 3, start + 100)
+    room, out = {h: 22.0 for h in hrs}, {h: 8.0 for h in hrs}
+    even = {h: 10.0 for h in hrs}
+    r = absenktest.evaluate(start, 0, room, out, even, {}, model, curve)
+    check(r["ok"] and abs(r["proz"]) < 0.5, "needs exactly what the line says: %s" % r)
+    pause = {h: 0.0 if (h - start) % 24 < 7 else 10 * 24 / 17 * 0.9 for h in hrs}
+    r1 = absenktest.evaluate(start, 1, room, out, pause, {}, model, curve)
+    check(r1["ok"] and r1["naechte"] == 4 and abs(r1["proz"] + 10) < 0.5, "setback that saves 10 %%: %s" % r1)
+    check(not absenktest.evaluate(start, 1, room, out, even, {}, model, curve)["ok"], "no real pause -> does not count")
+    check(absenktest.evaluate(start, 1, room, out, {h: 1 for h in range(start, start + 50)}, {}, model, curve) is None, "record not there yet")
+    b = [dict(art=k, proz=x, ok=True) for k, x in ((1, -9), (1, -11), (1, -10), (1, -10), (0, 1), (0, -1), (0, 0), (0, 0))]
+    res = absenktest.result(b)
+    check(res["n"] == (4, 4) and res["proz"] == -10 and "gespart" in absenktest.verdict(res), "result: %s" % res)
+    check("Kein sicherer" in absenktest.verdict({"proz": -3, "genau": 4}) and "mehr Strom" in absenktest.verdict({"proz": 9, "genau": 2}), "verdicts")
+    cfg, book = dict(solarweb.DEFAULTS, absenktest_enabled=True, raum_min=21.0), {}
+    at = lambda d, h: datetime(2026, 1, 10 + d, h, 2).timestamp()
+    none = ({}, {}, {}, {})
+    v = absenktest.step(cfg, book, model, curve, 22.5, [5.0] * 30, none, at(0, 12))
+    check(v["absenktest_jetzt"] == 0 and v["absenktest_block"] == -1 and not book["bloecke"], "starts in the evening only")
+    check(absenktest.step(cfg, {}, model, curve, 22.5, [16.0] * 30, none, at(0, 22))["absenktest_block"] == -1, "too mild")
+    check(absenktest.step(cfg, {}, model, curve, 21.2, [5.0] * 30, none, at(0, 22))["absenktest_block"] == -1, "rooms too cool")
+    v = absenktest.step(cfg, book, model, curve, 22.5, [5.0] * 30, none, at(0, 22))
+    check((v["absenktest_jetzt"], v["absenktest_block"]) == (1, 1), "first block with setback: %s" % v)
+    check(absenktest.step(cfg, book, model, curve, 22.5, [5.0] * 30, none, at(1, 4))["absenktest_jetzt"] == 1 and absenktest.step(cfg, book, model, curve, 22.5, [5.0] * 30, none, at(1, 9))["absenktest_jetzt"] == 0, "night only")
+    check(absenktest.step(cfg, book, model, curve, 20.8, [5.0] * 30, none, at(1, 4))["absenktest_jetzt"] == 0, "minimum room temperature first")
+    v = absenktest.step(cfg, book, model, curve, 22.5, [5.0] * 30, none, at(4, 22))
+    check(v["absenktest_block"] == 0 and v["absenktest_jetzt"] == 0 and len(book["bloecke"]) == 2, "then a block without")
+    check(absenktest.step(dict(cfg, absenktest_enabled=False), book, model, curve, 22.5, [], none, at(5, 1)) == {} and not book["bloecke"], "switched off: open blocks dropped")
+    seq, book = [], {"bloecke": []}
+    for i in range(12):
+        v = absenktest.step(cfg, book, model, curve, 22.5, [5.0] * 30, none, datetime(2026, 1, 1, 22).timestamp() + i * 4 * 86400)
+        if v["absenktest_block"] < 0:
+            break
+        book["bloecke"][-1].update(ok=True, proz=float(-5 if v["absenktest_block"] else 1) + i % 2)
+        seq.append(v["absenktest_block"])
+    check(seq == list(absenktest.FOLGE) and v["absenktest_fertig_proz"] == 100 and v["absenktest_text"].startswith("Fertig"), "four and four in changing order: %s %s" % (seq, v))
 
 
 def test_warmwasser():

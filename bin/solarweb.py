@@ -35,6 +35,8 @@ import estrich  # noqa: E402
 import effizienz  # noqa: E402
 import einspeisung  # noqa: E402
 import fahrplan  # noqa: E402
+import anwesenheit  # noqa: E402
+import absenktest  # noqa: E402
 import absenkung  # noqa: E402
 import haus  # noqa: E402
 import heizbedarf  # noqa: E402
@@ -93,6 +95,7 @@ TOTALS = os.path.join(DATADIR, "totals.json")               # sums per day, kept
 TEMPERATURES = os.path.join(DATADIR, "temperatur.json")
 HEATING = os.path.join(DATADIR, "heizung.json")             # electricity of the heat pumps per day and hour
 SCREED = os.path.join(DATADIR, "estrich.json")              # hourly temperature of the screed
+SETBACK = os.path.join(DATADIR, "absenktest.json")         # blocks of the setback test
 HOUSE = os.path.join(DATADIR, "haus.json")                  # hourly temperatures and how fast the house cools down
 METERS = os.path.join(DATADIR, "effizienz.json")            # electricity for hot water and heat of both, per day
 HOUSEHOLD = os.path.join(DATADIR, "haushalt.json")            # washing machine, dryer, dishwasher: kWh per day
@@ -133,6 +136,7 @@ DEFAULTS.update(lastmanager.DEFAULTS)
 DEFAULTS.update(steuerung.DEFAULTS)
 DEFAULTS.update(warmwasser.DEFAULTS)
 DEFAULTS.update(haus.DEFAULTS)
+DEFAULTS.update(absenktest.DEFAULTS)
 DEFAULTS.update(heizung.DEFAULTS)
 DEFAULTS.update(quellen.DEFAULTS)
 DEFAULTS.update(rechnung.DEFAULTS)
@@ -250,7 +254,7 @@ def value_defs(cfg):
     if cfg.get("ww_enabled"):
         out += warmwasser.VALUES
     if cfg.get("heiz_enabled"):
-        out += heizung.VALUES + haus.VALUES + absenkung.VALUES + estrich.VALUES + heizbedarf.VALUES + vergleich.VALUES
+        out += heizung.VALUES + haus.VALUES + absenkung.VALUES + (absenktest.VALUES if cfg.get("absenktest_enabled") else []) + estrich.VALUES + heizbedarf.VALUES + vergleich.VALUES
     if cfg.get("ww_enabled") or cfg.get("heiz_enabled"):
         out += effizienz.VALUES
     if cfg.get("advisor_enabled"):
@@ -396,7 +400,7 @@ def save(text):
         cfg["grid_override"] = clean_grid_override(new["grid_override"])
     if "consumption_enabled" in new:
         cfg["consumption_enabled"] = bool(new["consumption_enabled"])
-    for k in ("recommend_enabled", "advisor_enabled", "solcast_enabled", "grid_snap", "battery_grid_charge", "power_tariff", "spitze_planen", "ww_enabled", "heiz_enabled", "heiz_luft"):
+    for k in ("recommend_enabled", "advisor_enabled", "solcast_enabled", "grid_snap", "battery_grid_charge", "power_tariff", "spitze_planen", "ww_enabled", "heiz_enabled", "heiz_luft", "heiz_gelernt", "absenktest_enabled"):
         if k in new:
             cfg[k] = bool(new[k])
     for k, (lo, hi) in dict(advisor.FLOATS, **fahrplan.FLOATS, **lastmanager.FLOATS, **steuerung.FLOATS, **warmwasser.FLOATS, **heizung.FLOATS, **haus.FLOATS, **rechnung.FLOATS, **{f: (0, 200) for f in vehicles.FLOATS}).items():
@@ -1023,11 +1027,11 @@ def presence_history(days, state, now):
     today = dt.date().isoformat()
     changed = False
     for f, s in state.items():
-        if s is None:
+        if s is None or f == "viele":
             continue
         row = store.setdefault(today, {}).setdefault(f, [None] * 24)
         if row[dt.hour] is None:
-            row[dt.hour], changed = int(bool(s)), True
+            row[dt.hour], changed = int(s) if f == "zahl" else int(bool(s)), True
     if changed:
         write_json(PRESENCE, {k: store[k] for k in sorted(store)[-HISTORY_DAYS:]}, 0o600)
     out = {d: dict(f) for d, f in store.items()}
@@ -1094,12 +1098,28 @@ def evaluate(cfg, last, values, now, force=False):
     # cars and consumption
     cars, names = vehicles.compute(live, vehicles.read_stellantis(STELLANTIS_STATE, now), cfg, now)
     values.update(cars)
-    hours, status = None, None
+    hours, status, falls = None, None, None
+    eff = efficiency_days(cfg, days, now) if cfg.get("ww_enabled") or cfg.get("heiz_enabled") else {}
     if cfg.get("consumption_enabled"):
         inp = {"load": held("load"), "presence": vehicles.held(live, "presence", now), "persons": vehicles.held(live, "persons", now)}
         pres = inp["presence"] if inp["presence"] is not None else (None if inp["persons"] is None else inp["persons"] > 0)
-        ph = presence_history(days, {"anwesend": pres, "auto1": cars.get("auto1_zuhause"), "auto2": cars.get("auto2_zuhause")}, now)
-        cvals, hours, status = consumption.compute(days, ph, kept.setdefault("verbrauch", {}), inp, cars, now, temps, limit, pv_hours, heat)
+        ph = presence_history(days, {"anwesend": pres, "zahl": inp["persons"], "auto1": cars.get("auto1_zuhause"), "auto2": cars.get("auto2_zuhause")}, now)
+        usual = anwesenheit.persons(ph)
+        if usual and inp["persons"]:
+            inp["viele"] = int(inp["persons"] > usual)
+        less = None
+        if cfg.get("ww_enabled"):
+            per_k = wwtemp.per_degree(eff.get("ww_temp_h"), eff.get("ww_strom_h"), today)
+            taps = anwesenheit.learn(eff.get("ww_temp_h"), eff.get("ww_strom_h"), per_k, ph, today)
+            if taps:
+                args = (taps, today, datetime.datetime.fromtimestamp(now).hour)
+                falls = anwesenheit.expected(*args, pres, anwesenheit.dauer(ph, pres, now), (inp["persons"] or 0) / usual if usual and inp["persons"] else 1.0)
+                if pres is not None and not pres:
+                    less = [max(0.0, a - b) * per_k for a, b in zip(anwesenheit.expected(*args, None, 0), falls)]
+                hr = args[2]
+                values["ww_prognose_24h_kwh"] = round(sum(falls[hr:hr + 24]) * per_k, 1)
+                values["ww_prognose_morgen_kwh"] = round(sum(falls[24:]) * per_k, 1)
+        cvals, hours, status = consumption.compute(days, ph, kept.setdefault("verbrauch", {}), inp, cars, now, temps, limit, pv_hours, heat, less)
         values.update(cvals)
         if "pv_prognose_morgen_kwh" in values and "verbrauch_prognose_morgen_kwh" in values:
             values["bilanz_morgen_kwh"] = round(values["pv_prognose_morgen_kwh"] - values["verbrauch_prognose_morgen_kwh"], 1)
@@ -1141,15 +1161,17 @@ def evaluate(cfg, last, values, now, force=False):
     if peaks:
         pics["spitzen"] = charts.peaks_chart(peaks, limit, today, now)
     if cfg.get("ww_enabled"):
+        wrows = [dict(r, ww_k=falls[int((r["ts"] - t0) // 3600)]) if falls and 0 <= r["ts"] - t0 < 48 * 3600 else r for r in rows]
+        cfg = dict(cfg, ww_je_grad=wwtemp.per_degree(eff.get("ww_temp_h"), eff.get("ww_strom_h"), today))
         book = read_json(WATER, {}) or {}
         temp = slow("ww")
         if warmwasser.remember(book, temp, now):
             write_json(WATER, book)
-        water, wtips = warmwasser.compute(cfg, temp, held("wwpower"), book, rows, values, now, times, lauf, course)
+        water, wtips = warmwasser.compute(cfg, temp, held("wwpower"), book, wrows, values, now, times, lauf, course)
         values.update(water)
         for ts in next((x[1] for x in times if x[0] == "Warmwasser heizen"), []):
             plan.setdefault("last_kw", {})[ts] = (plan.get("last_kw") or {}).get(ts, 0.0) + float(cfg["ww_kw"])
-        water_ct = warmwasser.later_ct(cfg, temp, book, rows)
+        water_ct = warmwasser.later_ct(cfg, temp, book, wrows)
         tips = tips + (wtips if cfg.get("advisor_enabled") else [])
     if cfg.get("heiz_enabled"):
         hot = {ts for x in times if x[0] == "Warmwasser heizen" for ts in x[1]}
@@ -1165,17 +1187,18 @@ def evaluate(cfg, last, values, now, force=False):
             evals, level, learned = estrich.compute(book, vl, rl, out_now, grenze, cfg["heiz_hub_k"], now)
             values.update(evals, estrich_gemessen=int(level is not None))
             screed_state = {"stunden": learned, "von": estrich.MIN_H}
+        raum, local = slow("raum") if quellen.typ(cfg, "raum") != "aus" else None, (read_json(TEMPERATURES, {}) or {}).get("lokal") or {}
+        heating = (slow("wp1"), slow("heizvl")) if quellen.typ(cfg, "heizvl") != "aus" and (held("wwpower") or 0) < 0.1 else None
+        home = house(cfg, warm, curve, days, raum, local, now, heating=heating)
+        learned_h = {"tau": home["modell"]["tau"], "vorlauf": absenkung.slope(home["buch"], curve["k"] / 24.0)[0]} if home["modell"] and curve else None
         hvals, htips = heizung.compute(cfg, hourly, values.get("temperatur"), curve,
-                                      kept.setdefault("heizung", {}), [dict(r, platz=r["platz"] - float(cfg["ww_kw"])) if r["ts"] in hot and "platz" in r else r for r in rows], values, now, times, lauf, warmth, heizbedarf.power(warm), level, slow("raum") if quellen.typ(cfg, "raum") != "aus" else None)
+                                      kept.setdefault("heizung", {}), [dict(r, platz=r["platz"] - float(cfg["ww_kw"])) if r["ts"] in hot and "platz" in r else r for r in rows], values, now, times, lauf, warmth, heizbedarf.power(warm), level, raum, learned_h)
         values.update(hvals)
         if curve:
             pics["heizung"] = charts.heat_chart(curve, [("heute", mean), ("morgen", values.get("temperatur_morgen_mittel"))])
         for ts, kw in (warmth.get("mehr") or {}).items():
             if ts in (plan.get("last_kw") or {}):
                 plan["last_kw"][ts] += kw
-        raum, local = slow("raum") if quellen.typ(cfg, "raum") != "aus" else None, (read_json(TEMPERATURES, {}) or {}).get("lokal") or {}
-        heating = (slow("wp1"), slow("heizvl")) if quellen.typ(cfg, "heizvl") != "aus" and (held("wwpower") or 0) < 0.1 else None
-        home = house(cfg, warm, curve, days, raum, local, now, heating=heating)
         ahead, first = heizung.temperatures(hourly, values.get("temperatur"), now), int(now // 3600) * 3600
         coming = []
         while first + len(coming) * 3600 in ahead and len(coming) < haus.STUNDEN:
@@ -1183,6 +1206,15 @@ def evaluate(cfg, last, values, now, force=False):
         gone = haus.last_day(local, now)
         nvals, ntips, line = haus.compute(cfg, home["modell"], curve, raum, home["innen"], coming, [x or 0.0 for x in (pv_plan or [])[datetime.datetime.fromtimestamp(now).hour:]], [t + home["versatz"] for t in gone], now)
         svals, sitems, snote = absenkung.compute(cfg, home["modell"], curve, coming, [x or 0.0 for x in (pv_plan or [])[datetime.datetime.fromtimestamp(now).hour:]], {r["ts"]: advisor.real(r) for r in rows}, home["buch"], heizbedarf.power(warm), now)
+        trial = read_json(SETBACK, {}) or {}
+        before_t, b = json.dumps(trial, sort_keys=True), home["buch"]
+        data = [haus._line(x) for x in ((b.get("innen") or {}).get("h") or b.get("eigen") or {}, (b.get("aussen") or {}).get("h") or {d: r for d, r in local.items() if d < today.isoformat()},
+                                        warm.get("h") or {}, {d: e["pv"] for d, e in days.items() if len(e.get("pv") or []) == 24})]
+        svals.update(absenktest.step(cfg, trial, home["modell"], curve, raum, coming, data, now))
+        if json.dumps(trial, sort_keys=True) != before_t:
+            write_json(SETBACK, trial)
+        if svals.get("absenktest_text"):
+            snote += " Absenktest: " + svals["absenktest_text"]
         values.update(nvals, **svals)
         pics["absenkung"] = absenkung.html(sitems, svals.get("absenkung_text", ""), snote)
         if line:
@@ -1190,7 +1222,7 @@ def evaluate(cfg, last, values, now, force=False):
         house_state = {"modell": home["modell"], "von": home["von"], "kennlinie": bool(curve)}
         tips = tips + (htips + ntips if cfg.get("advisor_enabled") else [])
     if cfg.get("ww_enabled") or cfg.get("heiz_enabled"):
-        evals, etips = effizienz.compute(cfg, dict(efficiency_days(cfg, days, now), heiz_strom=warm.get("tage") or {}), values.get("heiz_woche_abw_proz"), today,
+        evals, etips = effizienz.compute(cfg, dict(eff, heiz_strom=warm.get("tage") or {}), values.get("heiz_woche_abw_proz"), today,
                                          {"ww": label_ww(cfg), "heiz": quellen.namen(cfg)["wp1_name"]})
         values.update(evals)
         tips = tips + (etips if cfg.get("advisor_enabled") else [])

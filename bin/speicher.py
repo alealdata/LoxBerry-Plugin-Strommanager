@@ -51,7 +51,7 @@ def rows(cfg, v, size, names):
         lo, hi = float(cfg["ww_min"]), float(cfg["ww_max"])
         k = float(cfg["ww_liter"]) * warmwasser.WH_JE_LITER_K / 1000
         room = max(0.0, hi - t) * k
-        add("ww", names["ww"], "waerme", max(0.0, t - lo) * k, (hi - lo) * k, (t - lo) / (hi - lo) * 100, room / max(0.5, float(cfg["ww_cop"])),
+        add("ww", names["ww"], "waerme", max(0.0, t - lo) * k, (hi - lo) * k, (t - lo) / (hi - lo) * 100, max(0.0, hi - t) * warmwasser.per_degree(dict(cfg, ww_je_grad=v.get("ww_kwh_je_grad"))),
             "von %s kWh Wärme · jetzt %s °C, genutzt von %d bis %d °C · Platz %s kWh" % (_de((hi - lo) * k), _de(t), lo, hi, _de(room)))
     kwh, full = v.get("estrich_kwh"), v.get("estrich_max_kwh")
     if cfg.get("heiz_enabled") and kwh is not None and full:

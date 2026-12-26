@@ -48,6 +48,24 @@ def _median(x):
     return (x[(len(x) - 1) // 2] + x[len(x) // 2]) / 2
 
 
+def per_degree(temp, strom, today):
+    """electricity for 1 °C more in the tank without the heat lost meanwhile, kWh; median of the last 35 days, None while there is too little"""
+    old, need, idle = (today - datetime.timedelta(days=35)).isoformat(), [], []
+    rows = {d: r for d, r in (strom or {}).items() if old <= d < today.isoformat() and (temp or {}).get(d)}
+    for d, kwh in rows.items():
+        t = temp[d]
+        idle += [t[h] - t[h + 1] for h in range(23) if kwh[h] < 0.02 and t[h] is not None and t[h + 1] is not None and -0.2 <= t[h] - t[h + 1] <= 3]
+    if len(idle) < MIN_H_VORHER:
+        return None
+    lost = max(0.0, _median(idle))
+    for g in gains(temp, rows).values():
+        need += g
+    if len(need) < MIN_H_VORHER:
+        return None
+    mean = sum(x for r in rows.values() for x in r if x >= MIN_KWH) / max(1, sum(x >= MIN_KWH for r in rows.values() for x in r))
+    return 1.0 / (_median(need) + lost / mean)
+
+
 def compare(temp, strom, today):
     """-> (°C per kWh of the last week, of the weeks before) or None while there is too little"""
     first, old = (today - datetime.timedelta(days=TAGE)).isoformat(), (today - datetime.timedelta(days=60)).isoformat()

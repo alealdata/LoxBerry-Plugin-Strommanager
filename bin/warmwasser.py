@@ -23,9 +23,12 @@ KALT_CT = 200.0                  # one K below the minimum is worse than any pri
 VALUES = [
     ("ww_temp", "Warmwasser Temperatur", "°C", True),
     ("ww_fuellung_proz", "Warmwasser Speicherfüllung (Min. bis Max.)", "%", True),
+    ("ww_kwh_je_grad", "Warmwasser Strom je °C Erwärmung", "kWh", True),
     ("ww_waerme_kwh", "Warmwasser nutzbare Wärme", "kWh", True),
     ("ww_aufnahme_kwh", "Warmwasser Strom bis voll (Wärmepumpe)", "kWh", True),
     ("ww_verbrauch_kwh", "Warmwasser Wärmebedarf pro Tag (gelernt)", "kWh", True),
+    ("ww_prognose_24h_kwh", "Warmwasser Strombedarf nächste 24 h", "kWh", True),
+    ("ww_prognose_morgen_kwh", "Warmwasser Strombedarf morgen", "kWh", True),
     ("ww_reicht_h", "Warmwasser reicht noch", "h", True),
     ("ww_leistung_kw", "Warmwasser Leistung jetzt", "kW", True),
     ("ww_heizen_jetzt", "Warmwasser jetzt aufheizen (1/0)", "", True),
@@ -65,11 +68,19 @@ def rate(store):
     return min(5.0, max(0.05, drops / hours)), full
 
 
+def per_degree(cfg):
+    """kWh electric for 1 °C more in the tank: measured (cfg["ww_je_grad"], see wwtemp.py), otherwise from size and efficiency"""
+    calc = float(cfg["ww_liter"]) * WH_JE_LITER_K / 1000 / float(cfg["ww_cop"])
+    x = cfg.get("ww_je_grad")
+    return x if x and calc / 3 <= x <= calc * 3 else calc
+
+
 def plan(hours, temp, k_h, cfg, ran=None):
     """Heating starts only when the tank can take a whole run of the minimum length, except when the water gets too cold.
+    k_h = °C lost per hour; a row with "ww_k" has its own forecast (see anwesenheit.py).
     ran = hours the heat pump is already heating by plan, None = off. -> ({hour start: kWh electric}, average ct/kWh or None)"""
     lo, hi, kw, m = float(cfg["ww_min"]), float(cfg["ww_max"]), float(cfg["ww_kw"]), fahrplan.least(cfg, "lauf_ww_h")
-    per_k = float(cfg["ww_liter"]) * WH_JE_LITER_K / 1000 / float(cfg["ww_cop"])        # kWh electric per K
+    per_k = per_degree(cfg)        # kWh electric per K
     n = max(10, int(round((hi - lo) / STEP)))
     price = [advisor._eff(h, kw) for h in hours]
     cheap = sorted(price)[:max(1, len(price) // 4)]
@@ -83,7 +94,7 @@ def plan(hours, temp, k_h, cfg, ran=None):
     best = [[-later * per_k * STEP * s for s in range(n + 1)] for _ in range(m + 1)]
     choice = []
     for h, ct in zip(reversed(hours), reversed(price)):
-        loss, gain = k_h * h["part"] / STEP, kw * h["part"] / per_k / STEP
+        loss, gain = h.get("ww_k", k_h) * h["part"] / STEP, kw * h["part"] / per_k / STEP
         tight = h.get("platz") is not None and h["platz"] < kw - 0.05     # would raise the quarter-hour peak
         sunless = "echt" in h and h["pv"] <= h["load"]                  # self-sufficiency: the grid only keeps the minimum
         rows, acts = [], []
@@ -116,7 +127,7 @@ def plan(hours, temp, k_h, cfg, ran=None):
     out, cost, s = {}, 0.0, (temp - lo) / STEP
     r = 0 if ran is None else min(m, max(1, int(round(ran))))
     for i, (h, ct, act) in enumerate(zip(hours, [advisor._eff(advisor.real(h), kw) for h in hours], choice)):
-        gain, loss = kw * h["part"] / per_k / STEP, k_h * h["part"] / STEP
+        gain, loss = kw * h["part"] / per_k / STEP, h.get("ww_k", k_h) * h["part"] / STEP
         up = act[r][int(round(min(n, max(0.0, s))))]
         if s < 0:                                                       # too cold: heat with everything until the minimum is reached
             up = gain
@@ -133,10 +144,10 @@ def plan(hours, temp, k_h, cfg, ran=None):
 
 def course(hours, temp, k_h, run, cfg):
     """expected temperature at the end of every hour -> [(ts, °C)]"""
-    per_k = float(cfg["ww_liter"]) * WH_JE_LITER_K / 1000 / float(cfg["ww_cop"])
+    per_k = per_degree(cfg)
     out, t = [(hours[0]["ts"], temp)], temp
     for h in hours:
-        t += run.get(h["ts"], 0.0) / per_k - k_h * h["part"]
+        t += run.get(h["ts"], 0.0) / per_k - h.get("ww_k", k_h) * h["part"]
         out.append((h["ts"] + 3600, round(t, 1)))
     return out
 
@@ -146,6 +157,17 @@ def later_ct(cfg, temp, store, hours):
     if temp is None or len(hours) < 4 or temp > float(cfg["ww_max"]) - 1:
         return None
     return plan(hours[1:], temp, rate(store)[0], cfg)[1]
+
+
+def lasts(room, k_h, hours):
+    """hours until the tank has fallen by `room` °C"""
+    t = 0.0
+    for h in hours:
+        k = h.get("ww_k", k_h) * h["part"]
+        if k >= room:
+            return t + h["part"] * room / k if k > 0 else t
+        room, t = room - k, t + h["part"]
+    return t + room / max(0.05, k_h)
 
 
 def compute(cfg, temp, power, store, hours, values, now, times=None, lauf=None, verlauf=None):
@@ -161,8 +183,9 @@ def compute(cfg, temp, power, store, hours, values, now, times=None, lauf=None, 
     v["ww_temp"] = round(temp, 1)
     v["ww_fuellung_proz"] = round(min(100.0, max(0.0, (temp - lo) / (hi - lo) * 100)))
     v["ww_waerme_kwh"] = round(max(0.0, temp - lo) * kwh_k, 1)
-    v["ww_aufnahme_kwh"] = round(max(0.0, hi - temp) * kwh_k / cop, 1)
-    v["ww_reicht_h"] = round(max(0.0, temp - lo) / k_h, 1)
+    v["ww_aufnahme_kwh"] = round(max(0.0, hi - temp) * per_degree(cfg), 1)
+    v["ww_kwh_je_grad"] = round(per_degree(cfg), 3)
+    v["ww_reicht_h"] = round(lasts(max(0.0, temp - lo), k_h, hours), 1)
     if learned >= MIN_TAGE:
         v["ww_verbrauch_kwh"] = round(k_h * 24 * kwh_k, 1)
     cold = temp < lo

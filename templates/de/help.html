@@ -17,6 +17,8 @@
 <li><b>Speicher:</b> Zeigt Inhalt und Füllstand von Batterie, E-Autos, Warmwasser und Estrich in kWh und %, dazu wie viel Strom noch hineinpasst. Strom und Wärme sind getrennt summiert.</li>
 <li><b>UDP:</b> Sendet gewählte Werte direkt an den Miniserver, Leistungswerte sofort bei Änderung. Die Seite zeigt belegte Ports, auch aus dem Loxone-Projekt, und schlägt einen freien vor. Danach die Vorlage in Loxone Config importieren.</li>
 <li><b>Loxone &amp; App:</b> Vorlage für Virtuelle Eingänge, App-Seite und die Zuordnung zu Energiemanager, Lastmanager und Wallbox Manager. Führe die Anbindung über einen Schalter „Automatik".</li>
+<li><b>Anwesenheit:</b> Die Verbrauchsprognose unterscheidet Werktage und freie Tage und berücksichtigt, ob jemand zuhause ist. Ist länger niemand da, plant das Plugin beim Warmwasser nur noch den Stillstandsverlust ein.</li>
+<li><b>Absenktest:</b> Misst in mindestens 32 Tagen, ob eine Nachtabsenkung Strom spart. Loxone muss dafür <code>absenktest_jetzt</code> auswerten; das Plugin schaltet nichts.</li>
 <li><b>Warmwasser:</b> Die Empfehlung ersetzt keinen Legionellenschutz.</li>
 <li><b>Update:</b> Netzpreise aktualisierst du in der Übersicht, das Plugin selbst über die LoxBerry-Pluginverwaltung.</li>
 </ul>

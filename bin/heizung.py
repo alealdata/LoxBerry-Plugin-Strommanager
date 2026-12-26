@@ -10,11 +10,12 @@ import datetime
 import advisor
 import fahrplan
 
-DEFAULTS = {"heiz_enabled": True, "heiz_grenze": 15.0, "heiz_puffer_h": 4.0, "heiz_hub_k": 1.0, "heiz_kw": 0.0, "heiz_luft": True, "heiz_cop": 4.0, "estrich_m2": 0.0, "estrich_cm": 6.5, "raum_max": 24.0}
+DEFAULTS = {"heiz_enabled": True, "heiz_grenze": 15.0, "heiz_puffer_h": 4.0, "heiz_hub_k": 1.0, "heiz_kw": 0.0, "heiz_luft": True, "heiz_cop": 4.0, "estrich_m2": 0.0, "estrich_cm": 6.5, "raum_max": 24.0, "heiz_gelernt": True}
 FLOATS = {"heiz_grenze": (5, 25), "heiz_puffer_h": (0, 24), "heiz_hub_k": (0, 5), "heiz_kw": (0, 50), "heiz_cop": (1, 8), "estrich_m2": (0, 2000), "estrich_cm": (2, 15), "raum_max": (15, 30)}
 ESTRICH_KWH = 0.0056              # heat of 1 m² screed, 1 cm thick, per K
 NAH_H = 6.0                      # the difference between measured and forecast temperature fades within these hours
 MARGE = 0.05                     # shifting must save at least this share
+BAND = 0.5                       # °C the rooms may swing while expensive hours are bridged
 VERLUST = 0.015                  # of the stored heat per hour
 
 VALUES = [
@@ -27,6 +28,7 @@ VALUES = [
     ("heiz_anhebung_k", "Heizung Sollwert-Verschiebung", "K", True),
     ("heiz_plan_kw", "Heizung geplante Leistung jetzt", "kW", True),
     ("heiz_vorheizen_kwh", "Heizung Strom zum Vorheizen (geplant)", "kWh", True),
+    ("heiz_puffer_gelernt_h", "Haus hält die Wärme (gelernt)", "h", True),
     ("estrich_kwh", "Estrich gespeicherte Wärme", "kWh", True),
     ("estrich_proz", "Estrich Füllstand", "%", True),
     ("estrich_max_kwh", "Estrich Speichergröße (Wärme)", "kWh", True),
@@ -73,6 +75,10 @@ def plan(hours, temp, k, stock, cfg):
     top = [max(n, min(t, n + max(0.0, h["platz"]) * r * h["part"])) if h.get("platz") is not None else t for h, n, t, r in zip(hours, need, top, rel)]
     kw = [t / r / h["part"] if h["part"] else 0.0 for t, r, h in zip(top, rel, hours)]
     price = [advisor._eff(h, max(0.1, p)) / r for h, p, r in zip(hours, kw, rel)]
+    house, loss, extra = cfg.get("haus"), VERLUST, [1.0] * len(hours)
+    if house:                                                          # learned: how long the heat stays, and what a warmer flow costs
+        loss = 1.0 / house["tau"]
+        extra = [1 + 0.025 * house["vorlauf"] * max(0.0, p - f / r) / (k / 24.0) for p, f, r in zip(kw, full, rel)]
     left, run, level = list(need), [0.0] * len(need), [0.0] * len(need)
     ahead = int(round(float(cfg["heiz_puffer_h"])))
     # stored heat replaces the most expensive of the next hours
@@ -81,7 +87,7 @@ def plan(hours, temp, k, stock, cfg):
         left[i], stock = left[i] - x, stock - x
     # every hour takes the cheapest hour before it (or itself); level = heat stored at the end of an hour
     for i, q in enumerate(left):
-        for j in sorted(range(max(0, i - ahead), i + 1), key=lambda j: (price[j] * (1 + VERLUST * (i - j)) + (MARGE * abs(price[j]) if j < i else 0.0), -j)):
+        for j in sorted(range(max(0, i - ahead), i + 1), key=lambda j: (price[j] * (extra[j] if j < i else 1.0) * (1 + loss * (i - j)) + (MARGE * abs(price[j]) if j < i else 0.0), -j)):
             if q <= 1e-9:
                 break
             space = min([room - level[m] for m in range(j, i)] or [q])
@@ -92,9 +98,10 @@ def plan(hours, temp, k, stock, cfg):
     return need, run
 
 
-def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, lauf=None, out=None, kw=None, messung=None, raum=None):
+def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, lauf=None, out=None, kw=None, messung=None, raum=None, haus=None):
     """hourly = {hour start: °C}; curve = heizbedarf.learn() or None; book keeps the stored heat between two runs; kw = measured power of the
     heat pump; messung = level of the screed from estrich.compute();
+    haus = {"tau" h, "vorlauf"}: learned, replaces heiz_puffer_h;
     raum = °C in the rooms: less preheating within the last degree below raum_max, none above. `out` gets the plan: {"h": {hour: kW}, "mehr": {hour: additional kW}, "pegel": [(ts, kWh heat)], "voll": kWh}. -> (values, tips)"""
     v, tips = {}, []
     cfg = dict(cfg, heiz_kw=cfg.get("heiz_kw") or kw or 0.0, estrich_k=messung["hub"] if messung else None)
@@ -102,6 +109,12 @@ def compute(cfg, hourly, measured, curve, book, hours, values, now, times=None, 
         v["raum_temp"] = round(raum, 1)
         cfg["raum_frei"] = min(1.0, max(0.0, float(cfg.get("raum_max") or 24) - raum))
     warm = cfg.get("raum_frei") == 0
+    if haus and curve and cfg.get("heiz_gelernt"):
+        cold = [t for ts, t in sorted(temperatures(hourly, measured, now).items()) if ts < now + 86400]
+        cold = curve["g"] - sum(cold) / len(cold) if cold else 0.0
+        if cold > 0:
+            cfg.update(haus=haus, heiz_puffer_h=round(min(24.0, max(2.0, BAND * haus["tau"] / cold)), 1))
+            v["heiz_puffer_gelernt_h"] = cfg["heiz_puffer_h"]
     temp = temperatures(hourly, measured, now)
     next24 = [t for ts, t in sorted(temp.items()) if ts < now + 86400]
     if len(next24) < 12:

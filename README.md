@@ -87,6 +87,10 @@ Bei veralteten Messwerten gibt das Plugin neutrale Werte aus. Fällt der LoxBerr
 
 Aus Inhalt, Mindest- und Höchsttemperatur berechnet das Plugin die gespeicherte und die noch mögliche Wärmemenge, lernt den täglichen Verbrauch aus dem Temperaturverlauf und legt die Heizzeit in die günstigsten Stunden (eigener Überschuss zählt mit dem Lieferpreis). Unter der Mindesttemperatur wird immer geheizt. Der Hygieneschutz (Legionellen) bleibt Aufgabe der Heizungsregelung.
 
+Wie viel Strom 1 °C mehr im Speicher braucht, misst das Plugin aus Speichertemperatur und Strom der letzten 35 Tage (`ww_kwh_je_grad`). Bis genug Daten da sind, rechnet es mit Speichergröße und Arbeitszahl.
+
+**Verbrauch nach Anwesenheit:** Gelernt wird je Stunde, wie stark der Speicher durch Zapfen und Stillstand abkühlt, getrennt nach Werktagen und freien Tagen (Wochenende, österreichische Feiertage). Ist niemand zuhause, zählt nur der Stillstand. Mit der Quelle `persons` ändert sich der gezapfte Teil mit der Personenzahl. Daraus folgen der Heizplan, `ww_reicht_h`, `ww_prognose_24h_kwh` und `ww_prognose_morgen_kwh`.
+
 ## Heizung nach Außentemperatur
 
 Mit der Stundenvorhersage aus **Weather4Lox** (an den aktuellen Messwert angeglichen) berechnet das Plugin den Strombedarf der Heizung je Stunde, für 24 Stunden und für morgen.
@@ -112,6 +116,10 @@ Mit der Stundenvorhersage aus **Weather4Lox** (an den aktuellen Messwert angegli
 **Estrich als Speicher:** Der Fahrplan zeigt die Heizleistung je Stunde und die zusätzlich im Estrich gespeicherte Wärme (`estrich_kwh`). Mit Fläche und Dicke wird die Speichermenge berechnet (rund 0,036 kWh je m² und Grad bei 6,5 cm), sonst aus „Haus hält die Wärme". Vorheizen zählt mit der gemessenen Leistung der Wärmepumpe zur Viertelstundenspitze. Bei Luft-Wärmepumpen zählt auch, dass sie bei milder Luft weniger Strom brauchen (angenommen 2,7 % je Grad).
 
 Daraus entsteht `heiz_modus`: `2` vorheizen (billige oder milde Stunden, vor einem Kälteeinbruch), `1` normal, `0` absenken, solange das Haus vorgeheizt ist. `heiz_anhebung_k` ist dieselbe Empfehlung als Sollwert-Verschiebung. Raumtemperatur und Frostschutz regelt weiterhin Loxone bzw. die Heizung.
+
+**Gelernte Trägheit im Heizplan:** Sobald das Auskühlen gelernt ist, bestimmt das Plugin selbst, wie lange teure Stunden überbrückt werden: so lange, wie das Haus höchstens 0,5 °C abkühlt (`heiz_puffer_gelernt_h`, 2 bis 24 Stunden). Ohne den Schalter „Gelernte Trägheit verwenden“ gilt der eigene Wert.
+
+**Absenktest:** Misst, ob die Nachtabsenkung Strom spart. Einzelne Nächte streuen zu stark, deshalb vergleicht der Test acht Blöcke von je vier Tagen, vier mit und vier ohne Absenkung in wechselnder Reihenfolge. Das dauert mindestens 32 Tage. Ein Block beginnt um 22 Uhr, wenn es kalt genug ist und die Räume mindestens 0,5 °C über der Mindesttemperatur liegen. Das Plugin schaltet nichts: Loxone muss `absenktest_jetzt` auswerten (1 = jetzt absenken, 22 bis 5 Uhr) und ihm während des Tests Vorrang vor `heiz_modus` geben. Blöcke, in denen der Zähler keine echte Pause zeigt, zählen nicht.
 
 ## UDP an den Miniserver
 
@@ -160,7 +168,7 @@ Zu Beginn jeder Stunde hält das Plugin fest, was der Fahrplan für Autos, Warmw
 ## Prognosen
 
 - **PV:** Stundenwerte des Plugins **PV Solcast NG**, korrigiert mit dem Verhältnis Ist/Prognose der letzten zwei Tage (`pv_korrektur_proz`), etwa bei Schnee.
-- **Verbrauch:** Stundenwerte der letzten 60 Tage, Wochentag, Anwesenheit von Personen und Autos sowie die **Außentemperatur** (Tagesmittel der GeoSphere-Station deines Netzgebiets; `verbrauch_je_grad_kwh`). Autoladen wird getrennt betrachtet. Bei einer Neuinstallation beginnt die Prognose nach einer Lernphase.
+- **Verbrauch:** Stundenwerte der letzten 60 Tage, Werktag oder freier Tag (auch Feiertage), Anwesenheit von Personen und Autos (wer länger als 14 Stunden weg ist, gilt noch einmal so lange als abwesend, höchstens 48 Stunden) sowie die **Außentemperatur** (Tagesmittel der GeoSphere-Station deines Netzgebiets; `verbrauch_je_grad_kwh`). Autoladen wird getrennt betrachtet. Bei einer Neuinstallation beginnt die Prognose nach einer Lernphase.
 - **Wetter:** aus dem Plugin **Weather4Lox**, falls installiert.
 
 ## Handlungsempfehlungen

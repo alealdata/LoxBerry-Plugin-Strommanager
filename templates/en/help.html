@@ -17,6 +17,8 @@
 <li><b>UDP:</b> sends chosen values directly to the Miniserver, power values as soon as they change. The page lists ports in use, also from the Loxone project, and proposes a free one. Then import the template into Loxone Config.</li>
 <li><b>Loxone &amp; App:</b> template for virtual inputs, app page and the mapping to the Energy Manager, Load Manager and Wallbox Manager blocks. Route the connection through an "automatic" switch.</li>
 <li><b>Hot water:</b> the advice does not replace legionella protection.</li>
+<li><b>Presence:</b> The consumption forecast tells working days from free days and considers whether anybody is at home. During a longer absence only the standby loss of the hot water is planned.</li>
+<li><b>Setback test:</b> Measures over at least 32 days whether a night setback saves electricity. Loxone has to use <code>absenktest_jetzt</code>; the plugin switches nothing.</li>
 <li><b>Update:</b> grid tariffs are updated from the overview, the plugin itself through the LoxBerry plugin management.</li>
 </ul>
 <p>The plugin does not switch anything by itself.</p>
