@@ -2,6 +2,8 @@
 
 Berechnet aus **Strompreis, PV-Prognose, Verbrauchstrend und Speicherständen** konkrete Empfehlungen für Hausspeicher, Warmwasser, E-Autos und Geräte. Die Ergebnisse gehen an Loxone – so aufbereitet, dass sie sich an **Energiemanager** und **Lastmanager** anbinden lassen – und auf eine fertige Seite für die Loxone-App.
 
+**[▶ Demo ansehen](https://alealdata.github.io/LoxBerry-Plugin-Strommanager/)** – die komplette Oberfläche zum Ausprobieren im Browser, mit einem erfundenen Haus, ohne Installation.
+
 > Inoffizielles Community-Plugin, nicht mit Loxone, Fronius oder E-Control verbunden. Das Plugin schaltet nichts selbst.
 
 ## Umstieg von 0.8 auf 0.9
@@ -213,6 +215,10 @@ Neue Versionen meldet und installiert die **LoxBerry-Pluginverwaltung**; dort l�
 ## Datenquellen
 
 Börsenpreise: [aWATTar AT](https://www.awattar.at/). Netzpreise: Verordnungen der [E-Control](https://www.e-control.at/). Stromlieferanten: [gridbert](https://www.gridbert.at/stromtarife), Angaben der Anbieter. Temperaturen: [GeoSphere Austria](https://data.hub.geosphere.at/) (CC BY 4.0). Adresse oder Koordinaten werden nicht übertragen.
+
+## Demo
+
+`docs/strommanager-demo.html` ist die echte Oberfläche als eine Datei, online über GitHub Pages. `python demo/make_demo.py` baut sie neu: Das Plugin rechnet dafür einen Tag eines erfundenen Hauses durch, ohne Netzwerk und ohne Daten einer echten Anlage. Die Seite selbst lädt nichts nach und sendet nichts. Dateiname und Link bleiben gleich, damit bestehende Verweise funktionieren.
 
 ## Entwicklung
 

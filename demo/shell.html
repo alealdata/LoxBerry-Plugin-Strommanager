@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'self' about:; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer"><meta name="description" content="Demo des LoxBerry-Plugins Strommanager mit erfundenen Daten">
+<title>Strommanager – Demo</title>
+<style>/*UI_CSS*/</style>
+<style>
+html{background:#000}body{margin:0;background:#000;color:#fff;font:15px/1.45 system-ui,"Segoe UI",Roboto,sans-serif}
+.dm{max-width:1180px;margin:0 auto;padding:18px 14px 40px}
+.dm header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin:0 2px 14px}
+.dm h1{font-size:24px;font-weight:650;margin:0}.dm header span{color:#a5a5aa;font-size:14px}.dm header a{margin-left:auto;color:#5fc043}
+.dm-row{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.dm-seg{display:flex;flex-wrap:wrap;background:#1c1c1e;border-radius:12px;padding:3px;gap:2px}
+.dm-seg button{border:0;background:none;color:#fff;font:inherit;font-weight:600;padding:9px 14px;border-radius:10px;cursor:pointer}
+.dm-seg button[aria-pressed=true]{background:#2c2c2e;color:#5fc043}.dm-seg small{font-weight:400;color:#a5a5aa}
+.dm button:focus-visible,.dm a:focus-visible{outline:2px solid #5fc043;outline-offset:2px}
+.dm-text{color:#d0d0d4;margin:0 2px 4px;max-width:75ch}
+.dm-app{display:block;width:min(410px,100%);height:min(820px,88vh);margin:16px auto;border:8px solid #2c2c2e;border-radius:38px;background:#000;box-sizing:border-box}
+.dm #sw-app{padding:4px 0}
+@media(max-width:520px){.dm-seg{width:100%;box-sizing:border-box}.dm-seg button{flex:1 1 auto;padding:9px 8px;font-size:14px}.dm-app{border-width:4px;border-radius:24px}}
+</style></head>
+<body><div class="dm">
+<header><h1>Strommanager</h1><span>Demo der Version {{VERSION}} mit einem erfundenen Haus</span><a href="https://github.com/alealdata/LoxBerry-Plugin-Strommanager" rel="noopener">Plugin auf GitHub</a></header>
+<div class="dm-row"><div class="dm-seg" id="dm-tabs" role="group" aria-label="Seite"></div><div class="dm-seg" id="dm-time" role="group" aria-label="Tageszeit"></div></div>
+<p class="dm-text" id="dm-text"></p>
+<div id="sw-app"><div id="sw-root">Lade …</div></div>
+</div><div id="sw-toast" role="status"></div>
+<script>
+const DEMO=/*DATA*/null;
+const HASH=new URLSearchParams(location.hash.slice(1)),TABS={overview:"Übersicht",settings:"Einstellungen",loxone:"Loxone",app:"App-Seite"};
+const TAB=TABS[HASH.get("seite")]?HASH.get("seite"):"overview",ZEIT=DEMO.scenes[HASH.get("zeit")]?HASH.get("zeit"):"mittag",SCENE=DEMO.scenes[ZEIT];
+const API_BASE="http://192.168.1.20/plugins/strommanager/api.php";
+(function(){
+  // the clock of the demo starts at the chosen time of day
+  const Real=Date,shift=SCENE.now*1000-Real.now();
+  window.Date=class extends Real{constructor(...a){if(a.length)super(...a);else super(Real.now()+shift)}static now(){return Real.now()+shift}};
+  const go=(k,v)=>{HASH.set("seite",TAB);HASH.set("zeit",ZEIT);HASH.set(k,v);location.hash=HASH.toString();location.reload()};
+  const seg=(id,key,list,cur)=>list.forEach(([k,html])=>{const b=document.createElement("button");b.type="button";b.innerHTML=html;b.setAttribute("aria-pressed",k===cur);b.onclick=()=>go(key,k);document.getElementById(id).append(b)});
+  seg("dm-tabs","seite",Object.entries(TABS),TAB);
+  seg("dm-time","zeit",DEMO.list.map(x=>[x.key,x.name+" <small>"+x.zeit+"</small>"]),ZEIT);
+  document.getElementById("dm-text").textContent={settings:"Alles lässt sich ausprobieren. Änderungen gelten nur, bis die Seite neu geladen wird.",loxone:"So kommen die Empfehlungen zu Loxone: Vorlagen für virtuelle Eingänge und die Werte für Energiemanager und Lastmanager.",app:"Diese Seite wird in Loxone als Webseite eingebunden und erscheint in der Loxone-App."}[TAB]||DEMO.list.find(x=>x.key===ZEIT).text;
+  let n=0;const state=Object.assign({},DEMO.shared,SCENE.state),copy=x=>JSON.parse(JSON.stringify(x));
+  window.demoLive=()=>{const d=copy(SCENE.live[n++%SCENE.live.length]);d.now=d.gesehen=Math.floor(Date.now()/1000);return d};
+  const no={ok:false,error:"In der Demo nicht möglich"},structure=()=>Object.assign({ok:true,ts:Date.now()/1000-3600},DEMO.structure);
+  const act={state:()=>state,live:demoLive,structure,hints:()=>DEMO.hints,refresh:()=>({ok:true}),update_tarife:()=>({ok:true,neu:false,stand:(state.tarife||{}).stand||""}),
+    outputs:b=>DEMO.outs[b.ms+"/"+b.uuid]?{ok:true,ausgaenge:DEMO.outs[b.ms+"/"+b.uuid]}:no,
+    devices:b=>({ok:true,ts:b.scan?Date.now()/1000:0,geraete:b.scan?DEMO.devices:[]}),
+    udp_check:b=>{const r=copy(DEMO.udp);r.port=b.port||null;r.conflicts=r.known.filter(k=>k.port==b.port);return r},
+    save:b=>{for(const k in b.config)if(k!=="quellen"&&k in state.config)state.config[k]=typeof state.config[k]==="number"?Number(String(b.config[k]).replace(",","."))||0:b.config[k];return{ok:true}},
+    log:()=>({ok:true,log:"Demo"})};
+  window.fetch=async(u,o)=>{const b=JSON.parse(o.body),d=copy((act[b.action]||(()=>no))(b));await new Promise(r=>setTimeout(r,b.scan?1200:60));return{ok:true,json:async()=>d}};
+  document.addEventListener("click",e=>{const a=e.target.closest('a[href^="ajax.php"],a[href^="http://192.168."]');if(!a)return;e.preventDefault();
+    const t=DEMO.templates[(a.getAttribute("href").match(/kind=(\w+)/)||[])[1]];
+    if(!t){location.hash="seite=app&zeit="+ZEIT;return location.reload()}
+    const d=document.createElement("a");d.href=URL.createObjectURL(new Blob([t.xml],{type:"application/xml"}));d.download=t.name;d.click()},true);
+  if(TAB==="app"){
+    document.getElementById("sw-app").remove();const f=document.createElement("iframe");f.className="dm-app";f.title="Seite für die Loxone-App";
+    // the frame has no address of its own: no history, live values come from this page
+    f.srcdoc=SCENE.app.replace("<head>","<head><script>window.fetch=async()=>({ok:true,json:async()=>parent.demoLive(),text:async()=>''});history.replaceState=()=>{};<\/script>");
+    document.querySelector(".dm").append(f)}
+})();
+</script>
+<script>if(TAB!=="app"){/*UI_JS*/}</script>
+</body></html>
